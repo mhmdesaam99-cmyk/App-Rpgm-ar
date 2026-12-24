@@ -25,25 +25,43 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
+      - name: Accept Android licenses and install required SDK packages
+        shell: bash
+        run: |
+          SDK_MANAGER="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDK_MANAGER" ]; then
+            yes | "$SDK_MANAGER" --licenses > /dev/null || true
+            "$SDK_MANAGER" --install "platform-tools" "platforms;android-37.0" || \
+              "$SDK_MANAGER" --install "platform-tools" "platforms;android-37" || \
+              echo "Continuing with Gradle auto-download for SDK 37"
+          fi
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: wrapper
 
       - name: Ensure Gradle wrapper is executable
         run: chmod +x gradlew
 
       - name: Prepare debug keystore
+        shell: bash
         run: |
-          if [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
-          elif [ ! -f debug.keystore ]; then
+          if [ -f debug.keystore.base64 ] && base64 -di debug.keystore.base64 > debug.keystore 2>/dev/null; then
+            echo "Decoded debug.keystore from debug.keystore.base64"
+          else
+            rm -f debug.keystore
             keytool -genkey -v -keystore debug.keystore \
               -storepass android -alias androiddebugkey -keypass android \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Run unit tests & build Debug APK
-        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon
+      - name: Build Debug APK
+        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Run unit tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
