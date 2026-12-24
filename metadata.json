@@ -1,0 +1,6 @@
+{
+  "name": "مترجم RPG Maker",
+  "description": "أداة احترافية بواجهة عربية لترجمة ملفات ألعاب RPG Maker MV (data/*.json) بالتسلسل مع حفظ التقدم محلياً ودعم الاستئناف الكامل.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

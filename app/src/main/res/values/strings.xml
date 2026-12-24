@@ -1,0 +1,118 @@
+<resources>
+    <string name="app_name">مترجم RPG Maker</string>
+    <string name="app_tagline">ترجمة ملفات ألعاب RPG Maker MV (data/*.json) بالتسلسل مع حفظ محلي فوري</string>
+
+    <!-- Recovery Screen -->
+    <string name="recovery_title">استكمال الجلسة السابقة</string>
+    <string name="recovery_subtitle">تم العثور على مشروع محفوظ محلياً على جهازك. يمكنك استئناف الترجمة من آخر دفعة محفوظة أو البدء بمشروع جديد.</string>
+    <string name="recovery_progress_fmt">تم إنجاز %1$d من %2$d ملف</string>
+    <string name="recovery_skipped_fmt">%1$d ملف تم تخطيه</string>
+    <string name="recovery_last_updated_fmt">آخر تحديث: %1$s</string>
+    <string name="action_resume_session">استكمال الترجمة</string>
+    <string name="action_start_fresh">مشروع جديد / مسح المحفوظات</string>
+
+    <!-- Reset Confirmation Dialog -->
+    <string name="confirm_reset_title">مسح الجلسة المحفوظة؟</string>
+    <string name="confirm_reset_body">سيؤدي هذا إلى حذف جميع الملفات المرفوعة والتقدم المحفوظ محلياً نهائياً. تأكد من تنزيل الملفات المترجمة قبل المتابعة.</string>
+    <string name="action_confirm_reset">مسح والبدء من جديد</string>
+    <string name="action_cancel">إلغاء</string>
+
+    <!-- Exit Confirmation Dialog -->
+    <string name="confirm_exit_title">الترجمة قيد التشغيل</string>
+    <string name="confirm_exit_body">سيتم إيقاف الترجمة مؤقتاً مع حفظ آخر دفعة مكتملة تلقائياً. هل تريد الخروج من التطبيق؟</string>
+    <string name="action_exit_app">حفظ والخروج</string>
+    <string name="action_stay">البقاء</string>
+
+    <!-- Upload Screen -->
+    <string name="upload_title">استيراد ملفات اللعبة</string>
+    <string name="upload_subtitle">اختر مجلد data الخاص بلعبة RPG Maker MV أو ملفاً مضغوطاً .zip يحتوي على ملفات JSON.</string>
+    <string name="action_pick_folder">رفع مجلد data</string>
+    <string name="action_pick_folder_desc">اختيار مجلد ملفات JSON مباشرة من الجهاز</string>
+    <string name="action_pick_zip">رفع ملف مضغوط .zip</string>
+    <string name="action_pick_zip_desc">فك الضغط محلياً واستخراج ملفات data بأمان</string>
+    <string name="upload_safe_note">يتم تجاهل الشيفرات البرمجية وأوامر الإضافات والوسوم (note) تلقائياً لحماية منطق اللعبة.</string>
+    <string name="upload_importing">جاري استيراد الملفات وفحص النصوص…</string>
+
+    <!-- API Key Management -->
+    <string name="api_key_badge_set">مفتاح Gemini محفوظ</string>
+    <string name="api_key_badge_missing">إعداد مفتاح Gemini API</string>
+    <string name="api_key_sheet_title">مفتاح Gemini API</string>
+    <string name="api_key_sheet_subtitle">يُحفظ المفتاح مشفراً محلياً داخل جهازك ولا يُرسل إلا إلى خوادم Gemini عبر ترويسة آمنة.</string>
+    <string name="api_key_input_label">مفتاح API (AIza…)</string>
+    <string name="api_key_input_placeholder">أدخل مفتاح Gemini API الخاص بك</string>
+    <string name="api_key_save">حفظ المفتاح</string>
+    <string name="api_key_clear">مسح المفتاح</string>
+    <string name="api_key_show">إظهار المفتاح</string>
+    <string name="api_key_hide">إخفاء المفتاح</string>
+    <string name="api_key_required_error">يرجى إدخال مفتاح Gemini API أولاً لبدء الترجمة.</string>
+    <string name="api_key_saved_toast">تم حفظ مفتاح API بنجاح</string>
+    <string name="api_key_cleared_toast">تم مسح مفتاح API</string>
+
+    <!-- Controls Bar -->
+    <string name="files_detected_fmt">%1$d ملف JSON</string>
+    <string name="saved_locally_pill">محفوظ محلياً</string>
+    <string name="target_language_label">لغة الترجمة</string>
+    <string name="auto_download_label">تنزيل كل ملف تلقائياً فور انتهاء ترجمته</string>
+    <string name="auto_download_folder_set">مجلد الحفظ التلقائي مفعّل</string>
+    <string name="auto_download_folder_pick">اختر مجلد الحفظ التلقائي</string>
+    <string name="action_start_translation">بدء الترجمة</string>
+    <string name="action_resume_translation">استئناف الترجمة</string>
+    <string name="action_pause_translation">إيقاف مؤقت</string>
+    <string name="action_reset_session">مسح الجلسة</string>
+    <string name="action_download_all_zip">تحميل الكل كملف ZIP</string>
+
+    <!-- Progress Card -->
+    <string name="overall_progress_fmt">الملف %1$d من %2$d</string>
+    <string name="batch_progress_fmt">%1$d / %2$d نص</string>
+    <string name="status_idle_ready">جاهز لبدء الترجمة المتسلسلة</string>
+    <string name="status_running_live">جاري الترجمة الآن…</string>
+    <string name="status_paused">متوقف مؤقتاً — يمكنك الاستئناف في أي وقت</string>
+    <string name="status_all_done">اكتملت ترجمة جميع الملفات!</string>
+    <string name="status_splitting_fallback">تقسيم دفعة لتجاوز حظر أو خطأ في النص…</string>
+
+    <!-- Queue Status Badges -->
+    <string name="badge_pending">قيد الانتظار</string>
+    <string name="badge_translating">جاري الترجمة…</string>
+    <string name="badge_completed">تمت الترجمة</string>
+    <string name="badge_skipped">تم التخطي - بدون نصوص</string>
+    <string name="badge_error">خطأ</string>
+    <string name="badge_warning_kept_fmt">%1$d سطر أُبقي أصلياً</string>
+
+    <!-- Queue Item Actions -->
+    <string name="action_download_json">تحميل الملف</string>
+    <string name="action_retry_file">إعادة المحاولة</string>
+    <string name="queue_header">قائمة الملفات</string>
+    <string name="entries_count_fmt">%1$d / %2$d سطر</string>
+    <string name="error_no_json_found">لم يتم العثور على ملفات JSON صالحة داخل الاختيار.</string>
+    <string name="export_success_fmt">تم حفظ الملف: %1$s</string>
+    <string name="export_zip_success">تم حفظ data_translated.zip بنجاح</string>
+    <string name="export_failed">تعذر حفظ الملف، يرجى المحاولة مجدداً.</string>
+    <string name="auto_saved_file_fmt">تم الحفظ التلقائي: %1$s</string>
+    <string name="content_desc_app_logo">شعار تطبيق مترجم RPG Maker</string>
+    <string name="content_desc_api_settings">إعدادات مفتاح Gemini API</string>
+    <string name="content_desc_change_folder">تغيير مجلد الحفظ التلقائي</string>
+    <string name="content_desc_folder_icon">رمز المجلد</string>
+    <string name="content_desc_zip_icon">رمز ملف مضغوط</string>
+    <string name="content_desc_warning">تحذير أسطر غير مترجمة</string>
+    <string name="content_desc_language">رمز اللغة</string>
+    <string name="content_desc_saved">تم الحفظ محلياً</string>
+
+    <!-- Foreground Service Notification -->
+    <string name="notif_channel_name">تقدم الترجمة في الخلفية</string>
+    <string name="notif_channel_desc">يعرض الملف الحالي والتقدم الإجمالي أثناء ترجمة ملفات RPG Maker MV</string>
+    <string name="notif_title_translating">جاري الترجمة (%1$d / %2$d)</string>
+    <string name="notif_title_starting">جاري تحضير الترجمة…</string>
+    <string name="notif_body_file">%1$s • %2$d / %3$d نص</string>
+    <string name="notif_action_pause">إيقاف مؤقت</string>
+
+    <!-- Auto-selected Model & Batch Delay -->
+    <string name="model_auto_label">النموذج المختار تلقائياً</string>
+    <string name="model_refresh_action">تحديث</string>
+    <string name="model_refreshing">جاري الفحص…</string>
+    <string name="model_fallback_hint">استخدام النموذج الافتراضي (فشل جلب القائمة)</string>
+    <string name="model_updated_toast">تم اختيار أسرع نموذج متاح: %1$s</string>
+    <string name="batch_delay_label">الفاصل بين الدفعات</string>
+    <string name="batch_delay_value_fmt">%1$s ث</string>
+    <string name="content_desc_refresh_model">تحديث قائمة النماذج</string>
+    <string name="rate_limit_retrying_fmt">تجاوز حد الطلبات (429)، إعادة المحاولة خلال %1$d ث…</string>
+</resources>

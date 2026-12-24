@@ -1,0 +1,268 @@
+package com.example.engine
+
+import android.content.Context
+import android.net.Uri
+import android.provider.DocumentsContract
+import com.example.data.FileQueueEntity
+import com.example.data.ImportedFilePayload
+import com.example.data.SessionRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+
+/**
+ * Zero-permission Storage Access Framework & safe ZIP archive handler.
+ * Defends against ZIP path traversal (Zip Slip) and normalizes folder prefixes cleanly.
+ */
+object SafZipManager {
+
+    private const val MAX_ZIP_ENTRIES = 2000
+    private const val MAX_SINGLE_FILE_BYTES = 50L * 1024L * 1024L // 50 MB guard
+    private const val MAX_TOTAL_UNCOMPRESSED_BYTES = 250L * 1024L * 1024L // 250 MB guard
+
+    suspend fun importFromZipUri(
+        context: Context,
+        zipUri: Uri
+    ): List<ImportedFilePayload> = withContext(Dispatchers.IO) {
+        val rawEntries = mutableListOf<Pair<String, ByteArray>>()
+        val seenPaths = mutableSetOf<String>()
+        var totalBytes = 0L
+
+        context.contentResolver.openInputStream(zipUri)?.use { input ->
+            ZipInputStream(input.buffered()).use { zis ->
+                val buffer = ByteArray(8192)
+                var count = 0
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    count++
+                    if (count > MAX_ZIP_ENTRIES) {
+                        throw IllegalArgumentException("الأرشيف يحتوي على عدد كبير جداً من الملفات.")
+                    }
+                    if (!entry.isDirectory) {
+                        val sanitized = sanitizeArchivePath(entry.name)
+                        if (sanitized != null &&
+                            !sanitized.startsWith("__MACOSX/", ignoreCase = true) &&
+                            !sanitized.substringAfterLast('/').startsWith("._") &&
+                            seenPaths.add(sanitized.lowercase())
+                        ) {
+                            val out = ByteArrayOutputStream()
+                            var fileBytes = 0L
+                            while (true) {
+                                val read = zis.read(buffer)
+                                if (read <= 0) break
+                                fileBytes += read
+                                totalBytes += read
+                                if (fileBytes > MAX_SINGLE_FILE_BYTES || totalBytes > MAX_TOTAL_UNCOMPRESSED_BYTES) {
+                                    throw IllegalArgumentException("حجم الملفات داخل الأرشيف يتجاوز الحد المسموح به.")
+                                }
+                                out.write(buffer, 0, read)
+                            }
+                            rawEntries.add(sanitized to out.toByteArray())
+                        }
+                    }
+                    zis.closeEntry()
+                }
+            }
+        } ?: throw IllegalStateException("تعذر فتح ملف ZIP المحدد.")
+
+        val normalized = stripCommonDataPrefix(rawEntries)
+        normalized.map { (path, bytes) ->
+            val name = path.substringAfterLast('/')
+            ImportedFilePayload(
+                filePath = path,
+                fileName = name,
+                isJson = name.lowercase().endsWith(".json"),
+                rawBytes = bytes
+            )
+        }
+    }
+
+    suspend fun importFromTreeUri(
+        context: Context,
+        treeUri: Uri
+    ): List<ImportedFilePayload> = withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val rawEntries = mutableListOf<Pair<String, ByteArray>>()
+        val seenPaths = mutableSetOf<String>()
+
+        fun traverse(parentDocId: String, prefix: String) {
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+            val projection = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE
+            )
+            resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+
+                while (cursor.moveToNext()) {
+                    if (rawEntries.size >= MAX_ZIP_ENTRIES) return
+                    val docId = cursor.getString(idCol) ?: continue
+                    val displayName = cursor.getString(nameCol) ?: continue
+                    val mime = cursor.getString(mimeCol) ?: ""
+                    val size = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) cursor.getLong(sizeCol) else 0L
+                    val relativePath = if (prefix.isEmpty()) displayName else "$prefix/$displayName"
+
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        traverse(docId, relativePath)
+                    } else {
+                        val sanitized = sanitizeArchivePath(relativePath) ?: continue
+                        if (size > MAX_SINGLE_FILE_BYTES) continue
+                        if (!seenPaths.add(sanitized.lowercase())) continue
+                        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                        val bytes = resolver.openInputStream(docUri)?.use { it.readBytes() } ?: continue
+                        rawEntries.add(sanitized to bytes)
+                    }
+                }
+            }
+        }
+
+        traverse(rootDocId, "")
+        val normalized = stripCommonDataPrefix(rawEntries)
+        normalized.map { (path, bytes) ->
+            val name = path.substringAfterLast('/')
+            ImportedFilePayload(
+                filePath = path,
+                fileName = name,
+                isJson = name.lowercase().endsWith(".json"),
+                rawBytes = bytes
+            )
+        }
+    }
+
+    suspend fun exportAllAsZip(
+        context: Context,
+        destZipUri: Uri,
+        repository: SessionRepository,
+        files: List<FileQueueEntity>
+    ) = withContext(Dispatchers.IO) {
+        val writtenNames = mutableSetOf<String>()
+        context.contentResolver.openOutputStream(destZipUri, "wt")?.use { outStream ->
+            ZipOutputStream(outStream.buffered()).use { zos ->
+                for (entity in files) {
+                    val safeName = sanitizeArchivePath(entity.filePath) ?: sanitizeArchivePath(entity.fileName) ?: continue
+                    if (!writtenNames.add(safeName.lowercase())) continue
+                    val bytes = repository.readTranslatedOrOriginalBytes(entity)
+                    val entry = ZipEntry(safeName)
+                    zos.putNextEntry(entry)
+                    zos.write(bytes)
+                    zos.closeEntry()
+                }
+                zos.finish()
+            }
+        } ?: throw IllegalStateException("تعذر إنشاء ملف ZIP في الموقع المحدد.")
+    }
+
+    suspend fun writeBytesToUri(
+        context: Context,
+        destUri: Uri,
+        bytes: ByteArray
+    ) = withContext(Dispatchers.IO) {
+        context.contentResolver.openOutputStream(destUri, "wt")?.use { out ->
+            out.write(bytes)
+            out.flush()
+        } ?: throw IllegalStateException("تعذر الكتابة إلى الملف المحدد.")
+    }
+
+    /**
+     * Saves or overwrites a translated JSON file inside the user-chosen SAF directory.
+     */
+    suspend fun saveFileToOutputTree(
+        context: Context,
+        treeUri: Uri,
+        fileName: String,
+        bytes: ByteArray
+    ): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val resolver = context.contentResolver
+            val cleanName = fileName.substringAfterLast('/').substringAfterLast('\\')
+            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+            val existingUri = findChildDocumentUri(context, treeUri, rootDocId, cleanName)
+            val targetUri = existingUri ?: DocumentsContract.createDocument(
+                resolver,
+                parentDocUri,
+                "application/json",
+                cleanName
+            ) ?: return@withContext false
+
+            resolver.openOutputStream(targetUri, "wt")?.use { out ->
+                out.write(bytes)
+                out.flush()
+            } ?: return@withContext false
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun findChildDocumentUri(
+        context: Context,
+        treeUri: Uri,
+        parentDocId: String,
+        targetName: String
+    ): Uri? {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME
+        )
+        context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            while (cursor.moveToNext()) {
+                val name = cursor.getString(nameCol) ?: continue
+                if (name.equals(targetName, ignoreCase = false)) {
+                    val docId = cursor.getString(idCol) ?: continue
+                    return DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                }
+            }
+        }
+        return null
+    }
+
+    internal fun sanitizeArchivePath(rawPath: String): String? {
+        if (rawPath.contains('\u0000')) return null
+        val normalized = rawPath.replace('\\', '/').trim()
+        if (normalized.isEmpty() || normalized.startsWith("/") || normalized.contains(':')) return null
+        val segments = normalized.split('/').filter { it.isNotEmpty() && it != "." }
+        if (segments.isEmpty()) return null
+        if (segments.any { it == ".." }) return null
+        return segments.joinToString("/")
+    }
+
+    private fun stripCommonDataPrefix(
+        entries: List<Pair<String, ByteArray>>
+    ): List<Pair<String, ByteArray>> {
+        if (entries.isEmpty()) return emptyList()
+        val dataPrefixed = entries.all { (path, _) ->
+            val parts = path.split('/')
+            parts.size >= 2 && parts.dropLast(1).any { it.equals("data", ignoreCase = true) }
+        }
+        if (dataPrefixed) {
+            return entries.map { (path, bytes) ->
+                val parts = path.split('/')
+                val dataIndex = parts.dropLast(1).indexOfLast { it.equals("data", ignoreCase = true) }
+                val relative = parts.subList(dataIndex + 1, parts.size).joinToString("/")
+                relative to bytes
+            }
+        }
+        // If all entries share a single top-level wrapper folder, peel it off
+        val firstSegments = entries.map { it.first.substringBefore('/', "") }.toSet()
+        if (firstSegments.size == 1 && firstSegments.first().isNotEmpty() &&
+            entries.all { it.first.contains('/') }
+        ) {
+            val prefix = firstSegments.first() + "/"
+            return entries.map { (path, bytes) -> path.removePrefix(prefix) to bytes }
+        }
+        return entries
+    }
+}
