@@ -1,6 +1,8 @@
 package com.example.service
 
 import android.content.Context
+import com.example.data.DiagnosticLogEntry
+import com.example.data.LogLevel
 import com.example.data.SecureApiKeyStore
 import com.example.data.SessionRepository
 import com.example.data.TranslatorDatabase
@@ -17,10 +19,14 @@ data class RuntimeTranslationSnapshot(
     val isRunning: Boolean = false,
     val isPaused: Boolean = false,
     val isSplittingFallback: Boolean = false,
+    val isBuildingGlossary: Boolean = false,
+    val isProofreading: Boolean = false,
     val activeFilePath: String? = null,
     val rateLimitWaitSeconds: Long? = null,
     val selectedModel: String = SecureApiKeyStore.DEFAULT_MODEL,
-    val isModelFallback: Boolean = false
+    val isModelFallback: Boolean = false,
+    val autoModelEnabled: Boolean = true,
+    val availableModels: List<String> = GeminiTranslatorEngine.DEFAULT_MODEL_CHAIN
 )
 
 /**
@@ -28,6 +34,8 @@ data class RuntimeTranslationSnapshot(
  * between TranslationForegroundService and TranslatorViewModel without leaking Activities.
  */
 object AppRuntime {
+    private const val MAX_LOGS = 250
+
     @Volatile
     private var database: TranslatorDatabase? = null
 
@@ -42,8 +50,11 @@ object AppRuntime {
     private val _snapshot = MutableStateFlow(RuntimeTranslationSnapshot())
     val snapshot: StateFlow<RuntimeTranslationSnapshot> = _snapshot.asStateFlow()
 
-    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 24)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
+
+    private val _logs = MutableStateFlow<List<DiagnosticLogEntry>>(emptyList())
+    val logs: StateFlow<List<DiagnosticLogEntry>> = _logs.asStateFlow()
 
     fun getRepository(context: Context): SessionRepository {
         return repository ?: synchronized(this) {
@@ -60,7 +71,8 @@ object AppRuntime {
                 _snapshot.update { cur ->
                     cur.copy(
                         selectedModel = it.getSelectedModel(),
-                        isModelFallback = it.isModelFallback()
+                        isModelFallback = it.isModelFallback(),
+                        autoModelEnabled = it.isAutoModelEnabled()
                     )
                 }
             }
@@ -73,5 +85,22 @@ object AppRuntime {
 
     fun emitMessage(text: String) {
         _messages.tryEmit(text)
+    }
+
+    fun appendLog(level: LogLevel, source: String, message: String) {
+        val entry = DiagnosticLogEntry(
+            timestampMs = System.currentTimeMillis(),
+            level = level,
+            source = source,
+            message = message
+        )
+        _logs.update { current ->
+            val updated = current + entry
+            if (updated.size > MAX_LOGS) updated.takeLast(MAX_LOGS) else updated
+        }
+    }
+
+    fun clearLogs() {
+        _logs.value = emptyList()
     }
 }

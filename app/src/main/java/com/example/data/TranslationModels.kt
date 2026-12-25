@@ -35,14 +35,50 @@ enum class TargetLanguage(
     }
 }
 
+enum class GlossaryGender(val rawValue: String, val arabicLabel: String) {
+    MALE("male", "مذكر"),
+    FEMALE("female", "مؤنث"),
+    UNKNOWN("unknown", "غير محدد");
+
+    companion object {
+        fun fromRaw(value: String): GlossaryGender =
+            when (value.trim().lowercase()) {
+                "male", "m", "مذكر" -> MALE
+                "female", "f", "مؤنث" -> FEMALE
+                else -> UNKNOWN
+            }
+    }
+}
+
+data class GlossaryEntry(
+    val key: String,
+    val originalName: String,
+    val arabicName: String,
+    val gender: GlossaryGender = GlossaryGender.UNKNOWN,
+    val hasAl: Boolean = arabicName.trim().startsWith("ال")
+)
+
+enum class LogLevel {
+    INFO,
+    WARN,
+    ERROR
+}
+
+data class DiagnosticLogEntry(
+    val timestampMs: Long = System.currentTimeMillis(),
+    val level: LogLevel,
+    val source: String,
+    val message: String
+)
+
 sealed interface JsonPathSegment {
     data class Key(val name: String) : JsonPathSegment
     data class Index(val index: Int) : JsonPathSegment
 }
 
 /**
- * Describes a contiguous block of RPG Maker MV code=401 (Show Text) commands
- * merged into one multi-line entry for natural translation flow.
+ * Describes a contiguous block of RPG Maker MV/MZ code=401 (Show Text) or code=405
+ * (Scrolling Text) commands merged into one multi-line entry for natural translation flow.
  */
 data class Grouped401Block(
     val listPath: List<JsonPathSegment>,
@@ -51,14 +87,32 @@ data class Grouped401Block(
     val indent: Int
 )
 
+/**
+ * Describes a safe single-string target inside a choice branch mirror (code=402)
+ * synced automatically from its corresponding translated code=102 choice entry.
+ */
+data class SyncTargetPath(
+    val path: List<JsonPathSegment>
+)
+
 data class ExtractedEntry(
     val id: Int,
     val text: String,
     val path: List<JsonPathSegment>,
     val grouped401: Grouped401Block? = null,
     val wrapPrefix: String = "",
-    val wrapSuffix: String = ""
+    val wrapSuffix: String = "",
+    val speakerContext: String? = null,
+    val contextTag: String? = null,
+    val syncPaths: List<SyncTargetPath> = emptyList(),
+    val isScriptLiteral: Boolean = false
 )
+
+sealed interface ParseResult {
+    data class Success(val entries: List<ExtractedEntry>) : ParseResult
+    data object NoText : ParseResult
+    data class Error(val reason: String) : ParseResult
+}
 
 data class ImportedFilePayload(
     val filePath: String,

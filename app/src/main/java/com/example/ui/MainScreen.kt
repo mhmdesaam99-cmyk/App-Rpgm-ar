@@ -9,25 +9,33 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -38,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -46,6 +55,9 @@ import com.example.R
 import com.example.data.FileQueueEntity
 import com.example.ui.theme.ElectricTeal
 import com.example.ui.theme.SlateBg
+import com.example.ui.theme.SlateBorderStrong
+import com.example.ui.theme.SlateSurfaceHighest
+import com.example.ui.theme.TextPrimary
 
 @Composable
 fun MainScreen(viewModel: TranslatorViewModel) {
@@ -59,7 +71,6 @@ fun MainScreen(viewModel: TranslatorViewModel) {
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
-        // Proceed starting translation whether granted or denied (service runs safely either way)
         pendingActionAfterNotifPermission?.invoke()
         pendingActionAfterNotifPermission = null
     }
@@ -81,7 +92,6 @@ fun MainScreen(viewModel: TranslatorViewModel) {
         }
     }
 
-    // SAF Launchers (zero broad storage permissions)
     val folderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
@@ -144,7 +154,26 @@ fun MainScreen(viewModel: TranslatorViewModel) {
             .background(SlateBg),
         containerColor = SlateBg,
         contentWindowInsets = WindowInsets.safeDrawing,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState) { data ->
+                // Dark-theme styled toast notification instead of default bright white
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = SlateSurfaceHighest,
+                    border = BorderStroke(1.dp, SlateBorderStrong),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    Snackbar(
+                        snackbarData = data,
+                        containerColor = SlateSurfaceHighest,
+                        contentColor = TextPrimary,
+                        actionColor = ElectricTeal,
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                }
+            }
+        }
     ) { innerPadding ->
         Box(
             modifier = Modifier
@@ -176,18 +205,17 @@ fun MainScreen(viewModel: TranslatorViewModel) {
 
                     ScreenMode.RECOVERY -> {
                         Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 20.dp, vertical = 20.dp),
-                            verticalArrangement = Arrangement.spacedBy(20.dp)
+                            modifier = Modifier.fillMaxSize()
                         ) {
-                            AppHeader(
+                            StickyOpaqueHeader(
                                 hasApiKey = uiState.hasApiKey,
                                 selectedModel = uiState.selectedModel,
                                 onApiKeyClick = viewModel::openApiKeySheet
                             )
                             Box(
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 20.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 RecoveryCard(
@@ -205,18 +233,17 @@ fun MainScreen(viewModel: TranslatorViewModel) {
 
                     ScreenMode.UPLOAD -> {
                         Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 20.dp, vertical = 20.dp),
-                            verticalArrangement = Arrangement.spacedBy(20.dp)
+                            modifier = Modifier.fillMaxSize()
                         ) {
-                            AppHeader(
+                            StickyOpaqueHeader(
                                 hasApiKey = uiState.hasApiKey,
                                 selectedModel = uiState.selectedModel,
                                 onApiKeyClick = viewModel::openApiKeySheet
                             )
                             Box(
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 20.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 UploadCard(
@@ -237,80 +264,140 @@ fun MainScreen(viewModel: TranslatorViewModel) {
                     }
 
                     ScreenMode.WORKSPACE -> {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(
-                                start = 16.dp,
-                                end = 16.dp,
-                                top = 16.dp,
-                                bottom = 32.dp
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            item(key = "header") {
-                                AppHeader(
-                                    hasApiKey = uiState.hasApiKey,
-                                    selectedModel = uiState.selectedModel,
-                                    onApiKeyClick = viewModel::openApiKeySheet
-                                )
-                            }
+                        // Sticky opaque header pinned OUTSIDE the scrollable LazyColumn
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            StickyOpaqueHeader(
+                                hasApiKey = uiState.hasApiKey,
+                                selectedModel = uiState.selectedModel,
+                                onApiKeyClick = viewModel::openApiKeySheet
+                            )
 
-                            item(key = "controls") {
-                                ControlsBarCard(
-                                    uiState = uiState,
-                                    onLanguageSelected = viewModel::setTargetLanguage,
-                                    onBatchDelaySelected = viewModel::setBatchDelayMs,
-                                    onAutoDownloadToggled = { enabled ->
-                                        viewModel.setAutoDownload(enabled) {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f),
+                                contentPadding = PaddingValues(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = 14.dp,
+                                    bottom = 32.dp
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                item(key = "controls") {
+                                    ControlsBarCard(
+                                        uiState = uiState,
+                                        onLanguageSelected = viewModel::setTargetLanguage,
+                                        onAutoDownloadToggled = { enabled ->
+                                            viewModel.setAutoDownload(enabled) {
+                                                outputFolderPickerLauncher.launch(null)
+                                            }
+                                        },
+                                        onPickOutputFolder = {
                                             outputFolderPickerLauncher.launch(null)
+                                        },
+                                        onStartOrResume = {
+                                            runWithNotificationPermission {
+                                                viewModel.startOrResumeTranslation()
+                                            }
+                                        },
+                                        onPause = viewModel::pauseTranslation,
+                                        onReset = viewModel::openResetDialog,
+                                        onDownloadAllZip = {
+                                            zipExportLauncher.launch("data_translated.zip")
                                         }
-                                    },
-                                    onPickOutputFolder = {
-                                        outputFolderPickerLauncher.launch(null)
-                                    },
-                                    onStartOrResume = {
-                                        runWithNotificationPermission {
-                                            viewModel.startOrResumeTranslation()
+                                    )
+                                }
+
+                                item(key = "progress") {
+                                    CurrentProgressCard(uiState = uiState)
+                                }
+
+                                item(key = "advanced_options") {
+                                    CollapsibleAdvancedOptionsPanel(
+                                        batchSize = uiState.batchSize,
+                                        batchDelayMs = uiState.batchDelayMs,
+                                        scriptSetNameEnabled = uiState.scriptSetNameEnabled,
+                                        proofreadingEnabled = uiState.proofreadingEnabled,
+                                        isRunning = uiState.isRunning,
+                                        onBatchSizeSelected = viewModel::setBatchSize,
+                                        onBatchDelaySelected = viewModel::setBatchDelayMs,
+                                        onScriptSetNameToggled = viewModel::setScriptSetNameEnabled,
+                                        onProofreadingToggled = viewModel::setProofreadingEnabled
+                                    )
+                                }
+
+                                item(key = "glossary_panel") {
+                                    CollapsibleGlossaryPanel(
+                                        glossary = uiState.glossary,
+                                        onEditEntry = viewModel::openEditGlossaryEntry,
+                                        onDeleteEntry = viewModel::deleteGlossaryEntry,
+                                        onClearGlossary = viewModel::clearGlossary
+                                    )
+                                }
+
+                                item(key = "logs_panel") {
+                                    CollapsibleLogsPanel(
+                                        logs = uiState.logs,
+                                        issueCount = uiState.logIssueCount,
+                                        onClearLogs = viewModel::clearLogs
+                                    )
+                                }
+
+                                item(key = "queue_title") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 6.dp, start = 4.dp, end = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "${stringResource(R.string.queue_header)} (${uiState.selectedFilesCount}/${uiState.files.count { it.isJson }})",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        TextButton(
+                                            onClick = {
+                                                viewModel.toggleSelectAllFiles(!uiState.allSelectableChecked)
+                                            },
+                                            enabled = !uiState.isRunning,
+                                            modifier = Modifier.testTag("toggle_select_all_files")
+                                        ) {
+                                            Text(
+                                                text = stringResource(
+                                                    if (uiState.allSelectableChecked) R.string.action_deselect_all
+                                                    else R.string.action_select_all
+                                                )
+                                            )
                                         }
-                                    },
-                                    onPause = viewModel::pauseTranslation,
-                                    onReset = viewModel::openResetDialog,
-                                    onDownloadAllZip = {
-                                        zipExportLauncher.launch("data_translated.zip")
                                     }
-                                )
-                            }
+                                }
 
-                            item(key = "progress") {
-                                CurrentProgressCard(uiState = uiState)
-                            }
-
-                            item(key = "queue_title") {
-                                Text(
-                                    text = stringResource(R.string.queue_header),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(top = 6.dp, start = 4.dp)
-                                )
-                            }
-
-                            items(
-                                items = uiState.files,
-                                key = { it.filePath }
-                            ) { entity ->
-                                FileQueueItemCard(
-                                    entity = entity,
-                                    isBusy = uiState.isRunning,
-                                    onDownloadJson = {
-                                        pendingSingleExport = entity
-                                        singleFileExportLauncher.launch(entity.fileName)
-                                    },
-                                    onRetry = {
-                                        runWithNotificationPermission {
-                                            viewModel.retrySingleFile(entity.filePath)
+                                items(
+                                    items = uiState.files,
+                                    key = { it.filePath }
+                                ) { entity ->
+                                    FileQueueItemCard(
+                                        entity = entity,
+                                        isBusy = uiState.isRunning,
+                                        onToggleSelected = { checked ->
+                                            viewModel.toggleFileSelection(entity.filePath, checked)
+                                        },
+                                        onDownloadJson = {
+                                            pendingSingleExport = entity
+                                            singleFileExportLauncher.launch(entity.fileName)
+                                        },
+                                        onRetry = {
+                                            runWithNotificationPermission {
+                                                viewModel.retrySingleFile(entity.filePath)
+                                            }
+                                        },
+                                        onRescan = {
+                                            viewModel.rescanFile(entity)
                                         }
-                                    }
-                                )
+                                    )
+                                }
                             }
                         }
                     }
@@ -323,8 +410,12 @@ fun MainScreen(viewModel: TranslatorViewModel) {
         ApiKeyBottomSheet(
             initialKey = viewModel.readStoredApiKey(),
             selectedModel = uiState.selectedModel,
+            autoModelEnabled = uiState.autoModelEnabled,
+            availableModels = uiState.availableModels,
             isModelFallback = uiState.isModelFallback,
             isRefreshingModel = uiState.isRefreshingModel,
+            onAutoModelSelected = { viewModel.setAutoModelEnabled(true) },
+            onManualModelSelected = { modelId -> viewModel.selectManualModel(modelId) },
             onRefreshModel = { typedKey -> viewModel.refreshModelFromApi(typedKey) },
             onSave = viewModel::saveApiKey,
             onClear = viewModel::clearApiKey,
@@ -337,5 +428,36 @@ fun MainScreen(viewModel: TranslatorViewModel) {
             onConfirm = viewModel::confirmResetAndClearAll,
             onDismiss = viewModel::dismissResetDialog
         )
+    }
+
+    uiState.editingGlossaryEntry?.let { entry ->
+        EditGlossaryEntryDialog(
+            entry = entry,
+            onSave = viewModel::saveGlossaryEntry,
+            onDismiss = viewModel::dismissEditGlossaryEntry
+        )
+    }
+}
+
+@Composable
+private fun StickyOpaqueHeader(
+    hasApiKey: Boolean,
+    selectedModel: String,
+    onApiKeyClick: () -> Unit
+) {
+    Surface(
+        color = SlateBg,
+        shadowElevation = 2.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            AppHeader(
+                hasApiKey = hasApiKey,
+                selectedModel = selectedModel,
+                onApiKeyClick = onApiKeyClick,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        }
     }
 }

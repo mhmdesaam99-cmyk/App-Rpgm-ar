@@ -4,30 +4,53 @@ import android.util.Log
 import com.example.data.ExtractedEntry
 import com.example.data.Grouped401Block
 import com.example.data.JsonPathSegment
+import com.example.data.ParseResult
+import com.example.data.SyncTargetPath
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
+data class GlossaryActorHint(
+    val id: Int,
+    val name: String,
+    val profile: String
+)
+
+data class GlossaryScanPayload(
+    val actorHints: List<GlossaryActorHint>,
+    val placeNames: List<String>,
+    val speakerTags: List<String>,
+    val contextSnippets: List<String>
+) {
+    fun isEmpty(): Boolean =
+        actorHints.isEmpty() && placeNames.isEmpty() && speakerTags.isEmpty() && contextSnippets.isEmpty()
+}
+
 /**
- * Strict, deterministic RPG Maker MV JSON extractor and injector.
- * Only touches known safe player-visible text fields and event dialogue/choice commands.
- * Consecutive code=401 (Show Text) lines with the same indent are merged into one
- * multi-line block so Arabic sentences keep natural flow, then safely split back.
- * Preserves notetags, plugin commands, script calls, comments, filenames, IDs, and nulls.
+ * Strict, deterministic RPG Maker MV/MZ JSON extractor and injector.
+ * - Strips UTF-8 BOM before parsing.
+ * - Supports suffixed filenames such as Map001-En.json, Actors_EN.json, System-ja.json, etc.
+ * - Never swallows JSON parse errors as "no text": returns explicit ParseResult.Error.
+ * - Groups consecutive code=401/405 lines sharing indent with speaker context from code=101.
+ * - Keeps code=402 choice branch labels synced with translated code=102 options where safe.
+ * - Strictly preserves notetags, plugin commands (except Notify: toasts), and scripts (unless
+ *   the user explicitly enables optional .setName("...") translation).
  */
 object RpgmJsonParser {
 
     private const val TAG = "RpgmJsonParser"
-    private val SKIPPED_FILES = setOf("animations.json", "tilesets.json")
 
-    private val DATABASE_FILES = setOf(
-        "actors.json",
-        "classes.json",
-        "skills.json",
-        "items.json",
-        "weapons.json",
-        "armors.json",
-        "enemies.json",
-        "states.json"
+    private val SKIPPED_BASE_NAMES = setOf("animations", "tilesets")
+
+    private val DATABASE_BASE_NAMES = setOf(
+        "actors",
+        "classes",
+        "skills",
+        "items",
+        "weapons",
+        "armors",
+        "enemies",
+        "states"
     )
 
     private val DATABASE_SAFE_FIELDS = listOf(
@@ -51,9 +74,14 @@ object RpgmJsonParser {
 
     private val SYSTEM_TERMS_SECTIONS = listOf("basic", "commands", "params")
 
-    private val MAP_FILE_REGEX = Regex("^map\\d+\\.json$", RegexOption.IGNORE_CASE)
+    // Flexible matching supporting suffixes like Map001-En.json, Map006_EN.json, Map001 (1).json
+    private val MAP_FILE_REGEX = Regex("^map\\d+(?:[-_.\\s].*)?\\.json$", RegexOption.IGNORE_CASE)
+    private val KNOWN_BASE_REGEX = Regex(
+        "^(actors|classes|skills|items|weapons|armors|enemies|states|system|mapinfos|commonevents|troops|animations|tilesets)(?:[-_.\\s].*)?\\.json$",
+        RegexOption.IGNORE_CASE
+    )
 
-    // Player-visible hover labels inside common RPG Maker MV mouse cursor plugin comments.
+    // Player-visible hover labels inside common RPG Maker MV/MZ mouse cursor plugin comments.
     private val MOUSE_TAG_LABEL_REGEX = Regex(
         "^(\\s*<mouse\\s+(?:talk|touch|exit)\\s+(?:\\d+\\s+\\d+\\s+)?)([^<>]+?)(\\s*>\\s*)$",
         RegexOption.IGNORE_CASE
@@ -69,18 +97,70 @@ object RpgmJsonParser {
         RegexOption.IGNORE_CASE
     )
 
-    fun shouldSkipFile(fileName: String): Boolean {
-        val lower = fileName.lowercase()
-        if (!lower.endsWith(".json")) return true
-        return lower in SKIPPED_FILES
+    // Optional whitelisted display-name call inside script commands (code=355/655), OFF by default.
+    private val SCRIPT_SET_NAME_REGEX = Regex(
+        "(.*\\.setName\\(\\s*([\"']))([^\"'\\\\]*(?:\\\\.[^\"'\\\\]*)*)(\\2\\s*\\).*)"
+    )
+
+    // Speaker tag at the start of dialogue lines (e.g. \n<\n[1]>, \nd<Soldier>, \nt<Mercenary>)
+    private val NAME_BOX_REGEX = Regex("\\\\n[dt]?<([^>]+)>", RegexOption.IGNORE_CASE)
+    private val ACTOR_VAR_REGEX = Regex("\\\\n\\[\\d+]", RegexOption.IGNORE_CASE)
+
+    fun normalizeBaseName(fileName: String): String {
+        val clean = fileName.substringAfterLast('/').substringAfterLast('\\').trim()
+        val match = KNOWN_BASE_REGEX.matchEntire(clean)
+        if (match != null) return match.groupValues[1].lowercase()
+        if (MAP_FILE_REGEX.matches(clean)) return "map"
+        return clean.removeSuffix(".json").lowercase()
     }
 
-    fun extractEntries(fileName: String, rawJson: String): List<ExtractedEntry> {
-        if (shouldSkipFile(fileName)) return emptyList()
-        val cleanJson = stripBom(rawJson).trim()
-        if (cleanJson.isEmpty()) return emptyList()
+    fun shouldSkipFile(fileName: String): Boolean {
+        val clean = fileName.substringAfterLast('/').substringAfterLast('\\').trim()
+        val lower = clean.lowercase()
+        if (!lower.endsWith(".json")) return true
+        return normalizeBaseName(clean) in SKIPPED_BASE_NAMES
+    }
 
-        val lower = fileName.lowercase()
+    fun stripBom(text: String): String {
+        var result = text
+        if (result.startsWith("\uFEFF")) {
+            result = result.substring(1)
+        }
+        return result
+    }
+
+    /**
+     * Convenience extractor returning an empty list when skipped or on error.
+     * Prefer [parseEntries] for diagnostics-aware flows.
+     */
+    fun extractEntries(
+        fileName: String,
+        rawJson: String,
+        includeScriptSetNames: Boolean = false
+    ): List<ExtractedEntry> = when (val res = parseEntries(fileName, rawJson, includeScriptSetNames)) {
+        is ParseResult.Success -> res.entries
+        is ParseResult.NoText, is ParseResult.Error -> emptyList()
+    }
+
+    /**
+     * Diagnostics-aware parser distinguishing valid empty/skipped files from real JSON or
+     * structural errors.
+     */
+    fun parseEntries(
+        fileName: String,
+        rawJson: String,
+        includeScriptSetNames: Boolean = false
+    ): ParseResult {
+        val lower = fileName.substringAfterLast('/').substringAfterLast('\\').trim().lowercase()
+        if (!lower.endsWith(".json")) return ParseResult.NoText
+        val baseName = normalizeBaseName(fileName)
+        if (baseName in SKIPPED_BASE_NAMES) return ParseResult.NoText
+
+        val cleanJson = stripBom(rawJson).trim()
+        if (cleanJson.isEmpty()) {
+            return ParseResult.Error("الملف فارغ (0 بايت بعد إزالة المسافات)")
+        }
+
         val entries = mutableListOf<ExtractedEntry>()
 
         fun addEntry(
@@ -88,7 +168,11 @@ object RpgmJsonParser {
             path: List<JsonPathSegment>,
             grouped401: Grouped401Block? = null,
             wrapPrefix: String = "",
-            wrapSuffix: String = ""
+            wrapSuffix: String = "",
+            speakerContext: String? = null,
+            contextTag: String? = null,
+            syncPaths: List<SyncTargetPath> = emptyList(),
+            isScriptLiteral: Boolean = false
         ) {
             entries.add(
                 ExtractedEntry(
@@ -97,49 +181,65 @@ object RpgmJsonParser {
                     path = path,
                     grouped401 = grouped401,
                     wrapPrefix = wrapPrefix,
-                    wrapSuffix = wrapSuffix
+                    wrapSuffix = wrapSuffix,
+                    speakerContext = speakerContext,
+                    contextTag = contextTag,
+                    syncPaths = syncPaths,
+                    isScriptLiteral = isScriptLiteral
                 )
             )
         }
 
         try {
             when {
-                lower in DATABASE_FILES -> {
+                baseName in DATABASE_BASE_NAMES -> {
+                    if (!cleanJson.startsWith("[")) {
+                        return ParseResult.Error("بنية غير متوقعة: يجب أن يبدأ ملف قاعدة البيانات بمصفوفة [ ]")
+                    }
                     val root = JSONArray(cleanJson)
                     for (i in 0 until root.length()) {
                         val obj = root.optJSONObject(i) ?: continue
                         val basePath = listOf(JsonPathSegment.Index(i))
+                        val label = obj.optString("name").takeIf { it.isNotBlank() }
                         for (field in DATABASE_SAFE_FIELDS) {
                             val value = obj.opt(field)
                             if (value is String && value.isNotBlank()) {
-                                addEntry(value, basePath + JsonPathSegment.Key(field), null)
+                                addEntry(
+                                    text = value,
+                                    path = basePath + JsonPathSegment.Key(field),
+                                    speakerContext = if (baseName == "actors" && label != null) "Actor[$i]:$label" else null,
+                                    contextTag = "$baseName.$field"
+                                )
                             }
                         }
                     }
                 }
 
-                lower == "system.json" -> {
+                baseName == "system" -> {
+                    if (!cleanJson.startsWith("{")) {
+                        return ParseResult.Error("بنية غير متوقعة: يجب أن يبدأ ملف System.json بكائن { }")
+                    }
                     val root = JSONObject(cleanJson)
                     for (field in listOf("gameTitle", "currencyUnit")) {
                         val value = root.opt(field)
                         if (value is String && value.isNotBlank()) {
-                            addEntry(value, listOf(JsonPathSegment.Key(field)), null)
+                            addEntry(
+                                text = value,
+                                path = listOf(JsonPathSegment.Key(field)),
+                                contextTag = "system.$field"
+                            )
                         }
                     }
                     for (arrayField in SYSTEM_STRING_ARRAY_FIELDS) {
                         val arr = root.optJSONArray(arrayField) ?: continue
-                        extractStringArray(arr, listOf(JsonPathSegment.Key(arrayField)), ::addEntry)
+                        extractStringArray(arr, listOf(JsonPathSegment.Key(arrayField)), "system.$arrayField", ::addEntry)
                     }
                     val terms = root.optJSONObject("terms")
                     if (terms != null) {
                         val termsPath = listOf(JsonPathSegment.Key("terms"))
                         for (section in SYSTEM_TERMS_SECTIONS) {
                             val arr = terms.optJSONArray(section) ?: continue
-                            extractStringArray(
-                                arr,
-                                termsPath + JsonPathSegment.Key(section),
-                                ::addEntry
-                            )
+                            extractStringArray(arr, termsPath + JsonPathSegment.Key(section), "system.terms.$section", ::addEntry)
                         }
                         val messages = terms.optJSONObject("messages")
                         if (messages != null) {
@@ -149,35 +249,50 @@ object RpgmJsonParser {
                                 val key = keys.next()
                                 val value = messages.opt(key)
                                 if (value is String && value.isNotBlank()) {
-                                    addEntry(value, msgPath + JsonPathSegment.Key(key), null)
+                                    addEntry(
+                                        text = value,
+                                        path = msgPath + JsonPathSegment.Key(key),
+                                        contextTag = "system.terms.messages.$key"
+                                    )
                                 }
                             }
                         }
                     }
                 }
 
-                lower == "mapinfos.json" -> {
+                baseName == "mapinfos" -> {
+                    if (!cleanJson.startsWith("[")) {
+                        return ParseResult.Error("بنية غير متوقعة: يجب أن يبدأ ملف MapInfos.json بمصفوفة [ ]")
+                    }
                     val root = JSONArray(cleanJson)
                     for (i in 0 until root.length()) {
                         val obj = root.optJSONObject(i) ?: continue
                         val name = obj.opt("name")
                         if (name is String && name.isNotBlank()) {
                             addEntry(
-                                name,
-                                listOf(JsonPathSegment.Index(i), JsonPathSegment.Key("name")),
-                                null
+                                text = name,
+                                path = listOf(JsonPathSegment.Index(i), JsonPathSegment.Key("name")),
+                                contextTag = "mapinfo.name"
                             )
                         }
                     }
                 }
 
                 MAP_FILE_REGEX.matches(lower) -> {
+                    if (!cleanJson.startsWith("{")) {
+                        return ParseResult.Error("بنية غير متوقعة: يجب أن يبدأ ملف الخريطة بكائن { }")
+                    }
                     val root = JSONObject(cleanJson)
                     val displayName = root.opt("displayName")
                     if (displayName is String && displayName.isNotBlank()) {
-                        addEntry(displayName, listOf(JsonPathSegment.Key("displayName")), null)
+                        addEntry(
+                            text = displayName,
+                            path = listOf(JsonPathSegment.Key("displayName")),
+                            contextTag = "map.displayName"
+                        )
                     }
-                    val events = root.optJSONArray("events") ?: return entries
+                    val events = root.optJSONArray("events")
+                        ?: return if (entries.isEmpty()) ParseResult.NoText else ParseResult.Success(entries)
                     for (eIdx in 0 until events.length()) {
                         val eventObj = events.optJSONObject(eIdx) ?: continue
                         val pages = eventObj.optJSONArray("pages") ?: continue
@@ -191,12 +306,15 @@ object RpgmJsonParser {
                                 JsonPathSegment.Index(pIdx),
                                 JsonPathSegment.Key("list")
                             )
-                            extractEventCommandList(list, listPath, entries)
+                            extractEventCommandList(list, listPath, entries, includeScriptSetNames)
                         }
                     }
                 }
 
-                lower == "commonevents.json" -> {
+                baseName == "commonevents" -> {
+                    if (!cleanJson.startsWith("[")) {
+                        return ParseResult.Error("بنية غير متوقعة: يجب أن يبدأ ملف CommonEvents.json بمصفوفة [ ]")
+                    }
                     val root = JSONArray(cleanJson)
                     for (i in 0 until root.length()) {
                         val eventObj = root.optJSONObject(i) ?: continue
@@ -205,11 +323,14 @@ object RpgmJsonParser {
                             JsonPathSegment.Index(i),
                             JsonPathSegment.Key("list")
                         )
-                        extractEventCommandList(list, listPath, entries)
+                        extractEventCommandList(list, listPath, entries, includeScriptSetNames)
                     }
                 }
 
-                lower == "troops.json" -> {
+                baseName == "troops" -> {
+                    if (!cleanJson.startsWith("[")) {
+                        return ParseResult.Error("بنية غير متوقعة: يجب أن يبدأ ملف Troops.json بمصفوفة [ ]")
+                    }
                     val root = JSONArray(cleanJson)
                     for (tIdx in 0 until root.length()) {
                         val troopObj = root.optJSONObject(tIdx) ?: continue
@@ -223,23 +344,42 @@ object RpgmJsonParser {
                                 JsonPathSegment.Index(pIdx),
                                 JsonPathSegment.Key("list")
                             )
-                            extractEventCommandList(list, listPath, entries)
+                            extractEventCommandList(list, listPath, entries, includeScriptSetNames)
                         }
                     }
                 }
+
+                else -> {
+                    // Validate JSON syntax even for unrecognized files so corrupt JSON is surfaced honestly
+                    when {
+                        cleanJson.startsWith("[") -> JSONArray(cleanJson)
+                        cleanJson.startsWith("{") -> JSONObject(cleanJson)
+                        else -> return ParseResult.Error("محتوى JSON غير صالح")
+                    }
+                    return ParseResult.NoText
+                }
             }
+        } catch (e: JSONException) {
+            val detail = e.message?.take(220).orEmpty().ifBlank { "صيغة JSON غير صالحة" }
+            Log.e(TAG, "JSON syntax error in $fileName: $detail", e)
+            return ParseResult.Error("JSON غير صالح: $detail")
+        } catch (e: OutOfMemoryError) {
+            Log.e(TAG, "Out of memory parsing $fileName", e)
+            return ParseResult.Error("حجم الملف أكبر من الذاكرة المتاحة حالياً")
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to parse $fileName", e)
-            return emptyList()
+            val detail = e.localizedMessage?.take(220).orEmpty().ifBlank { e.javaClass.simpleName }
+            Log.e(TAG, "Failed to parse $fileName: $detail", e)
+            return ParseResult.Error(detail)
         }
 
-        return entries
+        return if (entries.isEmpty()) ParseResult.NoText else ParseResult.Success(entries)
     }
 
     /**
-     * Re-injects translated strings into a fresh parse (deep clone) of the original JSON.
-     * For grouped code=401 blocks, splits multi-line translations back into original slots
-     * (padding with "" when shorter or appending extra code=401 commands when longer).
+     * Re-injects translated strings into a fresh parse of the original JSON.
+     * - For wrapped plugin/script entries, restores delimiters safely and escapes JS quotes.
+     * - For choice entries (code=102), also updates any synced code=402 choice branch labels.
+     * - For grouped code=401/405 blocks, splits multi-line translations back into slots cleanly.
      */
     fun injectTranslations(
         originalJson: String,
@@ -256,23 +396,38 @@ object RpgmJsonParser {
             else -> return cleanJson
         }
 
-        // 1. Apply non-grouped entries directly (re-wrapping plugin label delimiters when present)
+        // 1. Apply non-grouped entries directly (plus synced code=402 targets)
         for (entry in entries) {
             if (entry.grouped401 != null) continue
             val translated = translatedMap[entry.id] ?: continue
-            val finalValue = if (entry.wrapPrefix.isNotEmpty() || entry.wrapSuffix.isNotEmpty()) {
-                val cleaned = if (entry.wrapPrefix.trimStart().startsWith("<")) {
-                    translated.replace('\r', ' ').replace('\n', ' ')
-                        .replace('<', ' ').replace('>', ' ').trim()
-                } else {
-                    translated.replace('\r', ' ').replace('\n', ' ').trim()
+            val finalValue = when {
+                entry.isScriptLiteral -> {
+                    val escaped = escapeForJsQuote(
+                        translated.replace('\r', ' ').replace('\n', ' ').trim(),
+                        quoteChar = if (entry.wrapPrefix.endsWith("'")) '\'' else '"'
+                    ).ifEmpty { entry.text }
+                    "${entry.wrapPrefix}$escaped${entry.wrapSuffix}"
                 }
-                val safeLabel = cleaned.ifEmpty { entry.text }
-                "${entry.wrapPrefix}$safeLabel${entry.wrapSuffix}"
-            } else {
-                translated
+
+                entry.wrapPrefix.isNotEmpty() || entry.wrapSuffix.isNotEmpty() -> {
+                    val cleaned = if (entry.wrapPrefix.trimStart().startsWith("<")) {
+                        translated.replace('\r', ' ').replace('\n', ' ')
+                            .replace('<', ' ').replace('>', ' ').trim()
+                    } else {
+                        translated.replace('\r', ' ').replace('\n', ' ').trim()
+                    }
+                    val safeLabel = cleaned.ifEmpty { entry.text }
+                    "${entry.wrapPrefix}$safeLabel${entry.wrapSuffix}"
+                }
+
+                else -> translated
             }
             setValueAtPath(root, entry.path, finalValue)
+
+            // Keep safe code=402 choice branch mirror labels synced with code=102
+            for (sync in entry.syncPaths) {
+                setValueAtPath(root, sync.path, translated)
+            }
         }
 
         // 2. Rebuild any command lists containing grouped 401/405 blocks cleanly in one pass
@@ -296,7 +451,6 @@ object RpgmJsonParser {
                     val translatedRaw = translatedMap[entry.id] ?: ""
                     val lines = translatedRaw.replace("\r\n", "\n").replace("\r", "\n").split('\n')
 
-                    // Fill original slots (pad with empty string if translation has fewer lines)
                     for (slot in 0 until block.count) {
                         val originalCmd = originalList.optJSONObject(idx + slot)
                         val lineText = lines.getOrNull(slot) ?: ""
@@ -310,7 +464,6 @@ object RpgmJsonParser {
                         }
                     }
 
-                    // Safely append extra commands if translation has more lines than original
                     if (lines.size > block.count) {
                         for (extra in block.count until lines.size) {
                             rebuilt.put(createTextCommand(cmdCode, block.indent, lines[extra]))
@@ -330,6 +483,122 @@ object RpgmJsonParser {
         }
     }
 
+    /**
+     * Collects compact samples from Actors, MapInfos, and Map files for the automatic
+     * pre-pass glossary & gender detection step.
+     */
+    fun collectGlossarySamples(files: List<Pair<String, String>>): GlossaryScanPayload {
+        val actorHints = mutableListOf<GlossaryActorHint>()
+        val placeNames = linkedSetOf<String>()
+        val speakerTags = linkedSetOf<String>()
+        val contextSnippets = mutableListOf<String>()
+        val maxSnippets = 65
+        val maxActors = 60
+        val maxPlaces = 40
+        val maxTags = 40
+
+        for ((fileName, rawJson) in files) {
+            val base = normalizeBaseName(fileName)
+            val clean = stripBom(rawJson).trim()
+            if (clean.isEmpty()) continue
+            try {
+                when {
+                    base == "actors" && clean.startsWith("[") -> {
+                        val arr = JSONArray(clean)
+                        for (i in 0 until arr.length()) {
+                            if (actorHints.size >= maxActors) break
+                            val obj = arr.optJSONObject(i) ?: continue
+                            val id = obj.optInt("id", i)
+                            val name = obj.optString("name").trim()
+                            val profile = obj.optString("profile").trim().replace('\n', ' ').take(120)
+                            if (name.isNotBlank()) {
+                                actorHints.add(GlossaryActorHint(id = id, name = name, profile = profile))
+                            }
+                        }
+                    }
+
+                    base == "mapinfos" && clean.startsWith("[") -> {
+                        val arr = JSONArray(clean)
+                        for (i in 0 until arr.length()) {
+                            if (placeNames.size >= maxPlaces) break
+                            val obj = arr.optJSONObject(i) ?: continue
+                            val name = obj.optString("name").trim()
+                            if (name.isNotBlank() && name.any { it.isLetter() }) {
+                                placeNames.add(name)
+                            }
+                        }
+                    }
+
+                    base == "map" && clean.startsWith("{") -> {
+                        val root = JSONObject(clean)
+                        val displayName = root.optString("displayName").trim()
+                        if (displayName.isNotBlank() && placeNames.size < maxPlaces) {
+                            placeNames.add(displayName)
+                        }
+                        val events = root.optJSONArray("events") ?: continue
+                        for (eIdx in 0 until events.length()) {
+                            val eventObj = events.optJSONObject(eIdx) ?: continue
+                            val pages = eventObj.optJSONArray("pages") ?: continue
+                            for (pIdx in 0 until pages.length()) {
+                                val list = pages.optJSONObject(pIdx)?.optJSONArray("list") ?: continue
+                                var lastSpeaker: String? = null
+                                for (cIdx in 0 until list.length()) {
+                                    val cmd = list.optJSONObject(cIdx) ?: continue
+                                    val code = cmd.optInt("code", -1)
+                                    val params = cmd.optJSONArray("parameters") ?: continue
+                                    when (code) {
+                                        101 -> {
+                                            val face = params.optString(0).takeIf { it.isNotBlank() }
+                                            val speaker = if (params.length() > 4) {
+                                                params.optString(4).takeIf { it.isNotBlank() }
+                                            } else null
+                                            lastSpeaker = speaker ?: face
+                                            if (speaker != null && speakerTags.size < maxTags) {
+                                                speakerTags.add(speaker)
+                                            }
+                                        }
+
+                                        401 -> {
+                                            val line = params.optString(0).trim()
+                                            if (line.isEmpty()) continue
+                                            val tagMatch = NAME_BOX_REGEX.find(line)
+                                            if (tagMatch != null && speakerTags.size < maxTags) {
+                                                val inner = tagMatch.groupValues[1].trim()
+                                                if (inner.any { it.isLetter() }) {
+                                                    speakerTags.add(tagMatch.value)
+                                                }
+                                            }
+                                            if (contextSnippets.size < maxSnippets) {
+                                                val hasActorRef = ACTOR_VAR_REGEX.containsMatchIn(line)
+                                                val hasGenderCue = GENDER_CUE_REGEX.containsMatchIn(line)
+                                                if (hasActorRef || hasGenderCue || tagMatch != null) {
+                                                    val prefix = lastSpeaker?.let { "[$it] " }.orEmpty()
+                                                    contextSnippets.add("$prefix${line.take(150)}")
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (contextSnippets.size >= maxSnippets && speakerTags.size >= maxTags) {
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Skip malformed file during optional sampling; main parser reports exact errors
+            }
+        }
+
+        return GlossaryScanPayload(
+            actorHints = actorHints,
+            placeNames = placeNames.toList(),
+            speakerTags = speakerTags.toList(),
+            contextSnippets = contextSnippets
+        )
+    }
+
     private fun createTextCommand(code: Int, indent: Int, text: String): JSONObject {
         return JSONObject()
             .put("code", code)
@@ -340,12 +609,23 @@ object RpgmJsonParser {
     private fun extractStringArray(
         arr: JSONArray,
         basePath: List<JsonPathSegment>,
-        addEntry: (String, List<JsonPathSegment>, Grouped401Block?) -> Unit
+        contextTag: String,
+        addEntry: (
+            text: String,
+            path: List<JsonPathSegment>,
+            grouped401: Grouped401Block?,
+            wrapPrefix: String,
+            wrapSuffix: String,
+            speakerContext: String?,
+            contextTag: String?,
+            syncPaths: List<SyncTargetPath>,
+            isScriptLiteral: Boolean
+        ) -> Unit
     ) {
         for (i in 0 until arr.length()) {
             val value = arr.opt(i)
             if (value is String && value.isNotBlank()) {
-                addEntry(value, basePath + JsonPathSegment.Index(i), null)
+                addEntry(value, basePath + JsonPathSegment.Index(i), null, "", "", null, contextTag, emptyList(), false)
             }
         }
     }
@@ -353,14 +633,19 @@ object RpgmJsonParser {
     private fun extractEventCommandList(
         list: JSONArray,
         listPath: List<JsonPathSegment>,
-        entries: MutableList<ExtractedEntry>
+        entries: MutableList<ExtractedEntry>,
+        includeScriptSetNames: Boolean
     ) {
         fun addEntry(
             text: String,
             path: List<JsonPathSegment>,
             grouped401: Grouped401Block? = null,
             wrapPrefix: String = "",
-            wrapSuffix: String = ""
+            wrapSuffix: String = "",
+            speakerContext: String? = null,
+            contextTag: String? = null,
+            syncPaths: List<SyncTargetPath> = emptyList(),
+            isScriptLiteral: Boolean = false
         ) {
             entries.add(
                 ExtractedEntry(
@@ -369,12 +654,19 @@ object RpgmJsonParser {
                     path = path,
                     grouped401 = grouped401,
                     wrapPrefix = wrapPrefix,
-                    wrapSuffix = wrapSuffix
+                    wrapSuffix = wrapSuffix,
+                    speakerContext = speakerContext,
+                    contextTag = contextTag,
+                    syncPaths = syncPaths,
+                    isScriptLiteral = isScriptLiteral
                 )
             )
         }
 
         var cmdIdx = 0
+        var lastSpeakerHint: String? = null
+        var lastSpeakerIndent = -1
+
         while (cmdIdx < list.length()) {
             val cmdObj = list.optJSONObject(cmdIdx)
             if (cmdObj == null) {
@@ -382,6 +674,7 @@ object RpgmJsonParser {
                 continue
             }
             val code = cmdObj.optInt("code", -1)
+            val indent = cmdObj.optInt("indent", 0)
             val params = cmdObj.optJSONArray("parameters")
             if (params == null) {
                 cmdIdx++
@@ -390,24 +683,31 @@ object RpgmJsonParser {
 
             when (code) {
                 101 -> {
-                    // Show Text header: in MZ or MV speaker-name extensions, parameters[4] holds the speaker name
-                    if (params.length() > 4) {
-                        val speaker = params.opt(4)
-                        if (speaker is String && speaker.isNotBlank()) {
-                            val path = listPath + listOf(
-                                JsonPathSegment.Index(cmdIdx),
-                                JsonPathSegment.Key("parameters"),
-                                JsonPathSegment.Index(4)
-                            )
-                            addEntry(speaker, path, null)
-                        }
+                    val faceName = params.optString(0).takeIf { it.isNotBlank() }
+                    val speaker = if (params.length() > 4) {
+                        params.opt(4) as? String
+                    } else null
+                    lastSpeakerHint = speaker?.takeIf { it.isNotBlank() } ?: faceName
+                    lastSpeakerIndent = indent
+
+                    if (!speaker.isNullOrBlank()) {
+                        val path = listPath + listOf(
+                            JsonPathSegment.Index(cmdIdx),
+                            JsonPathSegment.Key("parameters"),
+                            JsonPathSegment.Index(4)
+                        )
+                        addEntry(
+                            text = speaker,
+                            path = path,
+                            speakerContext = faceName,
+                            contextTag = "speaker.101"
+                        )
                     }
                     cmdIdx++
                 }
 
                 401, 405 -> {
-                    // Merge contiguous code=401 (Show Text) or code=405 (Scrolling Text) sharing indent
-                    val blockIndent = cmdObj.optInt("indent", 0)
+                    val blockIndent = indent
                     val startIdx = cmdIdx
                     val lines = mutableListOf<String>()
 
@@ -424,6 +724,9 @@ object RpgmJsonParser {
                     if (lines.isNotEmpty()) {
                         val merged = lines.joinToString("\n")
                         if (merged.isNotBlank()) {
+                            val tagMatch = NAME_BOX_REGEX.find(merged)
+                            val speakerHint = tagMatch?.value
+                                ?: if (lastSpeakerIndent == blockIndent) lastSpeakerHint else null
                             val block = Grouped401Block(
                                 listPath = listPath,
                                 startIndex = startIdx,
@@ -435,7 +738,13 @@ object RpgmJsonParser {
                                 JsonPathSegment.Key("parameters"),
                                 JsonPathSegment.Index(0)
                             )
-                            addEntry(merged, firstPath, block)
+                            addEntry(
+                                text = merged,
+                                path = firstPath,
+                                grouped401 = block,
+                                speakerContext = speakerHint,
+                                contextTag = if (code == 405) "scroll.405" else "dialogue.401"
+                            )
                         }
                     } else {
                         cmdIdx++
@@ -443,7 +752,6 @@ object RpgmJsonParser {
                 }
 
                 102 -> {
-                    // Show Choices: parameters[0] is array of choice strings
                     val choices = params.optJSONArray(0)
                     if (choices != null) {
                         val choicesPath = listPath + listOf(
@@ -451,10 +759,18 @@ object RpgmJsonParser {
                             JsonPathSegment.Key("parameters"),
                             JsonPathSegment.Index(0)
                         )
+                        // Locate safe matching code=402 choice branch mirror labels at the same indent
+                        val syncMap = findMatchingChoiceBranchMirrors(list, listPath, cmdIdx, indent, choices)
                         for (cIdx in 0 until choices.length()) {
                             val choiceText = choices.opt(cIdx)
                             if (choiceText is String && choiceText.isNotBlank()) {
-                                addEntry(choiceText, choicesPath + JsonPathSegment.Index(cIdx), null)
+                                addEntry(
+                                    text = choiceText,
+                                    path = choicesPath + JsonPathSegment.Index(cIdx),
+                                    speakerContext = if (lastSpeakerIndent == indent) lastSpeakerHint else null,
+                                    contextTag = "choice.102",
+                                    syncPaths = syncMap[cIdx].orEmpty()
+                                )
                             }
                         }
                     }
@@ -462,7 +778,6 @@ object RpgmJsonParser {
                 }
 
                 320, 324, 325 -> {
-                    // Change Actor Name (320), Nickname (324), Profile (325): parameters[1] is player-visible string
                     if (params.length() > 1) {
                         val value = params.opt(1)
                         if (value is String && value.isNotBlank()) {
@@ -471,14 +786,17 @@ object RpgmJsonParser {
                                 JsonPathSegment.Key("parameters"),
                                 JsonPathSegment.Index(1)
                             )
-                            addEntry(value, path, null)
+                            addEntry(
+                                text = value,
+                                path = path,
+                                contextTag = "actor.$code"
+                            )
                         }
                     }
                     cmdIdx++
                 }
 
                 108 -> {
-                    // Only extract player-visible hover labels from mouse-cursor plugin comments
                     val comment = params.opt(0) as? String
                     if (comment != null) {
                         val match = extractMousePluginLabel(comment)
@@ -491,9 +809,9 @@ object RpgmJsonParser {
                             addEntry(
                                 text = match.label,
                                 path = path,
-                                grouped401 = null,
                                 wrapPrefix = match.prefix,
-                                wrapSuffix = match.suffix
+                                wrapSuffix = match.suffix,
+                                contextTag = "mouse_label.108"
                             )
                         }
                     }
@@ -501,7 +819,6 @@ object RpgmJsonParser {
                 }
 
                 356 -> {
-                    // Only extract player-visible toast messages from Notify: plugin commands
                     val pluginCmd = params.opt(0) as? String
                     if (pluginCmd != null) {
                         val match = extractNotifyPluginMessage(pluginCmd)
@@ -514,21 +831,101 @@ object RpgmJsonParser {
                             addEntry(
                                 text = match.label,
                                 path = path,
-                                grouped401 = null,
                                 wrapPrefix = match.prefix,
-                                wrapSuffix = match.suffix
+                                wrapSuffix = match.suffix,
+                                contextTag = "notify.356"
                             )
                         }
                     }
                     cmdIdx++
                 }
 
+                355, 655 -> {
+                    if (includeScriptSetNames) {
+                        val scriptLine = params.opt(0) as? String
+                        if (scriptLine != null) {
+                            val match = SCRIPT_SET_NAME_REGEX.matchEntire(scriptLine)
+                            if (match != null) {
+                                val prefix = match.groupValues[1]
+                                val rawName = match.groupValues[3]
+                                val suffix = match.groupValues[4]
+                                if (rawName.isNotBlank() && rawName.any { it.isLetter() }) {
+                                    val path = listPath + listOf(
+                                        JsonPathSegment.Index(cmdIdx),
+                                        JsonPathSegment.Key("parameters"),
+                                        JsonPathSegment.Index(0)
+                                    )
+                                    addEntry(
+                                        text = rawName,
+                                        path = path,
+                                        wrapPrefix = prefix,
+                                        wrapSuffix = suffix,
+                                        contextTag = "script.setName",
+                                        isScriptLiteral = true
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    cmdIdx++
+                }
+
                 else -> {
-                    // Strictly ignore 355/655 (scripts), non-Notify 356/357 (plugin commands), 408 (comment continuations), 402 (choice branch mirror), etc.
                     cmdIdx++
                 }
             }
         }
+    }
+
+    private fun findMatchingChoiceBranchMirrors(
+        list: JSONArray,
+        listPath: List<JsonPathSegment>,
+        startIdx: Int,
+        choiceIndent: Int,
+        choices: JSONArray
+    ): Map<Int, List<SyncTargetPath>> {
+        val result = mutableMapOf<Int, MutableList<SyncTargetPath>>()
+        for (i in startIdx + 1 until list.length()) {
+            val cand = list.optJSONObject(i) ?: continue
+            val candIndent = cand.optInt("indent", 0)
+            val candCode = cand.optInt("code", -1)
+            if (candIndent < choiceIndent) break
+            if (candIndent == choiceIndent && candCode == 404) break
+            if (candIndent == choiceIndent && candCode == 402) {
+                val cParams = cand.optJSONArray("parameters") ?: continue
+                if (cParams.length() >= 2) {
+                    val branchIdx = cParams.optInt(0, -1)
+                    val branchLabel = cParams.opt(1) as? String
+                    val originalChoice = if (branchIdx in 0 until choices.length()) {
+                        choices.opt(branchIdx) as? String
+                    } else null
+                    if (originalChoice != null && branchLabel == originalChoice) {
+                        val path = listPath + listOf(
+                            JsonPathSegment.Index(i),
+                            JsonPathSegment.Key("parameters"),
+                            JsonPathSegment.Index(1)
+                        )
+                        result.getOrPut(branchIdx) { mutableListOf() }.add(SyncTargetPath(path))
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    private fun escapeForJsQuote(value: String, quoteChar: Char): String {
+        val sb = StringBuilder(value.length + 4)
+        for (ch in value) {
+            when (ch) {
+                '\\' -> sb.append("\\\\")
+                quoteChar -> {
+                    sb.append('\\')
+                    sb.append(quoteChar)
+                }
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
     }
 
     private data class WrappedLabelMatch(
@@ -593,6 +990,8 @@ object RpgmJsonParser {
         }
     }
 
-    private fun stripBom(text: String): String =
-        if (text.startsWith("\uFEFF")) text.substring(1) else text
+    private val GENDER_CUE_REGEX = Regex(
+        "\\b(he|him|his|she|her|hers|husband|wife|brother|sister|father|mother|son|daughter|boy|girl|king|queen|prince|princess|sir|lady|madam|lord|mayor|baron|baroness)\\b",
+        RegexOption.IGNORE_CASE
+    )
 }

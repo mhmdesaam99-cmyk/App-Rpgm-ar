@@ -1,6 +1,9 @@
 package com.example.ui
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,17 +13,25 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -29,34 +40,43 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.GlossaryEntry
+import com.example.data.GlossaryGender
+import com.example.ui.theme.MonoCodeFamily
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ApiKeyBottomSheet(
     initialKey: String,
     selectedModel: String,
+    autoModelEnabled: Boolean,
+    availableModels: List<String>,
     isModelFallback: Boolean,
     isRefreshingModel: Boolean,
+    onAutoModelSelected: () -> Unit,
+    onManualModelSelected: (String) -> Unit,
     onRefreshModel: (String) -> Unit,
     onSave: (String) -> Unit,
     onClear: () -> Unit,
@@ -65,6 +85,11 @@ fun ApiKeyBottomSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var keyInput by remember(initialKey) { mutableStateOf(initialKey) }
     var visible by remember { mutableStateOf(false) }
+    var modelDropdownExpanded by remember { mutableStateOf(false) }
+
+    val modelOptions = remember(availableModels, selectedModel) {
+        (availableModels + listOf(selectedModel)).filter { it.isNotBlank() }.distinct()
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -75,6 +100,7 @@ fun ApiKeyBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp)
                 .navigationBarsPadding()
                 .padding(bottom = 24.dp),
@@ -113,9 +139,7 @@ fun ApiKeyBottomSheet(
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-                textStyle = MaterialTheme.typography.bodyMedium.copy(
-                    fontFamily = com.example.ui.theme.MonoCodeFamily
-                ),
+                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = MonoCodeFamily),
                 trailingIcon = {
                     IconButton(
                         onClick = { visible = !visible },
@@ -136,60 +160,147 @@ fun ApiKeyBottomSheet(
                 )
             )
 
-            // Auto-detected fastest stable Flash model row with Refresh button
+            // Model Selector Dropdown (Auto-select + Manual Model Selection) with FULL non-truncated model name
             Surface(
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
                         Text(
-                            text = stringResource(R.string.model_auto_label),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = stringResource(R.string.model_mode_label),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
-                        Text(
-                            text = selectedModel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        if (isModelFallback) {
-                            Text(
-                                text = stringResource(R.string.model_fallback_hint),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.tertiary
-                            )
+                        TextButton(
+                            onClick = { onRefreshModel(keyInput) },
+                            enabled = !isRefreshingModel && keyInput.isNotBlank(),
+                            modifier = Modifier.testTag("refresh_model_button")
+                        ) {
+                            if (isRefreshingModel) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(stringResource(R.string.model_refreshing))
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.Refresh,
+                                    contentDescription = stringResource(R.string.content_desc_refresh_model),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(stringResource(R.string.model_refresh_action))
+                            }
                         }
                     }
 
-                    TextButton(
-                        onClick = { onRefreshModel(keyInput) },
-                        enabled = !isRefreshingModel && keyInput.isNotBlank(),
-                        modifier = Modifier.testTag("refresh_model_button")
-                    ) {
-                        if (isRefreshingModel) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(stringResource(R.string.model_refreshing))
-                        } else {
-                            Icon(
-                                imageVector = Icons.Outlined.Refresh,
-                                contentDescription = stringResource(R.string.content_desc_refresh_model),
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(stringResource(R.string.model_refresh_action))
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Surface(
+                            onClick = { modelDropdownExpanded = true },
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .testTag("model_dropdown_trigger")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (autoModelEnabled) {
+                                            stringResource(R.string.model_auto_option)
+                                        } else {
+                                            stringResource(R.string.model_manual_label)
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                        Text(
+                                            text = selectedModel,
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontFamily = MonoCodeFamily
+                                            ),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                                Icon(
+                                    imageVector = Icons.Outlined.ArrowDropDown,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
+
+                        DropdownMenu(
+                            expanded = modelDropdownExpanded,
+                            onDismissRequest = { modelDropdownExpanded = false },
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = stringResource(R.string.model_auto_option),
+                                        color = if (autoModelEnabled) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurface
+                                    )
+                                },
+                                onClick = {
+                                    modelDropdownExpanded = false
+                                    onAutoModelSelected()
+                                }
+                            )
+                            modelOptions.forEach { modelId ->
+                                val isSelected = !autoModelEnabled && selectedModel == modelId
+                                DropdownMenuItem(
+                                    text = {
+                                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                            Text(
+                                                text = modelId,
+                                                style = MaterialTheme.typography.bodySmall.copy(
+                                                    fontFamily = MonoCodeFamily
+                                                ),
+                                                color = if (isSelected) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        modelDropdownExpanded = false
+                                        onManualModelSelected(modelId)
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    if (isModelFallback && autoModelEnabled) {
+                        Text(
+                            text = stringResource(R.string.model_fallback_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
                     }
                 }
             }
@@ -234,6 +345,106 @@ fun ApiKeyBottomSheet(
             }
         }
     }
+}
+
+@Composable
+fun EditGlossaryEntryDialog(
+    entry: GlossaryEntry,
+    onSave: (GlossaryEntry) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var arabicName by remember(entry) { mutableStateOf(entry.arabicName) }
+    var gender by remember(entry) { mutableStateOf(entry.gender) }
+    var hasAl by remember(entry) { mutableStateOf(entry.hasAl) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = { Text(stringResource(R.string.glossary_edit_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Text(
+                        text = "${entry.key} (${entry.originalName})",
+                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = MonoCodeFamily),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                OutlinedTextField(
+                    value = arabicName,
+                    onValueChange = {
+                        arabicName = it
+                        hasAl = it.trim().startsWith("ال")
+                    },
+                    label = { Text(stringResource(R.string.glossary_edit_arabic_label)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = stringResource(R.string.glossary_edit_gender_label),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GlossaryGender.entries.forEach { option ->
+                            val selected = gender == option
+                            Surface(
+                                onClick = { gender = option },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceVariant,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.outlineVariant
+                                ),
+                                modifier = Modifier.minimumInteractiveComponentSize()
+                            ) {
+                                Text(
+                                    text = option.arabicLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { hasAl = !hasAl }
+                ) {
+                    Checkbox(
+                        checked = hasAl,
+                        onCheckedChange = { hasAl = it }
+                    )
+                    Text(
+                        text = stringResource(R.string.glossary_edit_has_al),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val trimmed = arabicName.trim().ifEmpty { entry.arabicName }
+                    onSave(entry.copy(arabicName = trimmed, gender = gender, hasAl = hasAl))
+                }
+            ) {
+                Text(stringResource(R.string.glossary_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        }
+    )
 }
 
 @Composable

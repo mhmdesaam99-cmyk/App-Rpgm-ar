@@ -1,0 +1,95 @@
+package com.example.engine
+
+/**
+ * Validates that RPG Maker MV/MZ control and escape codes survive translation intact
+ * in both count and syntax. Allows plain localized text inside \n<...>, \nd<...>, \nt<...>
+ * speaker name boxes while still requiring matching wrapper tags and any nested \n[x] tags.
+ */
+object EscapeCodeValidator {
+
+    data class ValidationResult(
+        val isValid: Boolean,
+        val missingCodes: Map<String, Int>,
+        val extraCodes: Map<String, Int>
+    ) {
+        fun formatMismatchSummary(): String = buildString {
+            if (missingCodes.isNotEmpty()) {
+                append("رموز مفقودة: ")
+                append(missingCodes.entries.joinToString(", ") { (k, v) -> if (v > 1) "$k (×$v)" else k })
+            }
+            if (extraCodes.isNotEmpty()) {
+                if (isNotEmpty()) append(" | ")
+                append("رموز زائدة: ")
+                append(extraCodes.entries.joinToString(", ") { (k, v) -> if (v > 1) "$k (×$v)" else k })
+            }
+        }
+    }
+
+    // Matches speaker name box openers like \n<, \nd<, \nt<
+    private val NAME_BOX_OPENER_REGEX = Regex("\\\\n[dt]?<", RegexOption.IGNORE_CASE)
+    private val NAME_BOX_FULL_REGEX = Regex("(\\\\n[dt]?<)([^>]*)(>)", RegexOption.IGNORE_CASE)
+
+    // Matches structured escape codes (case-preserved so \C[1] vs \c[1] and standalone \c stay exact)
+    private val STRUCTURED_CODE_REGEX = Regex(
+        "\\\\(?:[vVnNpPcCiImM]|ii|ia|is|msgevent|BST)\\[[^\\]]*\\]" +
+            "|\\\\(?:auto|fi|fb)(?![a-z])" +
+            "|\\\\[cCgG](?![a-zA-Z\\[])" +
+            "|\\\\\\*" +
+            "|\\\\[\\{\\}\\$\\.\\|\\!\\>\\<\\^\\\\]" +
+            "|%\\d+"
+    )
+
+    fun extractTokenCounts(text: String): Map<String, Int> {
+        val counts = linkedMapOf<String, Int>()
+        fun bump(token: String) {
+            counts[token] = (counts[token] ?: 0) + 1
+        }
+
+        // Track name-box wrappers separately so plain role names inside \n<Mercenary> can translate
+        val withoutNameBoxShells = NAME_BOX_FULL_REGEX.replace(text) { match ->
+            bump(match.groupValues[1].lowercase() + ">")
+            // Keep inner contents (e.g. \n[1]) so they are still validated strictly
+            " " + match.groupValues[2] + " "
+        }
+
+        // Catch any dangling unclosed \n< opener as well
+        for (m in NAME_BOX_OPENER_REGEX.findAll(withoutNameBoxShells)) {
+            bump(m.value.lowercase())
+        }
+
+        // Validate all structured control codes & placeholders
+        for (m in STRUCTURED_CODE_REGEX.findAll(withoutNameBoxShells)) {
+            bump(m.value)
+        }
+
+        return counts
+    }
+
+    fun validate(source: String, translated: String): ValidationResult {
+        val srcCounts = extractTokenCounts(source)
+        val outCounts = extractTokenCounts(translated)
+
+        val missing = linkedMapOf<String, Int>()
+        val extra = linkedMapOf<String, Int>()
+
+        for ((token, expected) in srcCounts) {
+            val actual = outCounts[token] ?: 0
+            if (actual < expected) {
+                missing[token] = expected - actual
+            }
+        }
+
+        for ((token, actual) in outCounts) {
+            val expected = srcCounts[token] ?: 0
+            if (actual > expected) {
+                extra[token] = actual - expected
+            }
+        }
+
+        return ValidationResult(
+            isValid = missing.isEmpty() && extra.isEmpty(),
+            missingCodes = missing,
+            extraCodes = extra
+        )
+    }
+}

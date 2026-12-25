@@ -91,6 +91,42 @@ class SecureApiKeyStore(context: Context) {
             .commit()
     }
 
+    fun getBatchSize(): Int =
+        prefs.getInt(KEY_BATCH_SIZE, DEFAULT_BATCH_SIZE).coerceIn(5, 50)
+
+    fun saveBatchSize(batchSize: Int) {
+        prefs.edit()
+            .putInt(KEY_BATCH_SIZE, batchSize.coerceIn(5, 50))
+            .commit()
+    }
+
+    fun isAutoModelEnabled(): Boolean =
+        prefs.getBoolean(KEY_AUTO_MODEL_ENABLED, true)
+
+    fun setAutoModelEnabled(enabled: Boolean) {
+        prefs.edit()
+            .putBoolean(KEY_AUTO_MODEL_ENABLED, enabled)
+            .commit()
+    }
+
+    fun isScriptSetNameEnabled(): Boolean =
+        prefs.getBoolean(KEY_SCRIPT_SETNAME_ENABLED, false)
+
+    fun setScriptSetNameEnabled(enabled: Boolean) {
+        prefs.edit()
+            .putBoolean(KEY_SCRIPT_SETNAME_ENABLED, enabled)
+            .commit()
+    }
+
+    fun isProofreadingEnabled(): Boolean =
+        prefs.getBoolean(KEY_PROOFREADING_ENABLED, false)
+
+    fun setProofreadingEnabled(enabled: Boolean) {
+        prefs.edit()
+            .putBoolean(KEY_PROOFREADING_ENABLED, enabled)
+            .commit()
+    }
+
     private fun getOrCreateSecretKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val existing = keyStore.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry
@@ -121,10 +157,15 @@ class SecureApiKeyStore(context: Context) {
         const val PREFS_NAME = "secure_rpgm_prefs"
         const val DEFAULT_MODEL = "gemini-2.5-flash"
         const val DEFAULT_BATCH_DELAY_MS = 1_000L
+        const val DEFAULT_BATCH_SIZE = 20
         private const val KEY_CIPHERTEXT = "encrypted_api_key"
         private const val KEY_IV = "encrypted_api_key_iv"
         private const val KEY_SELECTED_MODEL = "selected_gemini_model"
         private const val KEY_MODEL_IS_FALLBACK = "selected_gemini_model_fallback"
         private const val KEY_BATCH_DELAY_MS = "batch_delay_ms"
+        private const val KEY_BATCH_SIZE = "batch_size"
+        private const val KEY_AUTO_MODEL_ENABLED = "auto_model_enabled"
+        private const val KEY_SCRIPT_SETNAME_ENABLED = "script_setname_enabled"
+        private const val KEY_PROOFREADING_ENABLED = "proofreading_enabled"
     }
 }

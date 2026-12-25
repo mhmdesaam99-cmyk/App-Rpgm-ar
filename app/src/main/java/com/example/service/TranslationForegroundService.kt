@@ -17,8 +17,12 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.data.ExtractedEntry
 import com.example.data.FileCheckpoint
 import com.example.data.FileStatus
+import com.example.data.GlossaryEntry
+import com.example.data.LogLevel
+import com.example.data.ParseResult
 import com.example.data.TargetLanguage
 import com.example.engine.FatalTranslationException
 import com.example.engine.GeminiTranslatorEngine
@@ -35,8 +39,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Android Foreground Service (type = dataSync) running the sequential translation loop
- * reliably even when the screen turns off or the user switches apps.
+ * Android Foreground Service (type = dataSync) running the automatic localization pipeline:
+ * 1. Model discovery (or honoring user-selected manual model)
+ * 2. Automatic zero-input Pre-Pass Auto-Glossary & gender detection
+ * 3. Per-file context-aware batched translation with deduplication & escape-code validation
+ * 4. Optional second-pass Arabic proofreading
+ * 5. Atomic per-batch checkpoints & optional SAF auto-save
  */
 class TranslationForegroundService : Service() {
 
@@ -74,8 +82,8 @@ class TranslationForegroundService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        // Android 15+ dataSync runtime limit safeguard: pause cleanly with saved checkpoint
         Log.w(TAG, "Foreground service timeout reached; pausing safely")
+        AppRuntime.appendLog(LogLevel.WARN, "الخدمة", "تم إيقاف الترجمة مؤقتاً لحماية التقدم (حد التشغيل بالخلفية).")
         AppRuntime.emitMessage("تم إيقاف الترجمة مؤقتاً لحماية التقدم (حد التشغيل بالخلفية).")
         handlePauseAndStop()
     }
@@ -89,6 +97,8 @@ class TranslationForegroundService : Service() {
             it.copy(
                 isRunning = false,
                 isSplittingFallback = false,
+                isBuildingGlossary = false,
+                isProofreading = false,
                 activeFilePath = null,
                 rateLimitWaitSeconds = null
             )
@@ -104,6 +114,8 @@ class TranslationForegroundService : Service() {
                 isRunning = false,
                 isPaused = true,
                 isSplittingFallback = false,
+                isBuildingGlossary = false,
+                isProofreading = false,
                 activeFilePath = null,
                 rateLimitWaitSeconds = null
             )
@@ -131,42 +143,99 @@ class TranslationForegroundService : Service() {
             it.copy(
                 isRunning = true,
                 isPaused = false,
+                isBuildingGlossary = false,
+                isProofreading = false,
                 rateLimitWaitSeconds = null
             )
         }
 
         activeJob = serviceScope.launch {
             try {
-                // Auto-fetch ranked chain of stable Flash models for automatic 503/429 failover
+                // 1. Model discovery (respects manual dropdown selection when autoMode is OFF)
                 val rankedResult = engine.fetchRankedFlashModels(apiKey)
-                val primaryModel = rankedResult.models.firstOrNull()
-                    ?: com.example.data.SecureApiKeyStore.DEFAULT_MODEL
-                val fallbackModels = (rankedResult.models + GeminiTranslatorEngine.DEFAULT_MODEL_CHAIN)
-                    .distinct()
-                    .filter { it != primaryModel }
+                val discoveredChain = (rankedResult.models + GeminiTranslatorEngine.DEFAULT_MODEL_CHAIN).distinct()
+                val autoMode = apiKeyStore.isAutoModelEnabled()
+                val primaryModel = if (autoMode) {
+                    rankedResult.models.firstOrNull() ?: com.example.data.SecureApiKeyStore.DEFAULT_MODEL
+                } else {
+                    apiKeyStore.getSelectedModel()
+                }
+                val fallbackModels = discoveredChain.filter { it != primaryModel }
                 var activeModelId = primaryModel
 
-                apiKeyStore.saveSelectedModel(primaryModel, rankedResult.isFallback)
+                apiKeyStore.saveSelectedModel(primaryModel, autoMode && rankedResult.isFallback)
                 AppRuntime.updateSnapshot {
                     it.copy(
                         selectedModel = primaryModel,
-                        isModelFallback = rankedResult.isFallback
+                        isModelFallback = autoMode && rankedResult.isFallback,
+                        autoModelEnabled = autoMode,
+                        availableModels = discoveredChain
                     )
                 }
+                AppRuntime.appendLog(
+                    LogLevel.INFO,
+                    "النظام",
+                    if (autoMode) "النموذج المختار تلقائياً: $primaryModel"
+                    else "النموذج المختار يدوياً: $primaryModel"
+                )
 
+                val meta = repository.getSessionMeta()
+                val targetLanguage = TargetLanguage.fromCode(meta?.targetLanguage ?: TargetLanguage.ARABIC.code)
                 val queue = repository.getAllFiles()
-                val orderedQueue = if (!retryTargetPath.isNullOrBlank()) {
-                    val target = queue.firstOrNull { it.filePath == retryTargetPath }
-                    val others = queue.filter { it.filePath != retryTargetPath }
-                    listOfNotNull(target) + others
-                } else {
-                    queue
+
+                // 2. Zero-input automatic Pre-Pass Auto-Glossary before translating maps
+                var glossary: List<GlossaryEntry> = repository.readGlossary()
+                if (glossary.isEmpty() && targetLanguage == TargetLanguage.ARABIC) {
+                    val sampleCandidates = queue.filter { it.isJson && FileStatus.fromRaw(it.status) != FileStatus.ERROR }
+                        .filter {
+                            val base = RpgmJsonParser.normalizeBaseName(it.fileName)
+                            base == "actors" || base == "mapinfos" || base == "map"
+                        }
+                        .take(16)
+                    if (sampleCandidates.isNotEmpty()) {
+                        AppRuntime.updateSnapshot { it.copy(isBuildingGlossary = true) }
+                        AppRuntime.appendLog(
+                            LogLevel.INFO,
+                            "القاموس التلقائي",
+                            "جاري فحص ${sampleCandidates.size} ملفات لاستخراج الشخصيات والأماكن والنوع الاجتماعي تلقائياً…"
+                        )
+                        val filePairs = sampleCandidates.map { entity ->
+                            entity.fileName to repository.readOriginalText(entity.originalFileRef)
+                        }
+                        val scanPayload = withContext(Dispatchers.Default) {
+                            RpgmJsonParser.collectGlossarySamples(filePairs)
+                        }
+                        if (!scanPayload.isEmpty()) {
+                            glossary = engine.generateAutoGlossary(
+                                apiKey = apiKey,
+                                targetLanguage = targetLanguage,
+                                scanPayload = scanPayload,
+                                modelChain = listOf(activeModelId) + fallbackModels,
+                                onLog = { lvl, msg -> AppRuntime.appendLog(lvl, "القاموس التلقائي", msg) }
+                            )
+                            if (glossary.isNotEmpty()) {
+                                repository.saveGlossary(glossary)
+                                AppRuntime.emitMessage(getString(R.string.glossary_built_toast_fmt, glossary.size))
+                            }
+                        }
+                        AppRuntime.updateSnapshot { it.copy(isBuildingGlossary = false) }
+                    }
                 }
 
-                val translatableTotal = queue.count {
-                    FileStatus.fromRaw(it.status) != FileStatus.SKIPPED
+                // 3. Build queue respecting user file checkboxes
+                val orderedQueue = if (!retryTargetPath.isNullOrBlank()) {
+                    val target = queue.firstOrNull { it.filePath == retryTargetPath }
+                    listOfNotNull(target)
+                } else {
+                    queue.filter { it.isSelected }
+                }
+
+                val translatableTotal = orderedQueue.count {
+                    val st = FileStatus.fromRaw(it.status)
+                    st != FileStatus.SKIPPED
                 }.coerceAtLeast(1)
 
+                var processedIndex = 0
                 for (entity in orderedQueue) {
                     val status = FileStatus.fromRaw(entity.status)
                     val isExplicitRetry = entity.filePath == retryTargetPath
@@ -174,20 +243,20 @@ class TranslationForegroundService : Service() {
                         continue
                     }
 
-                    val completedBefore = repository.getAllFiles().count {
-                        FileStatus.fromRaw(it.status) == FileStatus.COMPLETED
-                    }
-
+                    processedIndex++
                     val ok = processSingleFile(
                         filePath = entity.filePath,
                         apiKey = apiKey,
                         modelId = activeModelId,
                         fallbackModels = fallbackModels.filter { it != activeModelId },
-                        overallIndex = (completedBefore + 1).coerceAtMost(translatableTotal),
+                        glossary = glossary,
+                        overallIndex = processedIndex.coerceAtMost(translatableTotal),
                         overallTotal = translatableTotal,
                         onModelSwitched = { nextModel ->
                             activeModelId = nextModel
-                            apiKeyStore.saveSelectedModel(nextModel, isFallback = false)
+                            if (apiKeyStore.isAutoModelEnabled()) {
+                                apiKeyStore.saveSelectedModel(nextModel, isFallback = false)
+                            }
                             AppRuntime.updateSnapshot {
                                 it.copy(selectedModel = nextModel, isModelFallback = false)
                             }
@@ -199,13 +268,15 @@ class TranslationForegroundService : Service() {
                     }
                 }
 
-                val finalQueue = repository.getAllFiles()
-                val anyRemaining = finalQueue.any {
-                    val st = FileStatus.fromRaw(it.status)
-                    st == FileStatus.PENDING || st == FileStatus.ERROR
-                }
-                if (!anyRemaining) {
-                    AppRuntime.emitMessage(getString(R.string.status_all_done))
+                if (retryTargetPath.isNullOrBlank()) {
+                    val finalQueue = repository.getAllFiles().filter { it.isSelected }
+                    val anyRemaining = finalQueue.any {
+                        val st = FileStatus.fromRaw(it.status)
+                        st == FileStatus.PENDING || st == FileStatus.ERROR
+                    }
+                    if (!anyRemaining && finalQueue.isNotEmpty()) {
+                        AppRuntime.emitMessage(getString(R.string.status_all_done))
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -214,6 +285,8 @@ class TranslationForegroundService : Service() {
                     it.copy(
                         isRunning = false,
                         isSplittingFallback = false,
+                        isBuildingGlossary = false,
+                        isProofreading = false,
                         activeFilePath = null,
                         rateLimitWaitSeconds = null
                     )
@@ -232,6 +305,7 @@ class TranslationForegroundService : Service() {
         apiKey: String,
         modelId: String,
         fallbackModels: List<String>,
+        glossary: List<GlossaryEntry>,
         overallIndex: Int,
         overallTotal: Int,
         onModelSwitched: (String) -> Unit
@@ -242,15 +316,40 @@ class TranslationForegroundService : Service() {
 
         val meta = repository.getSessionMeta()
         val targetLanguage = TargetLanguage.fromCode(meta?.targetLanguage ?: TargetLanguage.ARABIC.code)
+        val includeScriptSetNames = apiKeyStore.isScriptSetNameEnabled()
+        val enableProofreading = apiKeyStore.isProofreadingEnabled()
+        val batchSize = apiKeyStore.getBatchSize()
+
         val entity = repository.getFileByPath(filePath) ?: return true
         val originalJson = repository.readOriginalText(entity.originalFileRef)
-        val entries = withContext(Dispatchers.Default) {
-            RpgmJsonParser.extractEntries(entity.fileName, originalJson)
+        val parseResult = withContext(Dispatchers.Default) {
+            RpgmJsonParser.parseEntries(entity.fileName, originalJson, includeScriptSetNames)
         }
 
-        if (entries.isEmpty()) {
-            repository.markFileStatus(filePath, FileStatus.SKIPPED, errorMessage = null, completedEntries = 0)
-            return true
+        val entries = when (parseResult) {
+            is ParseResult.Success -> parseResult.entries
+            is ParseResult.NoText -> {
+                repository.markFileStatus(
+                    filePath,
+                    FileStatus.SKIPPED,
+                    errorMessage = "لا توجد نصوص قابلة للترجمة",
+                    completedEntries = 0
+                )
+                AppRuntime.appendLog(LogLevel.INFO, entity.fileName, "لا توجد نصوص قابلة للترجمة في هذا الملف.")
+                return true
+            }
+
+            is ParseResult.Error -> {
+                val msg = "خطأ في تحليل الملف: ${parseResult.reason}"
+                repository.markFileStatus(
+                    filePath,
+                    FileStatus.ERROR,
+                    errorMessage = msg,
+                    completedEntries = 0
+                )
+                AppRuntime.appendLog(LogLevel.ERROR, entity.fileName, msg)
+                return true
+            }
         }
 
         val checkpoint: FileCheckpoint = repository.readCheckpoint(entity.checkpointFileRef)
@@ -287,7 +386,7 @@ class TranslationForegroundService : Service() {
                 knownWarningTexts.add(entry.text)
             }
         }
-        val unresolvedPending = mutableListOf<com.example.data.ExtractedEntry>()
+        val unresolvedPending = mutableListOf<ExtractedEntry>()
         for (entry in pendingEntries) {
             val reused = knownByText[entry.text]
             if (reused != null) {
@@ -302,7 +401,10 @@ class TranslationForegroundService : Service() {
 
         val deduped = GeminiTranslatorEngine.deduplicateEntries(unresolvedPending)
         val repTextById = deduped.representatives.associate { it.id to it.text }
-        val batches = GeminiTranslatorEngine.chunkEntriesForTranslation(deduped.representatives)
+        val batches = GeminiTranslatorEngine.chunkEntriesForTranslation(
+            entries = deduped.representatives,
+            maxItems = batchSize
+        )
 
         try {
             if (unresolvedPending.size != pendingEntries.size && unresolvedPending.isEmpty()) {
@@ -319,6 +421,8 @@ class TranslationForegroundService : Service() {
                     batch = batch,
                     modelId = currentModel,
                     fallbackModels = fallbackModels.filter { it != currentModel },
+                    glossary = glossary,
+                    validateEscapeCodes = true,
                     onSplittingStatus = { splitting ->
                         AppRuntime.updateSnapshot { it.copy(isSplittingFallback = splitting) }
                     },
@@ -329,11 +433,35 @@ class TranslationForegroundService : Service() {
                     onModelSwitched = { nextModel ->
                         currentModel = nextModel
                         onModelSwitched(nextModel)
-                    }
+                    },
+                    onLog = { lvl, msg -> AppRuntime.appendLog(lvl, entity.fileName, msg) }
                 )
                 AppRuntime.updateSnapshot { it.copy(rateLimitWaitSeconds = null) }
 
-                for ((repId, translatedText) in result.translated) {
+                // Optional fast second-pass Arabic proofreading on clean translated entries
+                val finalBatchMap = if (enableProofreading && targetLanguage == TargetLanguage.ARABIC) {
+                    val cleanEntries = batch.filter { it.id !in result.keptOriginalIds }
+                    if (cleanEntries.isNotEmpty()) {
+                        AppRuntime.updateSnapshot { it.copy(isProofreading = true) }
+                        val proofed = engine.proofreadBatch(
+                            apiKey = apiKey,
+                            targetLanguage = targetLanguage,
+                            items = cleanEntries,
+                            draftTranslations = result.translated,
+                            glossary = glossary,
+                            modelChain = listOf(currentModel) + fallbackModels.filter { it != currentModel },
+                            onLog = { lvl, msg -> AppRuntime.appendLog(lvl, "${entity.fileName} (تدقيق)", msg) }
+                        )
+                        AppRuntime.updateSnapshot { it.copy(isProofreading = false) }
+                        proofed
+                    } else {
+                        result.translated
+                    }
+                } else {
+                    result.translated
+                }
+
+                for ((repId, translatedText) in finalBatchMap) {
                     val originalText = repTextById[repId]
                     val targetIds = originalText?.let { deduped.idsByText[it] } ?: listOf(repId)
                     for (id in targetIds) {
@@ -360,7 +488,6 @@ class TranslationForegroundService : Service() {
                     totalEntries = entries.size
                 )
 
-                // Configurable cooldown delay between batches to respect free-tier rate limits
                 if (batchIdx < batches.lastIndex) {
                     val delayMs = apiKeyStore.getBatchDelayMs()
                     if (delayMs > 0L) {
@@ -383,10 +510,15 @@ class TranslationForegroundService : Service() {
                 checkpoint = checkpoint,
                 checkpointRef = latestCheckpointRef
             )
+            AppRuntime.appendLog(
+                LogLevel.INFO,
+                entity.fileName,
+                "اكتملت الترجمة (${checkpoint.translatedMap.size}/${entries.size})" +
+                    if (checkpoint.warningIds.isNotEmpty()) " مع ${checkpoint.warningIds.size} تنبيه." else "."
+            )
 
             maybeAutoSaveCompletedFile(entity.fileName, translatedJson.toByteArray(Charsets.UTF_8))
 
-            // Brief delay before starting the next file if auto-continuing
             val interFileDelay = apiKeyStore.getBatchDelayMs()
             if (interFileDelay > 0L) {
                 delay(interFileDelay)
@@ -408,17 +540,20 @@ class TranslationForegroundService : Service() {
                 completedEntries = checkpoint.translatedMap.size,
                 warningCount = checkpoint.warningIds.size
             )
+            AppRuntime.appendLog(LogLevel.ERROR, entity.fileName, e.message ?: "توقف بسبب خطأ فادح.")
             AppRuntime.emitMessage(e.message ?: "توقفت الترجمة مؤقتاً بسبب خطأ في الخادم أو الاتصال.")
             return false
         } catch (e: Exception) {
             Log.e(TAG, "Unexpected error translating $filePath", e)
+            val errMsg = e.localizedMessage ?: "خطأ غير متوقع."
             repository.markFileStatus(
                 filePath = filePath,
                 status = FileStatus.ERROR,
-                errorMessage = e.localizedMessage ?: "خطأ غير متوقع.",
+                errorMessage = errMsg,
                 completedEntries = checkpoint.translatedMap.size,
                 warningCount = checkpoint.warningIds.size
             )
+            AppRuntime.appendLog(LogLevel.ERROR, entity.fileName, errMsg)
             AppRuntime.emitMessage("تعذر إكمال ملف ${entity.fileName}")
             return false
         }
@@ -432,7 +567,10 @@ class TranslationForegroundService : Service() {
         val treeUri = runCatching { Uri.parse(treeUriString) }.getOrNull() ?: return
         val ok = SafZipManager.saveFileToOutputTree(applicationContext, treeUri, fileName, bytes)
         if (ok) {
+            AppRuntime.appendLog(LogLevel.INFO, fileName, "تم الحفظ التلقائي داخل مجلد الإخراج.")
             AppRuntime.emitMessage(getString(R.string.auto_saved_file_fmt, fileName))
+        } else {
+            AppRuntime.appendLog(LogLevel.WARN, fileName, "تعذر الحفظ التلقائي داخل مجلد الإخراج؛ الملف محفوظ داخل التطبيق.")
         }
     }
 

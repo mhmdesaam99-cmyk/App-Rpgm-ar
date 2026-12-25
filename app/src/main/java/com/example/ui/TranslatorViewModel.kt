@@ -7,12 +7,18 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.DiagnosticLogEntry
 import com.example.data.FileQueueEntity
 import com.example.data.FileStatus
+import com.example.data.GlossaryEntry
+import com.example.data.ImportedFileOutcome
 import com.example.data.ImportedFilePayload
+import com.example.data.LogLevel
+import com.example.data.ParseResult
 import com.example.data.SecureApiKeyStore
 import com.example.data.SessionMetaEntity
 import com.example.data.TargetLanguage
+import com.example.engine.GeminiTranslatorEngine
 import com.example.engine.RpgmJsonParser
 import com.example.engine.SafZipManager
 import com.example.service.AppRuntime
@@ -41,20 +47,30 @@ data class TranslatorUiState(
     val mode: ScreenMode = ScreenMode.LOADING,
     val sessionMeta: SessionMetaEntity? = null,
     val files: List<FileQueueEntity> = emptyList(),
+    val glossary: List<GlossaryEntry> = emptyList(),
+    val logs: List<DiagnosticLogEntry> = emptyList(),
     val isImporting: Boolean = false,
     val isRunning: Boolean = false,
     val isPaused: Boolean = false,
     val isSplittingFallback: Boolean = false,
+    val isBuildingGlossary: Boolean = false,
+    val isProofreading: Boolean = false,
     val isExportingZip: Boolean = false,
     val activeFilePath: String? = null,
     val rateLimitWaitSeconds: Long? = null,
     val hasApiKey: Boolean = false,
     val selectedModel: String = SecureApiKeyStore.DEFAULT_MODEL,
+    val autoModelEnabled: Boolean = true,
+    val availableModels: List<String> = GeminiTranslatorEngine.DEFAULT_MODEL_CHAIN,
     val isModelFallback: Boolean = false,
     val isRefreshingModel: Boolean = false,
     val batchDelayMs: Long = SecureApiKeyStore.DEFAULT_BATCH_DELAY_MS,
+    val batchSize: Int = SecureApiKeyStore.DEFAULT_BATCH_SIZE,
+    val scriptSetNameEnabled: Boolean = false,
+    val proofreadingEnabled: Boolean = false,
     val showApiKeySheet: Boolean = false,
-    val showResetDialog: Boolean = false
+    val showResetDialog: Boolean = false,
+    val editingGlossaryEntry: GlossaryEntry? = null
 ) {
     val completedCount: Int
         get() = files.count { FileStatus.fromRaw(it.status) == FileStatus.COMPLETED }
@@ -62,16 +78,39 @@ data class TranslatorUiState(
     val skippedCount: Int
         get() = files.count { FileStatus.fromRaw(it.status) == FileStatus.SKIPPED }
 
+    val errorCount: Int
+        get() = files.count { FileStatus.fromRaw(it.status) == FileStatus.ERROR }
+
+    val selectedFilesCount: Int
+        get() = files.count { it.isSelected && FileStatus.fromRaw(it.status) != FileStatus.SKIPPED }
+
+    val allSelectableChecked: Boolean
+        get() {
+            val selectable = files.filter { it.isJson }
+            return selectable.isNotEmpty() && selectable.all { it.isSelected }
+        }
+
+    val hasTranslatedOutput: Boolean
+        get() = files.any {
+            it.translatedFileRef != null || FileStatus.fromRaw(it.status) == FileStatus.COMPLETED
+        }
+
     val translatableCount: Int
-        get() = files.count { FileStatus.fromRaw(it.status) != FileStatus.SKIPPED }
+        get() = files.count { it.isSelected && FileStatus.fromRaw(it.status) != FileStatus.SKIPPED }
 
     val totalWarnings: Int
         get() = files.sumOf { it.warningCount }
 
+    val logIssueCount: Int
+        get() = logs.count { it.level == LogLevel.ERROR || it.level == LogLevel.WARN }
+
     val allDone: Boolean
-        get() = files.isNotEmpty() && files.none {
-            val st = FileStatus.fromRaw(it.status)
-            st == FileStatus.PENDING || st == FileStatus.TRANSLATING || st == FileStatus.ERROR
+        get() {
+            val activeList = files.filter { it.isSelected }
+            return activeList.isNotEmpty() && activeList.none {
+                val st = FileStatus.fromRaw(it.status)
+                st == FileStatus.PENDING || st == FileStatus.TRANSLATING || st == FileStatus.ERROR
+            }
         }
 
     val hasStartedAny: Boolean
@@ -82,8 +121,8 @@ data class TranslatorUiState(
     val activeFile: FileQueueEntity?
         get() = activeFilePath?.let { path -> files.firstOrNull { it.filePath == path } }
             ?: files.firstOrNull { FileStatus.fromRaw(it.status) == FileStatus.TRANSLATING }
-            ?: files.firstOrNull { FileStatus.fromRaw(it.status) == FileStatus.ERROR }
-            ?: files.firstOrNull { FileStatus.fromRaw(it.status) == FileStatus.PENDING }
+            ?: files.firstOrNull { it.isSelected && FileStatus.fromRaw(it.status) == FileStatus.ERROR }
+            ?: files.firstOrNull { it.isSelected && FileStatus.fromRaw(it.status) == FileStatus.PENDING }
 
     val currentLanguage: TargetLanguage
         get() = TargetLanguage.fromCode(sessionMeta?.targetLanguage ?: TargetLanguage.ARABIC.code)
@@ -107,13 +146,17 @@ class TranslatorViewModel(
         TranslatorUiState(
             hasApiKey = apiKeyStore.hasApiKey(),
             selectedModel = apiKeyStore.getSelectedModel(),
+            autoModelEnabled = apiKeyStore.isAutoModelEnabled(),
             isModelFallback = apiKeyStore.isModelFallback(),
-            batchDelayMs = apiKeyStore.getBatchDelayMs()
+            batchDelayMs = apiKeyStore.getBatchDelayMs(),
+            batchSize = apiKeyStore.getBatchSize(),
+            scriptSetNameEnabled = apiKeyStore.isScriptSetNameEnabled(),
+            proofreadingEnabled = apiKeyStore.isProofreadingEnabled()
         )
     )
     val uiState: StateFlow<TranslatorUiState> = _uiState.asStateFlow()
 
-    private val _localMessages = MutableSharedFlow<String>(extraBufferCapacity = 12)
+    private val _localMessages = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val messages: SharedFlow<String> = _localMessages.asSharedFlow()
 
     private var initialCheckDone = false
@@ -133,17 +176,19 @@ class TranslatorViewModel(
 
     private fun observeState() {
         viewModelScope.launch {
-            // Only reset stale 'translating' rows if the foreground service is NOT currently running
             if (!AppRuntime.snapshot.value.isRunning) {
                 repository.recoverStaleStates()
             }
             combine(
                 repository.sessionMetaFlow,
                 repository.filesFlow,
-                AppRuntime.snapshot
-            ) { meta, files, runtime ->
-                Triple(meta, files, runtime)
-            }.collect { (meta, files, runtime) ->
+                AppRuntime.snapshot,
+                repository.glossaryFlow,
+                AppRuntime.logs
+            ) { meta, files, runtime, glossary, logs ->
+                CombinedSnapshot(meta, files, runtime, glossary, logs)
+            }.collect { combined ->
+                val (meta, files, runtime, glossary, logs) = combined
                 if (!initialCheckDone) {
                     initialCheckDone = true
                     val startMode = when {
@@ -156,12 +201,18 @@ class TranslatorViewModel(
                             mode = startMode,
                             sessionMeta = meta,
                             files = files,
+                            glossary = glossary,
+                            logs = logs,
                             isRunning = runtime.isRunning,
                             isPaused = runtime.isPaused,
                             isSplittingFallback = runtime.isSplittingFallback,
+                            isBuildingGlossary = runtime.isBuildingGlossary,
+                            isProofreading = runtime.isProofreading,
                             activeFilePath = runtime.activeFilePath,
                             rateLimitWaitSeconds = runtime.rateLimitWaitSeconds,
                             selectedModel = runtime.selectedModel,
+                            autoModelEnabled = runtime.autoModelEnabled,
+                            availableModels = runtime.availableModels,
                             isModelFallback = runtime.isModelFallback
                         )
                     }
@@ -176,12 +227,18 @@ class TranslatorViewModel(
                             mode = nextMode,
                             sessionMeta = meta,
                             files = files,
+                            glossary = glossary,
+                            logs = logs,
                             isRunning = runtime.isRunning,
                             isPaused = runtime.isPaused,
                             isSplittingFallback = runtime.isSplittingFallback,
+                            isBuildingGlossary = runtime.isBuildingGlossary,
+                            isProofreading = runtime.isProofreading,
                             activeFilePath = runtime.activeFilePath,
                             rateLimitWaitSeconds = runtime.rateLimitWaitSeconds,
                             selectedModel = runtime.selectedModel,
+                            autoModelEnabled = runtime.autoModelEnabled,
+                            availableModels = runtime.availableModels,
                             isModelFallback = runtime.isModelFallback
                         )
                     }
@@ -189,6 +246,14 @@ class TranslatorViewModel(
             }
         }
     }
+
+    private data class CombinedSnapshot(
+        val meta: SessionMetaEntity?,
+        val files: List<FileQueueEntity>,
+        val runtime: com.example.service.RuntimeTranslationSnapshot,
+        val glossary: List<GlossaryEntry>,
+        val logs: List<DiagnosticLogEntry>
+    )
 
     fun resumeSavedSession() {
         _uiState.update { it.copy(mode = ScreenMode.WORKSPACE) }
@@ -207,6 +272,7 @@ class TranslatorViewModel(
         _uiState.update { it.copy(showResetDialog = false) }
         viewModelScope.launch {
             repository.clearAllSessionData()
+            AppRuntime.clearLogs()
             _uiState.update {
                 it.copy(
                     mode = ScreenMode.UPLOAD,
@@ -214,6 +280,8 @@ class TranslatorViewModel(
                     isPaused = false,
                     activeFilePath = null,
                     isSplittingFallback = false,
+                    isBuildingGlossary = false,
+                    isProofreading = false,
                     rateLimitWaitSeconds = null
                 )
             }
@@ -237,7 +305,9 @@ class TranslatorViewModel(
             _uiState.update { it.copy(hasApiKey = saved, showApiKeySheet = false) }
             if (saved) {
                 emitMessage("تم حفظ مفتاح API بنجاح")
-                refreshModelFromApi(rawKey.trim())
+                if (apiKeyStore.isAutoModelEnabled()) {
+                    refreshModelFromApi(rawKey.trim())
+                }
             } else {
                 emitMessage("تم مسح مفتاح API")
             }
@@ -253,6 +323,29 @@ class TranslatorViewModel(
         emitMessage("تم مسح مفتاح API")
     }
 
+    fun setAutoModelEnabled(enabled: Boolean) {
+        apiKeyStore.setAutoModelEnabled(enabled)
+        AppRuntime.updateSnapshot { it.copy(autoModelEnabled = enabled) }
+        if (enabled && apiKeyStore.hasApiKey()) {
+            refreshModelFromApi()
+        }
+    }
+
+    fun selectManualModel(modelId: String) {
+        val clean = modelId.trim().removePrefix("models/")
+        if (clean.isEmpty()) return
+        apiKeyStore.setAutoModelEnabled(false)
+        apiKeyStore.saveSelectedModel(clean, isFallback = false)
+        AppRuntime.updateSnapshot {
+            it.copy(
+                selectedModel = clean,
+                autoModelEnabled = false,
+                isModelFallback = false
+            )
+        }
+        AppRuntime.appendLog(LogLevel.INFO, "النظام", "تم تحديد النموذج يدوياً: $clean")
+    }
+
     fun refreshModelFromApi(overrideKey: String? = null) {
         val key = (overrideKey ?: apiKeyStore.getApiKey()).trim()
         if (key.isEmpty()) {
@@ -262,19 +355,26 @@ class TranslatorViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshingModel = true) }
             try {
-                val result = translatorEngine.fetchBestFlashModel(key)
-                apiKeyStore.saveSelectedModel(result.modelId, result.isFallback)
+                val ranked = translatorEngine.fetchRankedFlashModels(key)
+                val available = (ranked.models + GeminiTranslatorEngine.DEFAULT_MODEL_CHAIN).distinct()
+                val best = ranked.models.firstOrNull() ?: SecureApiKeyStore.DEFAULT_MODEL
+                if (apiKeyStore.isAutoModelEnabled()) {
+                    apiKeyStore.saveSelectedModel(best, ranked.isFallback)
+                }
                 AppRuntime.updateSnapshot {
                     it.copy(
-                        selectedModel = result.modelId,
-                        isModelFallback = result.isFallback
+                        selectedModel = if (it.autoModelEnabled) best else it.selectedModel,
+                        isModelFallback = if (it.autoModelEnabled) ranked.isFallback else false,
+                        availableModels = available
                     )
                 }
-                emitMessage("تم اختيار أسرع نموذج متاح: ${result.modelId}")
+                AppRuntime.appendLog(LogLevel.INFO, "النظام", "تم تحديث قائمة النماذج (${available.size} نموذج متاح).")
+                emitMessage("تم اختيار أسرع نموذج متاح: $best")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Manual model refresh failed", e)
+                AppRuntime.appendLog(LogLevel.WARN, "النظام", "تعذر جلب قائمة النماذج: ${e.message}")
                 emitMessage("تعذر تحديث قائمة النماذج، سيُستخدم النموذج الافتراضي.")
             } finally {
                 _uiState.update { it.copy(isRefreshingModel = false) }
@@ -287,6 +387,69 @@ class TranslatorViewModel(
         _uiState.update { it.copy(batchDelayMs = apiKeyStore.getBatchDelayMs()) }
     }
 
+    fun setBatchSize(batchSize: Int) {
+        apiKeyStore.saveBatchSize(batchSize)
+        _uiState.update { it.copy(batchSize = apiKeyStore.getBatchSize()) }
+        AppRuntime.appendLog(LogLevel.INFO, "النظام", "تم ضبط حجم الدفعة إلى ${apiKeyStore.getBatchSize()} نص/طلب.")
+    }
+
+    fun setScriptSetNameEnabled(enabled: Boolean) {
+        apiKeyStore.setScriptSetNameEnabled(enabled)
+        _uiState.update { it.copy(scriptSetNameEnabled = enabled) }
+        AppRuntime.appendLog(
+            LogLevel.INFO,
+            "النظام",
+            if (enabled) "تم تفعيل ترجمة أسماء الشخصيات داخل .setName(\"…\") — أعد فحص الملفات لتحديث العدد."
+            else "تم تعطيل ترجمة نصوص .setName داخل السكربتات."
+        )
+    }
+
+    fun setProofreadingEnabled(enabled: Boolean) {
+        apiKeyStore.setProofreadingEnabled(enabled)
+        _uiState.update { it.copy(proofreadingEnabled = enabled) }
+    }
+
+    fun toggleFileSelection(filePath: String, isSelected: Boolean) {
+        viewModelScope.launch {
+            repository.updateFileSelection(filePath, isSelected)
+        }
+    }
+
+    fun toggleSelectAllFiles(selectAll: Boolean) {
+        viewModelScope.launch {
+            repository.updateAllFilesSelection(selectAll)
+        }
+    }
+
+    fun rescanFile(entity: FileQueueEntity) {
+        viewModelScope.launch {
+            val originalJson = repository.readOriginalText(entity.originalFileRef)
+            val includeSetName = apiKeyStore.isScriptSetNameEnabled()
+            val result = withContext(Dispatchers.Default) {
+                RpgmJsonParser.parseEntries(entity.fileName, originalJson, includeSetName)
+            }
+            repository.updateFileAfterRescan(entity.filePath, result)
+            when (result) {
+                is ParseResult.Success -> {
+                    AppRuntime.appendLog(
+                        LogLevel.INFO,
+                        entity.fileName,
+                        "إعادة الفحص نجحت: تم استخراج ${result.entries.size} نص قابل للترجمة."
+                    )
+                    emitMessage("تم العثور على ${result.entries.size} نص في ${entity.fileName}")
+                }
+                is ParseResult.NoText -> {
+                    AppRuntime.appendLog(LogLevel.INFO, entity.fileName, "إعادة الفحص: لا توجد نصوص قابلة للترجمة.")
+                    emitMessage("${entity.fileName}: لا توجد نصوص قابلة للترجمة")
+                }
+                is ParseResult.Error -> {
+                    AppRuntime.appendLog(LogLevel.ERROR, entity.fileName, "خطأ في تحليل الملف: ${result.reason}")
+                    emitMessage("خطأ في تحليل ${entity.fileName}: ${result.reason}")
+                }
+            }
+        }
+    }
+
     fun setTargetLanguage(language: TargetLanguage) {
         viewModelScope.launch {
             repository.updateTargetLanguage(language.code)
@@ -297,6 +460,7 @@ class TranslatorViewModel(
         viewModelScope.launch {
             repository.updateAutoDownload(enabled)
             if (enabled && _uiState.value.outputTreeUri.isNullOrBlank()) {
+                emitMessage("لم يُختر مجلد حفظ بعد — ستبقى الملفات داخل التطبيق لتصديرها كـ ZIP حتى تختار مجلداً.")
                 onNeedFolderPicker()
             }
         }
@@ -314,8 +478,47 @@ class TranslatorViewModel(
         viewModelScope.launch {
             repository.updateOutputTreeUri(treeUri.toString())
             repository.updateAutoDownload(true)
+            AppRuntime.appendLog(LogLevel.INFO, "التخزين", "تم تعيين مجلد الحفظ التلقائي بنجاح.")
             emitMessage("تم تعيين مجلد الحفظ التلقائي بنجاح")
         }
+    }
+
+    fun openEditGlossaryEntry(entry: GlossaryEntry) {
+        _uiState.update { it.copy(editingGlossaryEntry = entry) }
+    }
+
+    fun dismissEditGlossaryEntry() {
+        _uiState.update { it.copy(editingGlossaryEntry = null) }
+    }
+
+    fun saveGlossaryEntry(updated: GlossaryEntry) {
+        _uiState.update { it.copy(editingGlossaryEntry = null) }
+        viewModelScope.launch {
+            val current = repository.readGlossary().toMutableList()
+            val idx = current.indexOfFirst { it.key == updated.key }
+            if (idx >= 0) current[idx] = updated else current.add(updated)
+            repository.saveGlossary(current)
+            emitMessage("تم تحديث مصطلح القاموس: ${updated.arabicName}")
+        }
+    }
+
+    fun deleteGlossaryEntry(key: String) {
+        viewModelScope.launch {
+            val current = repository.readGlossary().filterNot { it.key == key }
+            repository.saveGlossary(current)
+        }
+    }
+
+    fun clearGlossary() {
+        viewModelScope.launch {
+            repository.clearGlossary()
+            AppRuntime.appendLog(LogLevel.INFO, "القاموس التلقائي", "تم مسح القاموس التلقائي — سيُعاد بناؤه تلقائياً عند البدء.")
+            emitMessage("تم مسح القاموس التلقائي")
+        }
+    }
+
+    fun clearLogs() {
+        AppRuntime.clearLogs()
     }
 
     fun importFromZip(zipUri: Uri) {
@@ -328,6 +531,7 @@ class TranslatorViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "ZIP import failed", e)
+                AppRuntime.appendLog(LogLevel.ERROR, "الاستيراد", "فشل استيراد ملف ZIP: ${e.localizedMessage}")
                 emitMessage(e.localizedMessage ?: "فشل استيراد ملف ZIP")
             } finally {
                 _uiState.update { it.copy(isImporting = false) }
@@ -345,6 +549,7 @@ class TranslatorViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Folder import failed", e)
+                AppRuntime.appendLog(LogLevel.ERROR, "الاستيراد", "فشل استيراد المجلد: ${e.localizedMessage}")
                 emitMessage(e.localizedMessage ?: "فشل استيراد المجلد المحدد")
             } finally {
                 _uiState.update { it.copy(isImporting = false) }
@@ -354,23 +559,40 @@ class TranslatorViewModel(
 
     private suspend fun finalizeImport(payloads: List<ImportedFilePayload>) {
         if (payloads.isEmpty() || payloads.none { it.isJson }) {
+            AppRuntime.appendLog(LogLevel.WARN, "الاستيراد", "لم يتم العثور على ملفات JSON صالحة داخل الاختيار.")
             emitMessage("لم يتم العثور على ملفات JSON صالحة داخل الاختيار.")
             return
         }
-        val counted = withContext(Dispatchers.Default) {
+        val includeSetName = apiKeyStore.isScriptSetNameEnabled()
+        val outcomes = withContext(Dispatchers.Default) {
             payloads.map { payload ->
-                val count = if (payload.isJson && !RpgmJsonParser.shouldSkipFile(payload.fileName)) {
+                val result = if (payload.isJson) {
                     val text = payload.rawBytes.toString(Charsets.UTF_8)
-                    RpgmJsonParser.extractEntries(payload.fileName, text).size
+                    RpgmJsonParser.parseEntries(payload.fileName, text, includeSetName)
                 } else {
-                    0
+                    ParseResult.NoText
                 }
-                payload to count
+                ImportedFileOutcome(payload, result)
             }
         }
+
+        val errCount = outcomes.count { it.parseResult is ParseResult.Error }
+        val okCount = outcomes.count { it.parseResult is ParseResult.Success }
+        for (o in outcomes) {
+            val res = o.parseResult
+            if (res is ParseResult.Error) {
+                AppRuntime.appendLog(LogLevel.ERROR, o.payload.fileName, "خطأ في تحليل الملف: ${res.reason}")
+            }
+        }
+
         val langCode = _uiState.value.currentLanguage.code
         val autoDl = _uiState.value.autoDownloadEnabled
-        repository.saveImportedSession(counted, targetLanguage = langCode, autoDownload = autoDl)
+        repository.saveImportedSession(outcomes, targetLanguage = langCode, autoDownload = autoDl)
+        AppRuntime.appendLog(
+            LogLevel.INFO,
+            "الاستيراد",
+            "تم استيراد ${outcomes.count { it.payload.isJson }} ملف JSON ($okCount جاهز للترجمة، $errCount أخطاء)."
+        )
         _uiState.update {
             it.copy(
                 mode = ScreenMode.WORKSPACE,
@@ -379,13 +601,17 @@ class TranslatorViewModel(
                 activeFilePath = null
             )
         }
-        emitMessage("تم استيراد ${counted.count { it.first.isJson }} ملف JSON وحفظها محلياً")
+        emitMessage("تم استيراد ${outcomes.count { it.payload.isJson }} ملف JSON وحفظها محلياً")
     }
 
     fun startOrResumeTranslation() {
         if (!apiKeyStore.hasApiKey()) {
             _uiState.update { it.copy(showApiKeySheet = true) }
-            emitMessage("يرجى إدخال مفتاح Gemini API أولاً لبدء الترجمة.")
+            emitMessage("يرجى إدخال مفتاح Gemini API أولاً لبدء التعريب.")
+            return
+        }
+        if (_uiState.value.selectedFilesCount == 0) {
+            emitMessage("يرجى تحديد ملف واحد على الأقل قبل بدء التعريب.")
             return
         }
         TranslationForegroundService.startAll(appContext)
@@ -412,6 +638,7 @@ class TranslatorViewModel(
                 emitMessage("تم حفظ الملف: ${entity.fileName}")
             } catch (e: Exception) {
                 Log.e(TAG, "Failed exporting ${entity.fileName}", e)
+                AppRuntime.appendLog(LogLevel.ERROR, entity.fileName, "تعذر حفظ الملف: ${e.message}")
                 emitMessage("تعذر حفظ الملف، يرجى المحاولة مجدداً.")
             }
         }
@@ -426,6 +653,7 @@ class TranslatorViewModel(
                 emitMessage("تم حفظ data_translated.zip بنجاح")
             } catch (e: Exception) {
                 Log.e(TAG, "Failed exporting ZIP", e)
+                AppRuntime.appendLog(LogLevel.ERROR, "التصدير", "تعذر إنشاء ملف ZIP: ${e.message}")
                 emitMessage("تعذر إنشاء ملف ZIP، يرجى المحاولة مجدداً.")
             } finally {
                 _uiState.update { it.copy(isExportingZip = false) }

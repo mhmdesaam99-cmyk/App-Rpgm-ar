@@ -1,19 +1,19 @@
 <resources>
     <string name="app_name">مترجم RPG Maker</string>
-    <string name="app_tagline">ترجمة ملفات ألعاب RPG Maker MV (data/*.json) بالتسلسل مع حفظ محلي فوري</string>
+    <string name="app_tagline">تعريب تلقائي ذكي لملفات ألعاب RPG Maker MV / MZ (data/*.json)</string>
 
     <!-- Recovery Screen -->
     <string name="recovery_title">استكمال الجلسة السابقة</string>
-    <string name="recovery_subtitle">تم العثور على مشروع محفوظ محلياً على جهازك. يمكنك استئناف الترجمة من آخر دفعة محفوظة أو البدء بمشروع جديد.</string>
-    <string name="recovery_progress_fmt">تم إنجاز %1$d من %2$d ملف</string>
-    <string name="recovery_skipped_fmt">%1$d ملف تم تخطيه</string>
+    <string name="recovery_subtitle">تم العثور على مشروع محفوظ محلياً على جهازك. يمكنك استئناف التعريب من آخر دفعة محفوظة أو البدء بمشروع جديد.</string>
+    <string name="recovery_progress_fmt">تم إنجاز %1$d من %2$d</string>
+    <string name="recovery_skipped_fmt">%1$s تم تخطيه</string>
     <string name="recovery_last_updated_fmt">آخر تحديث: %1$s</string>
-    <string name="action_resume_session">استكمال الترجمة</string>
+    <string name="action_resume_session">استكمال التعريب</string>
     <string name="action_start_fresh">مشروع جديد / مسح المحفوظات</string>
 
     <!-- Reset Confirmation Dialog -->
     <string name="confirm_reset_title">مسح الجلسة المحفوظة؟</string>
-    <string name="confirm_reset_body">سيؤدي هذا إلى حذف جميع الملفات المرفوعة والتقدم المحفوظ محلياً نهائياً. تأكد من تنزيل الملفات المترجمة قبل المتابعة.</string>
+    <string name="confirm_reset_body">سيؤدي هذا إلى حذف جميع الملفات المرفوعة والقاموس التلقائي والتقدم المحفوظ محلياً نهائياً. تأكد من تنزيل الملفات المترجمة قبل المتابعة.</string>
     <string name="action_confirm_reset">مسح والبدء من جديد</string>
     <string name="action_cancel">إلغاء</string>
 
@@ -25,89 +25,127 @@
 
     <!-- Upload Screen -->
     <string name="upload_title">استيراد ملفات اللعبة</string>
-    <string name="upload_subtitle">اختر مجلد data الخاص بلعبة RPG Maker MV أو ملفاً مضغوطاً .zip يحتوي على ملفات JSON.</string>
+    <string name="upload_subtitle">اختر مجلد data الخاص بلعبة RPG Maker MV أو MZ أو ملفاً مضغوطاً .zip يحتوي على ملفات JSON (مع دعم لواحق مثل -En).</string>
     <string name="action_pick_folder">رفع مجلد data</string>
     <string name="action_pick_folder_desc">اختيار مجلد ملفات JSON مباشرة من الجهاز</string>
     <string name="action_pick_zip">رفع ملف مضغوط .zip</string>
     <string name="action_pick_zip_desc">فك الضغط محلياً واستخراج ملفات data بأمان</string>
-    <string name="upload_safe_note">يتم تجاهل الشيفرات البرمجية وأوامر الإضافات والوسوم (note) تلقائياً لحماية منطق اللعبة.</string>
+    <string name="upload_safe_note">يتم تجاهل الشيفرات البرمجية وأوامر الإضافات والوسوم (note) تلقائياً لحماية منطق اللعبة، مع بناء قاموس موحد للأسماء والنوع الاجتماعي تلقائياً.</string>
     <string name="upload_importing">جاري استيراد الملفات وفحص النصوص…</string>
 
     <!-- API Key Management -->
     <string name="api_key_badge_set">مفتاح Gemini محفوظ</string>
     <string name="api_key_badge_missing">إعداد مفتاح Gemini API</string>
-    <string name="api_key_sheet_title">مفتاح Gemini API</string>
-    <string name="api_key_sheet_subtitle">يُحفظ المفتاح مشفراً محلياً داخل جهازك ولا يُرسل إلا إلى خوادم Gemini عبر ترويسة آمنة.</string>
+    <string name="api_key_sheet_title">إعدادات Gemini API والنموذج</string>
+    <string name="api_key_sheet_subtitle">يُحفظ المفتاح مشفراً محلياً عبر Android Keystore (AES-256-GCM) ولا يُرسل إلا إلى خوادم Gemini عبر ترويسة آمنة.</string>
     <string name="api_key_input_label">مفتاح API (AIza…)</string>
     <string name="api_key_input_placeholder">أدخل مفتاح Gemini API الخاص بك</string>
-    <string name="api_key_save">حفظ المفتاح</string>
+    <string name="api_key_save">حفظ الإعدادات</string>
     <string name="api_key_clear">مسح المفتاح</string>
     <string name="api_key_show">إظهار المفتاح</string>
     <string name="api_key_hide">إخفاء المفتاح</string>
-    <string name="api_key_required_error">يرجى إدخال مفتاح Gemini API أولاً لبدء الترجمة.</string>
+    <string name="api_key_required_error">يرجى إدخال مفتاح Gemini API أولاً لبدء التعريب.</string>
     <string name="api_key_saved_toast">تم حفظ مفتاح API بنجاح</string>
     <string name="api_key_cleared_toast">تم مسح مفتاح API</string>
 
     <!-- Controls Bar -->
-    <string name="files_detected_fmt">%1$d ملف JSON</string>
     <string name="saved_locally_pill">محفوظ محلياً</string>
     <string name="target_language_label">لغة الترجمة</string>
     <string name="auto_download_label">تنزيل كل ملف تلقائياً فور انتهاء ترجمته</string>
-    <string name="auto_download_folder_set">مجلد الحفظ التلقائي مفعّل</string>
-    <string name="auto_download_folder_pick">اختر مجلد الحفظ التلقائي</string>
-    <string name="action_start_translation">بدء الترجمة</string>
-    <string name="action_resume_translation">استئناف الترجمة</string>
+    <string name="auto_download_folder_set">مجلد الحفظ التلقائي مفعّل ومرتبط</string>
+    <string name="auto_download_folder_pick">لم يُختر مجلد حفظ بعد — ستبقى الملفات محفوظة داخل التطبيق لتصديرها كـ ZIP حتى تختار مجلداً</string>
+    <string name="auto_download_pick_cta">اختيار مجلد الحفظ</string>
+    <string name="action_start_translation">بدء التعريب التلقائي</string>
+    <string name="action_resume_translation">استئناف التعريب</string>
     <string name="action_pause_translation">إيقاف مؤقت</string>
     <string name="action_reset_session">مسح الجلسة</string>
     <string name="action_download_all_zip">تحميل الكل كملف ZIP</string>
+    <string name="action_download_all_zip_hint">ترجم ملفاً واحداً على الأقل لتفعيل تصدير ZIP</string>
+    <string name="action_folder_button_label">مجلد الحفظ</string>
 
     <!-- Progress Card -->
     <string name="overall_progress_fmt">الملف %1$d من %2$d</string>
-    <string name="batch_progress_fmt">%1$d / %2$d نص</string>
-    <string name="status_idle_ready">جاهز لبدء الترجمة المتسلسلة</string>
-    <string name="status_running_live">جاري الترجمة الآن…</string>
+    <string name="status_idle_ready">جاهز لبدء التعريب التلقائي بنقرة واحدة</string>
+    <string name="status_running_live">جاري التعريب الآن…</string>
+    <string name="status_building_glossary">جاري بناء القاموس التلقائي وتحديد الجنس…</string>
+    <string name="status_proofreading">جاري التدقيق اللغوي العربي للدفعة…</string>
     <string name="status_paused">متوقف مؤقتاً — يمكنك الاستئناف في أي وقت</string>
-    <string name="status_all_done">اكتملت ترجمة جميع الملفات!</string>
+    <string name="status_all_done">اكتملت ترجمة جميع الملفات المحددة!</string>
     <string name="status_splitting_fallback">تقسيم دفعة لتجاوز حظر أو خطأ في النص…</string>
 
     <!-- Queue Status Badges -->
     <string name="badge_pending">قيد الانتظار</string>
-    <string name="badge_translating">جاري الترجمة…</string>
+    <string name="badge_translating">جاري التعريب…</string>
     <string name="badge_completed">تمت الترجمة</string>
-    <string name="badge_skipped">تم التخطي - بدون نصوص</string>
+    <string name="badge_skipped">لا توجد نصوص</string>
     <string name="badge_error">خطأ</string>
-    <string name="badge_warning_kept_fmt">%1$d سطر أُبقي أصلياً</string>
 
     <!-- Queue Item Actions -->
     <string name="action_download_json">تحميل الملف</string>
     <string name="action_retry_file">إعادة المحاولة</string>
+    <string name="action_rescan_file">إعادة الفحص</string>
     <string name="queue_header">قائمة الملفات</string>
-    <string name="entries_count_fmt">%1$d / %2$d نص</string>
+    <string name="action_select_all">تحديد الكل</string>
+    <string name="action_deselect_all">إلغاء الكل</string>
     <string name="error_no_json_found">لم يتم العثور على ملفات JSON صالحة داخل الاختيار.</string>
+    <string name="error_no_files_selected">يرجى تحديد ملف واحد على الأقل قبل بدء التعريب.</string>
     <string name="export_success_fmt">تم حفظ الملف: %1$s</string>
     <string name="export_zip_success">تم حفظ data_translated.zip بنجاح</string>
     <string name="export_failed">تعذر حفظ الملف، يرجى المحاولة مجدداً.</string>
     <string name="auto_saved_file_fmt">تم الحفظ التلقائي: %1$s</string>
+
+    <!-- Advanced Options / Pipeline Toggles -->
+    <string name="advanced_options_title">خيارات متقدمة</string>
+    <string name="batch_size_label">حجم الدفعة (نصوص/طلب)</string>
+    <string name="toggle_script_setname_title">ترجمة أسماء الشخصيات في السكربتات (.setName)</string>
+    <string name="toggle_script_setname_desc">مغلق افتراضياً لحماية الشيفرات — يترجم فقط النصوص داخل .setName("…")</string>
+    <string name="toggle_proofread_title">التدقيق اللغوي العربي (مرحلة ثانية)</string>
+    <string name="toggle_proofread_desc">يراجع القواعد، الإملاء، النوع الاجتماعي، والتنوين بعد كل دفعة</string>
+
+    <!-- Auto-Glossary Panel -->
+    <string name="glossary_panel_title">القاموس التلقائي</string>
+    <string name="glossary_empty_hint">سيتم إنشاؤه تلقائياً عند بدء التعريب دون أي إدخال يدوي.</string>
+    <string name="glossary_action_rebuild">تحديث القاموس</string>
+    <string name="glossary_action_clear">مسح</string>
+    <string name="glossary_edit_title">تعديل مصطلح في القاموس</string>
+    <string name="glossary_edit_arabic_label">الترجمة العربية الموحدة</string>
+    <string name="glossary_edit_gender_label">النوع الاجتماعي</string>
+    <string name="glossary_edit_has_al">يبدأ بـ «ال» التعريف</string>
+    <string name="glossary_save">حفظ</string>
+    <string name="glossary_built_toast_fmt">تم بناء القاموس التلقائي (%1$d مصطلحاً)</string>
+    <string name="glossary_has_al_badge">يبدأ بـ «ال»</string>
+
+    <!-- Diagnostics Logs Panel -->
+    <string name="logs_panel_title">سجل التشخيص والأخطاء</string>
+    <string name="logs_empty_hint">لا توجد أحداث أو أخطاء مسجلة حالياً.</string>
+    <string name="logs_clear_action">مسح السجل</string>
+
+    <!-- Content Descriptions -->
     <string name="content_desc_app_logo">شعار تطبيق مترجم RPG Maker</string>
-    <string name="content_desc_api_settings">إعدادات مفتاح Gemini API</string>
-    <string name="content_desc_change_folder">تغيير مجلد الحفظ التلقائي</string>
-    <string name="content_desc_folder_icon">رمز المجلد</string>
-    <string name="content_desc_zip_icon">رمز ملف مضغوط</string>
+    <string name="content_desc_api_settings">إعدادات مفتاح Gemini API والنموذج</string>
+    <string name="content_desc_change_folder">اختيار أو تغيير مجلد الحفظ التلقائي</string>
     <string name="content_desc_warning">تحذير أسطر غير مترجمة</string>
     <string name="content_desc_language">رمز اللغة</string>
     <string name="content_desc_saved">تم الحفظ محلياً</string>
+    <string name="content_desc_select_file">تحديد الملف للترجمة</string>
+    <string name="content_desc_expand_toggle">فتح أو طي القسم</string>
+    <string name="content_desc_edit_glossary">تعديل مصطلح</string>
+    <string name="content_desc_delete_glossary">حذف مصطلح</string>
 
     <!-- Foreground Service Notification -->
     <string name="notif_channel_name">تقدم الترجمة في الخلفية</string>
-    <string name="notif_channel_desc">يعرض الملف الحالي والتقدم الإجمالي أثناء ترجمة ملفات RPG Maker MV</string>
-    <string name="notif_title_translating">جاري الترجمة (%1$d / %2$d)</string>
-    <string name="notif_title_starting">جاري تحضير الترجمة…</string>
-    <string name="notif_body_file">%1$s • %2$d / %3$d نص</string>
+    <string name="notif_channel_desc">يعرض الملف الحالي والتقدم الإجمالي أثناء ترجمة ملفات RPG Maker MV/MZ</string>
+    <string name="notif_title_translating">جاري التعريب (%1$d / %2$d)</string>
+    <string name="notif_title_starting">جاري تحضير التعريب…</string>
+    <string name="notif_body_file">%1$s • %2$d / %3$d</string>
     <string name="notif_action_pause">إيقاف مؤقت</string>
 
-    <!-- Auto-selected Model & Batch Delay -->
+    <!-- Model Selection & Batch Delay -->
+    <string name="model_mode_label">اختيار نموذج Gemini</string>
+    <string name="model_auto_option">تلقائي (الأسرع المتاح)</string>
     <string name="model_auto_label">النموذج المختار تلقائياً</string>
-    <string name="model_refresh_action">تحديث</string>
+    <string name="model_manual_label">النموذج المحدد يدوياً</string>
+    <string name="model_refresh_action">تحديث القائمة</string>
     <string name="model_refreshing">جاري الفحص…</string>
     <string name="model_fallback_hint">استخدام النموذج الافتراضي (فشل جلب القائمة)</string>
     <string name="model_updated_toast">تم اختيار أسرع نموذج متاح: %1$s</string>

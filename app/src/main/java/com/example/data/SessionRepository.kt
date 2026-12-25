@@ -3,6 +3,9 @@ package com.example.data
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -14,9 +17,14 @@ data class FileCheckpoint(
     val warningIds: MutableSet<Int> = mutableSetOf()
 )
 
+data class ImportedFileOutcome(
+    val payload: ImportedFilePayload,
+    val parseResult: ParseResult
+)
+
 /**
  * Coordinates Room metadata persistence with atomic app-private file storage so large
- * RPG Maker MV JSON payloads and checkpoint maps never hit SQLite CursorWindow limits.
+ * RPG Maker MV/MZ JSON payloads, checkpoint maps, and the auto-glossary never hit SQLite limits.
  */
 class SessionRepository(
     context: Context,
@@ -26,12 +34,17 @@ class SessionRepository(
     private val originalsDir = File(sessionRoot, "originals")
     private val translatedDir = File(sessionRoot, "translated")
     private val checkpointsDir = File(sessionRoot, "checkpoints")
+    private val glossaryFile = File(sessionRoot, "auto_glossary.json")
 
     val sessionMetaFlow: Flow<SessionMetaEntity?> = dao.observeSessionMeta()
     val filesFlow: Flow<List<FileQueueEntity>> = dao.observeAllFiles()
 
+    private val _glossaryFlow = MutableStateFlow<List<GlossaryEntry>>(emptyList())
+    val glossaryFlow: StateFlow<List<GlossaryEntry>> = _glossaryFlow.asStateFlow()
+
     init {
         ensureDirs()
+        _glossaryFlow.value = readGlossarySync()
     }
 
     private fun ensureDirs() {
@@ -62,12 +75,79 @@ class SessionRepository(
         dao.updateOutputTreeUri(treeUri)
     }
 
+    suspend fun updateFileSelection(filePath: String, isSelected: Boolean) {
+        dao.updateFileSelection(filePath, isSelected)
+        dao.touchSessionUpdatedAt()
+    }
+
+    suspend fun updateAllFilesSelection(isSelected: Boolean) {
+        dao.updateAllFilesSelection(isSelected)
+        dao.touchSessionUpdatedAt()
+    }
+
     suspend fun touchUpdatedAt() {
         dao.touchSessionUpdatedAt()
     }
 
+    suspend fun readGlossary(): List<GlossaryEntry> = withContext(Dispatchers.IO) {
+        val loaded = readGlossarySync()
+        _glossaryFlow.value = loaded
+        loaded
+    }
+
+    suspend fun saveGlossary(entries: List<GlossaryEntry>) = withContext(Dispatchers.IO) {
+        ensureDirs()
+        val array = JSONArray()
+        for (entry in entries) {
+            array.put(
+                JSONObject()
+                    .put("key", entry.key)
+                    .put("originalName", entry.originalName)
+                    .put("arabicName", entry.arabicName)
+                    .put("gender", entry.gender.rawValue)
+                    .put("hasAl", entry.hasAl)
+            )
+        }
+        writeBytesAtomic(glossaryFile, array.toString().toByteArray(Charsets.UTF_8))
+        _glossaryFlow.value = entries
+        dao.touchSessionUpdatedAt()
+    }
+
+    suspend fun clearGlossary() = withContext(Dispatchers.IO) {
+        if (glossaryFile.exists()) glossaryFile.delete()
+        _glossaryFlow.value = emptyList()
+        dao.touchSessionUpdatedAt()
+    }
+
+    private fun readGlossarySync(): List<GlossaryEntry> {
+        if (!glossaryFile.exists()) return emptyList()
+        return try {
+            val array = JSONArray(glossaryFile.readText(Charsets.UTF_8))
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val key = obj.optString("key").trim()
+                    val orig = obj.optString("originalName").trim()
+                    val ar = obj.optString("arabicName").trim()
+                    if (key.isEmpty() || ar.isEmpty()) continue
+                    add(
+                        GlossaryEntry(
+                            key = key,
+                            originalName = orig.ifEmpty { key },
+                            arabicName = ar,
+                            gender = GlossaryGender.fromRaw(obj.optString("gender")),
+                            hasAl = if (obj.has("hasAl")) obj.optBoolean("hasAl") else ar.startsWith("ال")
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     suspend fun saveImportedSession(
-        files: List<Pair<ImportedFilePayload, Int>>,
+        files: List<ImportedFileOutcome>,
         targetLanguage: String,
         autoDownload: Boolean
     ) = withContext(Dispatchers.IO) {
@@ -75,20 +155,29 @@ class SessionRepository(
         ensureDirs()
 
         val sorted = files.sortedWith(
-            compareBy<Pair<ImportedFilePayload, Int>> { !it.first.isJson }
-                .thenBy { filePriorityOrder(it.first.fileName) }
-                .thenBy { it.first.filePath.lowercase() }
+            compareBy<ImportedFileOutcome> { !it.payload.isJson }
+                .thenBy { filePriorityOrder(it.payload.fileName) }
+                .thenBy { it.payload.filePath.lowercase() }
         )
 
-        val entities = sorted.mapIndexed { index, (payload, entryCount) ->
+        val entities = sorted.mapIndexed { index, outcome ->
+            val payload = outcome.payload
             val safeKey = sha256Short(payload.filePath)
             val originalRef = "$safeKey.orig"
             writeBytesAtomic(File(originalsDir, originalRef), payload.rawBytes)
 
-            val status = if (payload.isJson && entryCount > 0) {
-                FileStatus.PENDING
-            } else {
-                FileStatus.SKIPPED
+            val (status, totalEntries, errorMsg) = when (val res = outcome.parseResult) {
+                is ParseResult.Success -> Triple(FileStatus.PENDING, res.entries.size, null)
+                is ParseResult.NoText -> Triple(
+                    FileStatus.SKIPPED,
+                    0,
+                    if (payload.isJson) "لا توجد نصوص قابلة للترجمة" else null
+                )
+                is ParseResult.Error -> Triple(
+                    FileStatus.ERROR,
+                    0,
+                    "خطأ في تحليل الملف: ${res.reason}"
+                )
             }
 
             FileQueueEntity(
@@ -97,16 +186,18 @@ class SessionRepository(
                 sortOrder = index,
                 isJson = payload.isJson,
                 status = status.rawValue,
-                errorMessage = null,
-                totalEntries = entryCount,
+                errorMessage = errorMsg,
+                totalEntries = totalEntries,
                 completedEntries = 0,
                 warningCount = 0,
                 originalFileRef = originalRef,
                 translatedFileRef = null,
-                checkpointFileRef = null
+                checkpointFileRef = null,
+                isSelected = status == FileStatus.PENDING
             )
         }
 
+        val now = System.currentTimeMillis()
         dao.upsertFiles(entities)
         dao.upsertSessionMeta(
             SessionMetaEntity(
@@ -114,10 +205,34 @@ class SessionRepository(
                 targetLanguage = targetLanguage,
                 autoDownload = autoDownload,
                 outputTreeUri = null,
-                updatedAt = System.currentTimeMillis(),
+                updatedAt = now,
                 totalFiles = entities.size
             )
         )
+    }
+
+    suspend fun updateFileAfterRescan(
+        filePath: String,
+        parseResult: ParseResult
+    ) {
+        val current = dao.getFileByPath(filePath) ?: return
+        val (status, totalEntries, errorMsg) = when (parseResult) {
+            is ParseResult.Success -> Triple(FileStatus.PENDING, parseResult.entries.size, null)
+            is ParseResult.NoText -> Triple(FileStatus.SKIPPED, 0, "لا توجد نصوص قابلة للترجمة")
+            is ParseResult.Error -> Triple(FileStatus.ERROR, 0, "خطأ في تحليل الملف: ${parseResult.reason}")
+        }
+        dao.updateFileRescan(
+            filePath = filePath,
+            status = status.rawValue,
+            errorMessage = errorMsg,
+            totalEntries = totalEntries,
+            completedEntries = if (status == FileStatus.PENDING) current.completedEntries.coerceAtMost(totalEntries) else 0,
+            warningCount = if (status == FileStatus.PENDING) current.warningCount else 0
+        )
+        if (status == FileStatus.PENDING && !current.isSelected) {
+            dao.updateFileSelection(filePath, true)
+        }
+        dao.touchSessionUpdatedAt()
     }
 
     suspend fun readOriginalBytes(fileRef: String): ByteArray = withContext(Dispatchers.IO) {
@@ -257,6 +372,7 @@ class SessionRepository(
         if (sessionRoot.exists()) {
             sessionRoot.deleteRecursively()
         }
+        _glossaryFlow.value = emptyList()
         ensureDirs()
     }
 
@@ -294,28 +410,28 @@ class SessionRepository(
     }
 
     private fun filePriorityOrder(fileName: String): Int {
-        val lower = fileName.lowercase()
+        val base = com.example.engine.RpgmJsonParser.normalizeBaseName(fileName)
         return when {
-            lower == "system.json" -> 0
-            lower in DATABASE_PRIORITY -> 1 + DATABASE_PRIORITY.indexOf(lower)
-            lower == "mapinfos.json" -> 20
-            lower == "commonevents.json" -> 21
-            lower == "troops.json" -> 22
-            lower.startsWith("map") && lower.endsWith(".json") -> 30
+            base == "system" -> 0
+            base in DATABASE_PRIORITY -> 1 + DATABASE_PRIORITY.indexOf(base)
+            base == "mapinfos" -> 20
+            base == "commonevents" -> 21
+            base == "troops" -> 22
+            base.startsWith("map") -> 30
             else -> 50
         }
     }
 
     companion object {
         private val DATABASE_PRIORITY = listOf(
-            "actors.json",
-            "classes.json",
-            "skills.json",
-            "items.json",
-            "weapons.json",
-            "armors.json",
-            "enemies.json",
-            "states.json"
+            "actors",
+            "classes",
+            "skills",
+            "items",
+            "weapons",
+            "armors",
+            "enemies",
+            "states"
         )
     }
 }

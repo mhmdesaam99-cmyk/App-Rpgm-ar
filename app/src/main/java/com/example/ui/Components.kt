@@ -22,15 +22,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.FindInPage
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Language
@@ -48,6 +50,8 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -61,7 +65,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,11 +78,13 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.FileQueueEntity
@@ -117,7 +125,9 @@ fun AppHeader(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.weight(1f)
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp)
         ) {
             Image(
                 painter = painterResource(id = R.drawable.rpgm_translator_icon_1798150525024),
@@ -127,21 +137,22 @@ fun AppHeader(
                     .size(44.dp)
                     .clip(RoundedCornerShape(12.dp))
             )
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = stringResource(R.string.app_name),
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onBackground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    maxLines = 1
                 )
-                Text(
-                    text = "data/*.json • $selectedModel",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                // Full Gemini model name shown without truncation
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Text(
+                        text = selectedModel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoCodeFamily),
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 2
+                    )
+                }
             }
         }
 
@@ -267,7 +278,10 @@ fun RecoveryCard(
                         )
                         if (skippedCount > 0) {
                             Text(
-                                text = stringResource(R.string.recovery_skipped_fmt, skippedCount),
+                                text = stringResource(
+                                    R.string.recovery_skipped_fmt,
+                                    formatArabicFilesCount(skippedCount)
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -472,7 +486,6 @@ private fun UploadOptionTile(
 fun ControlsBarCard(
     uiState: TranslatorUiState,
     onLanguageSelected: (TargetLanguage) -> Unit,
-    onBatchDelaySelected: (Long) -> Unit,
     onAutoDownloadToggled: (Boolean) -> Unit,
     onPickOutputFolder: () -> Unit,
     onStartOrResume: () -> Unit,
@@ -492,7 +505,7 @@ fun ControlsBarCard(
             modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // File Count + Local Save Pill
+            // File Count (Arabic pluralized) + Fresh Local Save Timestamp Pill
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -503,7 +516,7 @@ fun ControlsBarCard(
                     color = MaterialTheme.colorScheme.surfaceVariant
                 ) {
                     Text(
-                        text = stringResource(R.string.files_detected_fmt, uiState.files.size),
+                        text = formatArabicFilesCount(uiState.files.count { it.isJson }),
                         style = MaterialTheme.typography.labelMedium,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     )
@@ -533,7 +546,7 @@ fun ControlsBarCard(
                         val updated = uiState.sessionMeta?.updatedAt
                         if (updated != null) {
                             Text(
-                                text = "• ${SimpleDateFormat("HH:mm", Locale.US).format(Date(updated))}",
+                                text = "• ${SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(updated))}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = StatusCompleted.copy(alpha = 0.85f)
                             )
@@ -584,7 +597,8 @@ fun ControlsBarCard(
                     }
                     DropdownMenu(
                         expanded = langMenuExpanded,
-                        onDismissRequest = { langMenuExpanded = false }
+                        onDismissRequest = { langMenuExpanded = false },
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                     ) {
                         TargetLanguage.entries.forEach { lang ->
                             DropdownMenuItem(
@@ -599,93 +613,54 @@ fun ControlsBarCard(
                 }
             }
 
-            // Auto-download toggle + optional folder picker
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(enabled = true) { onAutoDownloadToggled(!uiState.autoDownloadEnabled) }
-                    .padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            // Auto-download toggle + honest folder status explanation
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onAutoDownloadToggled(!uiState.autoDownloadEnabled) }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
                     Text(
                         text = stringResource(R.string.auto_download_label),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp)
                     )
-                    if (uiState.autoDownloadEnabled) {
-                        Text(
-                            text = if (!uiState.outputTreeUri.isNullOrBlank())
-                                stringResource(R.string.auto_download_folder_set)
-                            else
-                                stringResource(R.string.auto_download_folder_pick),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (!uiState.outputTreeUri.isNullOrBlank())
-                                MaterialTheme.colorScheme.primary
-                            else StatusWarning,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clickable { onPickOutputFolder() }
-                                .padding(vertical = 2.dp)
-                        )
-                    }
+                    Switch(
+                        checked = uiState.autoDownloadEnabled,
+                        onCheckedChange = onAutoDownloadToggled,
+                        colors = SwitchDefaults.colors(
+                            checkedTrackColor = MaterialTheme.colorScheme.primary
+                        ),
+                        modifier = Modifier.testTag("auto_download_switch")
+                    )
                 }
-                Switch(
-                    checked = uiState.autoDownloadEnabled,
-                    onCheckedChange = onAutoDownloadToggled,
-                    colors = SwitchDefaults.colors(
-                        checkedTrackColor = MaterialTheme.colorScheme.primary
-                    ),
-                    modifier = Modifier.testTag("auto_download_switch")
-                )
-            }
-
-            // Configurable delay between batches for free-tier rate limits
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = stringResource(R.string.batch_delay_label),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val delayOptions = listOf(500L to "0.5", 1000L to "1", 2000L to "2", 4000L to "4")
-                    delayOptions.forEach { (ms, label) ->
-                        val selected = uiState.batchDelayMs == ms
-                        Surface(
-                            onClick = { onBatchDelaySelected(ms) },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (selected) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(
-                                1.dp,
-                                if (selected) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.outlineVariant
-                            ),
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("batch_delay_${ms}")
-                        ) {
-                            Text(
-                                text = stringResource(R.string.batch_delay_value_fmt, label),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
-                        }
-                    }
+                if (uiState.autoDownloadEnabled) {
+                    val hasFolder = !uiState.outputTreeUri.isNullOrBlank()
+                    Text(
+                        text = stringResource(
+                            if (hasFolder) R.string.auto_download_folder_set
+                            else R.string.auto_download_folder_pick
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (hasFolder) MaterialTheme.colorScheme.primary else StatusWarning,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onPickOutputFolder() }
+                            .padding(vertical = 4.dp, horizontal = 2.dp)
+                    )
                 }
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-            // Primary Action Row
+            // Primary Action Row (One-Click Automatic Localization)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -695,7 +670,7 @@ fun ControlsBarCard(
                         onClick = onPause,
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
+                            .height(50.dp)
                             .testTag("pause_translation_button"),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -710,10 +685,10 @@ fun ControlsBarCard(
                 } else {
                     Button(
                         onClick = onStartOrResume,
-                        enabled = !uiState.allDone,
+                        enabled = !uiState.allDone && uiState.selectedFilesCount > 0,
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp)
+                            .height(50.dp)
                             .testTag("start_resume_translation_button"),
                         shape = RoundedCornerShape(12.dp)
                     ) {
@@ -723,7 +698,9 @@ fun ControlsBarCard(
                             stringResource(
                                 if (uiState.hasStartedAny) R.string.action_resume_translation
                                 else R.string.action_start_translation
-                            )
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -731,12 +708,12 @@ fun ControlsBarCard(
                 OutlinedButton(
                     onClick = onReset,
                     modifier = Modifier
-                        .height(48.dp)
+                        .height(50.dp)
                         .testTag("reset_session_button"),
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        contentColor = MaterialTheme.colorScheme.error
                     )
                 ) {
                     Icon(
@@ -749,60 +726,78 @@ fun ControlsBarCard(
                 }
             }
 
-            // Secondary Export All ZIP Button (always available even mid-project)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FilledTonalButton(
-                    onClick = onDownloadAllZip,
-                    enabled = !uiState.isExportingZip && uiState.files.isNotEmpty(),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("download_all_zip_button"),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                        contentColor = MaterialTheme.colorScheme.onSurface
-                    )
+            // Secondary Export All ZIP Button (disabled until at least one translated file exists)
+            // plus clearly labeled auto-save folder button
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (uiState.isExportingZip) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp
+                    FilledTonalButton(
+                        onClick = onDownloadAllZip,
+                        enabled = !uiState.isExportingZip && uiState.hasTranslatedOutput,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("download_all_zip_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.onSurface
                         )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.Archive,
-                            contentDescription = null,
-                            modifier = Modifier.size(19.dp)
+                    ) {
+                        if (uiState.isExportingZip) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Archive,
+                                contentDescription = null,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            stringResource(R.string.action_download_all_zip),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(stringResource(R.string.action_download_all_zip))
-                }
 
-                if (uiState.autoDownloadEnabled) {
-                    Surface(
-                        onClick = onPickOutputFolder,
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("pick_output_folder_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
+                    if (uiState.autoDownloadEnabled) {
+                        OutlinedButton(
+                            onClick = onPickOutputFolder,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("pick_output_folder_button")
+                        ) {
                             Icon(
                                 imageVector = Icons.Outlined.CreateNewFolder,
                                 contentDescription = stringResource(R.string.content_desc_change_folder),
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.action_folder_button_label),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
                     }
+                }
+                if (!uiState.hasTranslatedOutput) {
+                    Text(
+                        text = stringResource(R.string.action_download_all_zip_hint),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
@@ -813,8 +808,11 @@ fun ControlsBarCard(
 fun CurrentProgressCard(uiState: TranslatorUiState) {
     val active = uiState.activeFile
     val totalTranslatable = uiState.translatableCount.coerceAtLeast(1)
+    val completedSelected = uiState.files.count {
+        it.isSelected && FileStatus.fromRaw(it.status) == FileStatus.COMPLETED
+    }
     val overallCurrent = if (uiState.allDone) totalTranslatable
-    else (uiState.completedCount + if (uiState.isRunning) 1 else 0).coerceAtMost(totalTranslatable)
+    else (completedSelected + if (uiState.isRunning) 1 else 0).coerceAtMost(totalTranslatable)
 
     val fileProgress = when {
         uiState.allDone -> 1f
@@ -837,6 +835,7 @@ fun CurrentProgressCard(uiState: TranslatorUiState) {
     val statusColor by animateColorAsState(
         targetValue = when {
             uiState.allDone -> StatusCompleted
+            uiState.isBuildingGlossary -> StatusTranslating
             uiState.isRunning -> StatusTranslating
             uiState.isPaused -> StatusWarning
             else -> MaterialTheme.colorScheme.primary
@@ -876,6 +875,8 @@ fun CurrentProgressCard(uiState: TranslatorUiState) {
                     )
                     Text(
                         text = when {
+                            uiState.isBuildingGlossary -> stringResource(R.string.status_building_glossary)
+                            uiState.isProofreading -> stringResource(R.string.status_proofreading)
                             uiState.allDone -> stringResource(R.string.status_all_done)
                             uiState.isRunning -> stringResource(R.string.status_running_live)
                             uiState.isPaused -> stringResource(R.string.status_paused)
@@ -897,96 +898,115 @@ fun CurrentProgressCard(uiState: TranslatorUiState) {
                 )
             }
 
-            if (active != null && !uiState.allDone) {
+            if (active != null && !uiState.allDone && !uiState.isBuildingGlossary) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Text(
+                            text = active.fileName,
+                            style = MaterialTheme.typography.titleMedium.copy(fontFamily = MonoCodeFamily),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                     Text(
-                        text = active.fileName,
-                        style = MaterialTheme.typography.titleMedium.copy(fontFamily = MonoCodeFamily),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = stringResource(
-                            R.string.batch_progress_fmt,
-                            active.completedEntries,
-                            active.totalEntries
-                        ),
+                        text = formatArabicFileProgress(active.completedEntries, active.totalEntries),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            LinearProgressIndicator(
-                progress = { fileProgress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(8.dp)
-                    .clip(RoundedCornerShape(999.dp)),
-                color = statusColor,
-                trackColor = MaterialTheme.colorScheme.surfaceVariant
-            )
+            if (uiState.isBuildingGlossary) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(999.dp)),
+                    color = StatusTranslating,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant
+                )
+            } else {
+                LinearProgressIndicator(
+                    progress = { fileProgress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(999.dp)),
+                    color = statusColor,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant
+                )
+            }
 
+            if (uiState.isBuildingGlossary) {
+                StatusBanner(
+                    icon = Icons.Outlined.Book,
+                    text = stringResource(R.string.status_building_glossary),
+                    color = StatusTranslating,
+                    bgColor = StatusTranslatingBg
+                )
+            }
+            if (uiState.isProofreading) {
+                StatusBanner(
+                    icon = Icons.Outlined.AutoAwesome,
+                    text = stringResource(R.string.status_proofreading),
+                    color = MaterialTheme.colorScheme.primary,
+                    bgColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                )
+            }
             if (uiState.rateLimitWaitSeconds != null) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = StatusWarningBg,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Schedule,
-                            contentDescription = stringResource(R.string.content_desc_warning),
-                            tint = StatusWarning,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = stringResource(
-                                R.string.rate_limit_retrying_fmt,
-                                uiState.rateLimitWaitSeconds
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = StatusWarning
-                        )
-                    }
-                }
+                StatusBanner(
+                    icon = Icons.Rounded.Schedule,
+                    text = stringResource(R.string.rate_limit_retrying_fmt, uiState.rateLimitWaitSeconds),
+                    color = StatusWarning,
+                    bgColor = StatusWarningBg
+                )
             }
-
             if (uiState.isSplittingFallback) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = StatusWarningBg,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.WarningAmber,
-                            contentDescription = stringResource(R.string.content_desc_warning),
-                            tint = StatusWarning,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = stringResource(R.string.status_splitting_fallback),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = StatusWarning
-                        )
-                    }
-                }
+                StatusBanner(
+                    icon = Icons.Outlined.WarningAmber,
+                    text = stringResource(R.string.status_splitting_fallback),
+                    color = StatusWarning,
+                    bgColor = StatusWarningBg
+                )
             }
+        }
+    }
+}
+
+@Composable
+private fun StatusBanner(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    text: String,
+    color: Color,
+    bgColor: Color
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = bgColor,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = color,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall,
+                color = color
+            )
         }
     }
 }
@@ -996,8 +1016,10 @@ fun CurrentProgressCard(uiState: TranslatorUiState) {
 fun FileQueueItemCard(
     entity: FileQueueEntity,
     isBusy: Boolean,
+    onToggleSelected: (Boolean) -> Unit,
     onDownloadJson: () -> Unit,
-    onRetry: () -> Unit
+    onRetry: () -> Unit,
+    onRescan: () -> Unit
 ) {
     val status = FileStatus.fromRaw(entity.status)
     val (badgeText, badgeColor, badgeBg, badgeIcon) = when (status) {
@@ -1041,44 +1063,63 @@ fun FileQueueItemCard(
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(
             1.dp,
-            if (status == FileStatus.TRANSLATING) StatusTranslating.copy(alpha = 0.5f)
-            else MaterialTheme.colorScheme.outlineVariant
+            when {
+                status == FileStatus.TRANSLATING -> StatusTranslating.copy(alpha = 0.5f)
+                status == FileStatus.ERROR -> StatusError.copy(alpha = 0.45f)
+                else -> MaterialTheme.colorScheme.outlineVariant
+            }
         )
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(start = 6.dp, end = 14.dp, top = 10.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                    Text(
-                        text = entity.fileName,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontFamily = MonoCodeFamily,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                Checkbox(
+                    checked = entity.isSelected,
+                    onCheckedChange = onToggleSelected,
+                    enabled = entity.isJson && !isBusy,
+                    colors = CheckboxDefaults.colors(
+                        checkedColor = MaterialTheme.colorScheme.primary
+                    ),
+                    modifier = Modifier.testTag("checkbox_${entity.fileName}")
+                )
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                ) {
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Text(
+                            text = entity.fileName,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontFamily = MonoCodeFamily,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     if (entity.totalEntries > 0) {
                         Text(
-                            text = stringResource(
-                                R.string.entries_count_fmt,
-                                entity.completedEntries,
-                                entity.totalEntries
-                            ),
+                            text = formatArabicFileProgress(entity.completedEntries, entity.totalEntries),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else if (status == FileStatus.SKIPPED && !entity.errorMessage.isNullOrBlank()) {
+                        Text(
+                            text = entity.errorMessage,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
 
-                // Status badge
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = badgeBg
@@ -1104,19 +1145,19 @@ fun FileQueueItemCard(
                 }
             }
 
-            if (entity.status == FileStatus.ERROR.rawValue && !entity.errorMessage.isNullOrBlank()) {
+            if (status == FileStatus.ERROR && !entity.errorMessage.isNullOrBlank()) {
                 val lines = entity.errorMessage.split("\n", limit = 2)
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(
+                    modifier = Modifier.padding(start = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     Text(
                         text = lines[0],
                         style = MaterialTheme.typography.bodySmall,
                         color = StatusError
                     )
                     if (lines.size > 1 && lines[1].isNotBlank()) {
-                        androidx.compose.runtime.CompositionLocalProvider(
-                            androidx.compose.ui.platform.LocalLayoutDirection provides
-                                androidx.compose.ui.unit.LayoutDirection.Ltr
-                        ) {
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                             Text(
                                 text = lines[1],
                                 style = MaterialTheme.typography.labelSmall,
@@ -1128,10 +1169,11 @@ fun FileQueueItemCard(
                 }
             }
 
-            // Actions and optional kept-original warning pill
-            if (entity.warningCount > 0 || status == FileStatus.COMPLETED || status == FileStatus.ERROR) {
+            if (entity.warningCount > 0 || status == FileStatus.COMPLETED || status == FileStatus.ERROR || status == FileStatus.SKIPPED) {
                 FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     itemVerticalAlignment = Alignment.CenterVertically
@@ -1154,10 +1196,7 @@ fun FileQueueItemCard(
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
-                                    text = stringResource(
-                                        R.string.badge_warning_kept_fmt,
-                                        entity.warningCount
-                                    ),
+                                    text = formatArabicWarningsCount(entity.warningCount),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = StatusWarning
                                 )
@@ -1188,7 +1227,7 @@ fun FileQueueItemCard(
                         }
                     }
 
-                    if (status == FileStatus.ERROR) {
+                    if (status == FileStatus.ERROR && entity.totalEntries > 0) {
                         Button(
                             onClick = onRetry,
                             enabled = !isBusy,
@@ -1209,6 +1248,31 @@ fun FileQueueItemCard(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(stringResource(R.string.action_retry_file))
+                        }
+                    }
+
+                    if ((status == FileStatus.ERROR || status == FileStatus.SKIPPED) && entity.isJson) {
+                        OutlinedButton(
+                            onClick = onRescan,
+                            enabled = !isBusy,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("rescan_file_${entity.fileName}"),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.FindInPage,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.action_rescan_file),
+                                color = MaterialTheme.colorScheme.primary
+                            )
                         }
                     }
                 }

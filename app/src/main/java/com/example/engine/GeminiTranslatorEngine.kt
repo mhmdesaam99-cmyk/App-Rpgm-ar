@@ -2,6 +2,9 @@ package com.example.engine
 
 import android.util.Log
 import com.example.data.ExtractedEntry
+import com.example.data.GlossaryEntry
+import com.example.data.GlossaryGender
+import com.example.data.LogLevel
 import com.example.data.SecureApiKeyStore
 import com.example.data.TargetLanguage
 import kotlinx.coroutines.CancellationException
@@ -42,19 +45,17 @@ data class RankedModelsResult(
 data class BatchTranslationResult(
     val translated: Map<Int, String>,
     val keptOriginalIds: Set<Int>,
-    val hadSplitFallback: Boolean = false
+    val hadSplitFallback: Boolean = false,
+    val escapeMismatchIds: Set<Int> = emptySet()
 )
 
 /**
- * Gemini REST API translation engine tailored for RPG Maker MV localization.
+ * Gemini REST API localization engine tailored for RPG Maker MV/MZ projects.
  * - Uses user-supplied API key in the x-goog-api-key header (never query params/logs).
- * - Auto-discovers a ranked chain of stable Flash-tier models via GET /v1beta/models.
- * - Automatically fails over to the next Flash model when HTTP 503 ("high demand"),
- *   429 quota spikes, 404, or 504 errors occur.
- * - Sets BLOCK_NONE across all 5 safety categories for mature/adult (18+) game localization.
- * - Handles HTTP 429 with up to 5 exponential backoff retries honoring Retry-After headers.
- * - Recursively splits any empty, malformed, or server-filtered batch down to a single line;
- *   if a single line is still rejected, preserves the original text and flags a warning ID.
+ * - Supports automatic ranked Flash model discovery with failover on 503/429/404 spikes.
+ * - Generates a unified Auto-Glossary (with gender and hasAl metadata) before map translation.
+ * - Validates RPG Maker escape codes on every returned string and retries mismatches automatically.
+ * - Supports an optional second-pass Arabic proofreading pass.
  */
 class GeminiTranslatorEngine(
     private val httpClient: OkHttpClient = defaultClient()
@@ -65,10 +66,6 @@ class GeminiTranslatorEngine(
         data class RetryableBatchSplit(val reason: String) : ApiCallOutcome
     }
 
-    /**
-     * Queries GET /v1beta/models and returns all qualifying stable Flash-tier models
-     * sorted fastest/newest first so requests can fail over automatically on 503/429 spikes.
-     */
     suspend fun fetchRankedFlashModels(apiKey: String): RankedModelsResult = withContext(Dispatchers.IO) {
         val trimmedKey = apiKey.trim()
         if (trimmedKey.isEmpty()) {
@@ -174,15 +171,141 @@ class GeminiTranslatorEngine(
         }
     }
 
+    /**
+     * Runs a fast, zero-manual-input pre-pass to generate a unified glossary with
+     * consistent Arabic names, inferred gender, and definite-article (hasAl) flags.
+     */
+    suspend fun generateAutoGlossary(
+        apiKey: String,
+        targetLanguage: TargetLanguage,
+        scanPayload: GlossaryScanPayload,
+        modelChain: List<String>,
+        onLog: (LogLevel, String) -> Unit = { _, _ -> }
+    ): List<GlossaryEntry> = withContext(Dispatchers.IO) {
+        if (scanPayload.isEmpty()) return@withContext emptyList()
+        val safeChain = modelChain
+            .map { it.trim().removePrefix("models/") }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .ifEmpty { DEFAULT_MODEL_CHAIN }
+
+        val payloadJson = buildGlossaryRequestPayload(targetLanguage, scanPayload)
+        for ((idx, modelId) in safeChain.withIndex()) {
+            val hasNext = idx < safeChain.lastIndex
+            try {
+                val endpoint = "$MODELS_ENDPOINT/$modelId:generateContent"
+                val request = Request.Builder()
+                    .url(endpoint)
+                    .addHeader("x-goog-api-key", apiKey.trim())
+                    .addHeader("Content-Type", "application/json; charset=utf-8")
+                    .post(payloadJson.toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+                val (code, body, _) = awaitCall(httpClient.newCall(request))
+                if (code !in 200..299) {
+                    val detail = extractApiErrorMessage(body)
+                    onLog(LogLevel.WARN, "فشل بناء القاموس عبر $modelId (HTTP $code): $detail")
+                    if (code in 401..403) {
+                        throw FatalTranslationException("مفتاح Gemini API غير صالح (HTTP $code): $detail")
+                    }
+                    if (hasNext) continue
+                    return@withContext emptyList()
+                }
+                val parsed = parseGlossaryResponse(body)
+                if (parsed.isNotEmpty()) {
+                    onLog(LogLevel.INFO, "تم إنشاء القاموس التلقائي بنجاح (${parsed.size} مصطلح) عبر $modelId.")
+                    return@withContext parsed
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: FatalTranslationException) {
+                throw e
+            } catch (e: Exception) {
+                onLog(LogLevel.WARN, "تعذر إنشاء القاموس التلقائي عبر $modelId: ${e.message}")
+                if (!hasNext) return@withContext emptyList()
+            }
+        }
+        emptyList()
+    }
+
+    /**
+     * Optional second-pass proofreading step refining Arabic grammar, gender agreement,
+     * hasAl dynamic-variable phrasing, tanween consistency, ellipses, and time formatting.
+     */
+    suspend fun proofreadBatch(
+        apiKey: String,
+        targetLanguage: TargetLanguage,
+        items: List<ExtractedEntry>,
+        draftTranslations: Map<Int, String>,
+        glossary: List<GlossaryEntry>,
+        modelChain: List<String>,
+        onLog: (LogLevel, String) -> Unit = { _, _ -> }
+    ): Map<Int, String> = withContext(Dispatchers.IO) {
+        if (items.isEmpty() || targetLanguage != TargetLanguage.ARABIC) return@withContext draftTranslations
+        val safeChain = modelChain
+            .map { it.trim().removePrefix("models/") }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .ifEmpty { DEFAULT_MODEL_CHAIN }
+
+        val payloadJson = buildProofreadPayload(items, draftTranslations, glossary)
+        for (modelId in safeChain) {
+            try {
+                val endpoint = "$MODELS_ENDPOINT/$modelId:generateContent"
+                val request = Request.Builder()
+                    .url(endpoint)
+                    .addHeader("x-goog-api-key", apiKey.trim())
+                    .addHeader("Content-Type", "application/json; charset=utf-8")
+                    .post(payloadJson.toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+                val (code, body, _) = awaitCall(httpClient.newCall(request))
+                if (code !in 200..299) {
+                    onLog(LogLevel.WARN, "تعذر التدقيق اللغوي عبر $modelId (HTTP $code)؛ الإبقاء على المسودة.")
+                    continue
+                }
+                when (val outcome = parseGeminiResponse(body, items)) {
+                    is ApiCallOutcome.Parsed -> {
+                        val merged = draftTranslations.toMutableMap()
+                        for (item in items) {
+                            val candidate = outcome.map[item.id] ?: continue
+                            val validation = EscapeCodeValidator.validate(item.text, candidate)
+                            if (validation.isValid) {
+                                merged[item.id] = candidate
+                            } else {
+                                onLog(
+                                    LogLevel.WARN,
+                                    "التدقيق غيّر رموز التحكم للسطر #${item.id} (${validation.formatMismatchSummary()})؛ الإبقاء على الترجمة السابقة."
+                                )
+                            }
+                        }
+                        return@withContext merged
+                    }
+
+                    is ApiCallOutcome.RetryableBatchSplit -> {
+                        onLog(LogLevel.WARN, "تخطي التدقيق للدفعة الحالية: ${outcome.reason}")
+                        return@withContext draftTranslations
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onLog(LogLevel.WARN, "فشل التدقيق اللغوي عبر $modelId: ${e.message}")
+            }
+        }
+        draftTranslations
+    }
+
     suspend fun translateBatchWithFallback(
         apiKey: String,
         targetLanguage: TargetLanguage,
         batch: List<ExtractedEntry>,
         modelId: String = SecureApiKeyStore.DEFAULT_MODEL,
         fallbackModels: List<String> = emptyList(),
+        glossary: List<GlossaryEntry> = emptyList(),
+        validateEscapeCodes: Boolean = true,
         onSplittingStatus: (Boolean) -> Unit = {},
         onRateLimitWaitSeconds: (Long) -> Unit = {},
-        onModelSwitched: (String) -> Unit = {}
+        onModelSwitched: (String) -> Unit = {},
+        onLog: (LogLevel, String) -> Unit = { _, _ -> }
     ): BatchTranslationResult {
         if (batch.isEmpty()) return BatchTranslationResult(emptyMap(), emptySet())
         val modelChain = (listOf(modelId) + fallbackModels)
@@ -194,6 +317,7 @@ class GeminiTranslatorEngine(
         var currentModelIndex = 0
         val translated = linkedMapOf<Int, String>()
         val keptOriginal = linkedSetOf<Int>()
+        val escapeMismatchIds = linkedSetOf<Int>()
         var didSplit = false
 
         suspend fun processRecursive(items: List<ExtractedEntry>, depth: Int) {
@@ -209,8 +333,11 @@ class GeminiTranslatorEngine(
                 items = items,
                 modelChain = modelChain,
                 startModelIndex = currentModelIndex,
+                glossary = glossary,
+                repairHint = null,
                 onRateLimitWaitSeconds = onRateLimitWaitSeconds,
-                onModelSwitched = onModelSwitched
+                onModelSwitched = onModelSwitched,
+                onLog = onLog
             )
             currentModelIndex = nextModelIdx
 
@@ -226,6 +353,10 @@ class GeminiTranslatorEngine(
                                 translated[item.id] = value
                             }
                         }
+                        onLog(
+                            LogLevel.WARN,
+                            "استجابة ناقصة (${missing.size}/${items.size} نص مفقود) — جاري تقسيم الدفعة وإعادة الإرسال."
+                        )
                         if (missing.size == items.size) {
                             val mid = items.size / 2
                             processRecursive(items.subList(0, mid), depth + 1)
@@ -237,6 +368,7 @@ class GeminiTranslatorEngine(
                         val single = items.first()
                         translated[single.id] = single.text
                         keptOriginal.add(single.id)
+                        onLog(LogLevel.WARN, "أُبقي النص الأصلي للسطر #${single.id} (لم يُرجع الخادم ترجمة).")
                     }
                 }
 
@@ -244,9 +376,11 @@ class GeminiTranslatorEngine(
                     if (items.size <= 1) {
                         val single = items.first()
                         Log.w(TAG, "Preserving original text for id=${single.id}: ${outcome.reason}")
+                        onLog(LogLevel.WARN, "أُبقي السطر #${single.id} أصلياً: ${outcome.reason}")
                         translated[single.id] = single.text
                         keptOriginal.add(single.id)
                     } else {
+                        onLog(LogLevel.WARN, "تقسيم دفعة (${items.size} نصوص): ${outcome.reason}")
                         val mid = items.size / 2
                         processRecursive(items.subList(0, mid), depth + 1)
                         processRecursive(items.subList(mid, items.size), depth + 1)
@@ -257,6 +391,60 @@ class GeminiTranslatorEngine(
 
         try {
             processRecursive(batch, depth = 0)
+
+            // Automated Escape Code Validation with automatic single-item repair retry
+            if (validateEscapeCodes) {
+                for (entry in batch) {
+                    if (entry.id in keptOriginal) continue
+                    val currentText = translated[entry.id] ?: continue
+                    val firstCheck = EscapeCodeValidator.validate(entry.text, currentText)
+                    if (!firstCheck.isValid) {
+                        val repairNote = "CRITICAL REPAIR: The previous translation lost or changed RPG Maker escape codes (${firstCheck.formatMismatchSummary()}). Re-translate preserving every exact code and count."
+                        onLog(
+                            LogLevel.WARN,
+                            "خلل في رموز التحكم للسطر #${entry.id} (${firstCheck.formatMismatchSummary()}) — محاولة إصلاح تلقائي…"
+                        )
+                        try {
+                            val (retryOutcome, nextIdx) = executeAcrossModelChain(
+                                apiKey = apiKey,
+                                targetLanguage = targetLanguage,
+                                items = listOf(entry),
+                                modelChain = modelChain,
+                                startModelIndex = currentModelIndex,
+                                glossary = glossary,
+                                repairHint = repairNote,
+                                onRateLimitWaitSeconds = onRateLimitWaitSeconds,
+                                onModelSwitched = onModelSwitched,
+                                onLog = onLog
+                            )
+                            currentModelIndex = nextIdx
+                            val repaired = (retryOutcome as? ApiCallOutcome.Parsed)?.map?.get(entry.id)
+                            if (repaired != null && EscapeCodeValidator.validate(entry.text, repaired).isValid) {
+                                translated[entry.id] = repaired
+                                onLog(LogLevel.INFO, "تم إصلاح رموز التحكم للسطر #${entry.id} بنجاح.")
+                            } else {
+                                translated[entry.id] = entry.text
+                                keptOriginal.add(entry.id)
+                                escapeMismatchIds.add(entry.id)
+                                onLog(
+                                    LogLevel.ERROR,
+                                    "تعذر إصلاح رموز التحكم للسطر #${entry.id} (${firstCheck.formatMismatchSummary()}) — أُبقي النص الأصلي لحماية اللعبة."
+                                )
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            translated[entry.id] = entry.text
+                            keptOriginal.add(entry.id)
+                            escapeMismatchIds.add(entry.id)
+                            onLog(
+                                LogLevel.ERROR,
+                                "فشل إصلاح رموز التحكم للسطر #${entry.id}: ${e.message}"
+                            )
+                        }
+                    }
+                }
+            }
         } finally {
             if (didSplit) {
                 onSplittingStatus(false)
@@ -266,7 +454,8 @@ class GeminiTranslatorEngine(
         return BatchTranslationResult(
             translated = translated,
             keptOriginalIds = keptOriginal,
-            hadSplitFallback = didSplit
+            hadSplitFallback = didSplit,
+            escapeMismatchIds = escapeMismatchIds
         )
     }
 
@@ -276,10 +465,13 @@ class GeminiTranslatorEngine(
         items: List<ExtractedEntry>,
         modelChain: List<String>,
         startModelIndex: Int,
+        glossary: List<GlossaryEntry>,
+        repairHint: String?,
         onRateLimitWaitSeconds: (Long) -> Unit,
-        onModelSwitched: (String) -> Unit
+        onModelSwitched: (String) -> Unit,
+        onLog: (LogLevel, String) -> Unit
     ): Pair<ApiCallOutcome, Int> {
-        val requestBodyJson = buildRequestPayload(targetLanguage, items)
+        val requestBodyJson = buildRequestPayload(targetLanguage, items, glossary, repairHint)
         var lastError: Exception? = null
 
         for (modelIdx in startModelIndex until modelChain.size) {
@@ -287,6 +479,7 @@ class GeminiTranslatorEngine(
             val hasNextModel = modelIdx < modelChain.lastIndex
             if (modelIdx > startModelIndex) {
                 Log.w(TAG, "Switching to fallback model: $activeModel")
+                onLog(LogLevel.WARN, "التبديل تلقائياً إلى النموذج البديل: $activeModel")
                 onModelSwitched(activeModel)
             }
 
@@ -301,24 +494,20 @@ class GeminiTranslatorEngine(
                     throw e
                 } catch (e: ModelUnavailableException) {
                     lastError = e
-                    if (hasNextModel) {
-                        Log.w(TAG, "Model $activeModel unavailable (404); trying next fallback")
-                        break
-                    }
+                    onLog(LogLevel.WARN, "النموذج $activeModel غير متاح (HTTP 404).")
+                    if (hasNextModel) break
                     throw FatalTranslationException(
                         message = "النموذج ($activeModel) غير متاح حالياً. اضغط تحديث النموذج في إعدادات مفتاح API.",
                         cause = e
                     )
                 } catch (e: FatalTranslationException) {
+                    onLog(LogLevel.ERROR, e.message ?: "خطأ فادح أثناء الاتصال بـ Gemini.")
                     throw e
                 } catch (e: RateLimitHttpException) {
                     lastError = e
                     val maxRetriesHere = if (hasNextModel) 2 else MAX_429_RETRIES
                     if (rateLimitAttempts >= maxRetriesHere) {
-                        if (hasNextModel) {
-                            Log.w(TAG, "Model $activeModel rate-limited (429); trying next fallback")
-                            break
-                        }
+                        if (hasNextModel) break
                         throw FatalTranslationException(
                             message = "تم تجاوز حد الطلبات (HTTP 429).\nيرجى زيادة الفاصل بين الدفعات أو المحاولة لاحقاً.",
                             cause = e
@@ -330,19 +519,17 @@ class GeminiTranslatorEngine(
                         .coerceIn(MIN_RETRY_AFTER_MS, MAX_BACKOFF_MS)
                     rateLimitAttempts++
                     val waitSeconds = ((waitMs + 999L) / 1000L).coerceAtLeast(1L)
-                    Log.w(TAG, "HTTP 429 on $activeModel; retry $rateLimitAttempts/$maxRetriesHere in ${waitSeconds}s")
+                    onLog(LogLevel.WARN, "HTTP 429 على $activeModel — إعادة المحاولة خلال ${waitSeconds}ث.")
                     onRateLimitWaitSeconds(waitSeconds)
                     delay(waitMs)
                 } catch (e: TransientHttpException) {
                     lastError = e
                     val maxRetriesHere = if (hasNextModel) 1 else MAX_TRANSIENT_RETRIES
                     if (transientAttempts >= maxRetriesHere) {
-                        if (hasNextModel) {
-                            Log.w(TAG, "Model $activeModel overloaded (${e.message}); trying next fallback")
-                            break
-                        }
+                        if (hasNextModel) break
                         break
                     }
+                    onLog(LogLevel.WARN, "ازدحام مؤقت على $activeModel (${e.message?.lines()?.firstOrNull().orEmpty()}).")
                     val waitMs = (BASE_BACKOFF_MS * (1L shl transientAttempts))
                         .coerceAtMost(MAX_BACKOFF_MS)
                     transientAttempts++
@@ -359,6 +546,7 @@ class GeminiTranslatorEngine(
                     val waitMs = (BASE_BACKOFF_MS * (1L shl transientAttempts))
                         .coerceAtMost(MAX_BACKOFF_MS)
                     transientAttempts++
+                    onLog(LogLevel.WARN, "خطأ شبكة مؤقت — إعادة المحاولة (${transientAttempts}/$MAX_TRANSIENT_RETRIES).")
                     delay(waitMs)
                 }
             }
@@ -457,21 +645,37 @@ class GeminiTranslatorEngine(
 
     internal fun buildRequestPayload(
         targetLanguage: TargetLanguage,
-        items: List<ExtractedEntry>
+        items: List<ExtractedEntry>,
+        glossary: List<GlossaryEntry> = emptyList(),
+        repairHint: String? = null
     ): String {
         val inputArray = JSONArray()
         for (item in items) {
-            inputArray.put(
-                JSONObject()
-                    .put("id", item.id)
-                    .put("text", item.text)
-            )
+            val obj = JSONObject()
+                .put("id", item.id)
+                .put("text", item.text)
+            if (!item.speakerContext.isNullOrBlank()) {
+                obj.put("speaker", item.speakerContext)
+            }
+            if (!item.contextTag.isNullOrBlank()) {
+                obj.put("context", item.contextTag)
+            }
+            inputArray.put(obj)
         }
 
+        val glossaryBlock = formatGlossaryPromptBlock(glossary)
         val userPrompt = buildString {
-            append("Translate the following JSON array of RPG Maker MV strings into ")
+            if (glossaryBlock.isNotEmpty()) {
+                append(glossaryBlock)
+                append("\n\n")
+            }
+            if (!repairHint.isNullOrBlank()) {
+                append(repairHint)
+                append("\n\n")
+            }
+            append("Translate the following JSON array of RPG Maker MV/MZ strings into ")
             append(targetLanguage.englishName)
-            append(". Return a JSON array containing the exact same numeric id values and their translated text.\n\n")
+            append(". Use optional speaker/context fields for gender and tone only. Return a JSON array containing ONLY {id, text} with the exact same numeric id values.\n\n")
             append(inputArray.toString())
         }
 
@@ -490,42 +694,231 @@ class GeminiTranslatorEngine(
                     .put("required", JSONArray().put("id").put("text"))
             )
 
-        val safetySettings = JSONArray()
-        for (category in SAFETY_CATEGORIES) {
-            safetySettings.put(
-                JSONObject()
-                    .put("category", category)
-                    .put("threshold", "BLOCK_NONE")
+        return JSONObject()
+            .put(
+                "systemInstruction",
+                JSONObject().put(
+                    "parts",
+                    JSONArray().put(JSONObject().put("text", buildSystemInstruction(targetLanguage)))
+                )
             )
+            .put(
+                "contents",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", JSONArray().put(JSONObject().put("text", userPrompt)))
+                )
+            )
+            .put("safetySettings", buildSafetySettings())
+            .put(
+                "generationConfig",
+                JSONObject()
+                    .put("responseMimeType", "application/json")
+                    .put("responseSchema", responseSchema)
+                    .put("temperature", 0.2)
+            )
+            .toString()
+    }
+
+    internal fun buildGlossaryRequestPayload(
+        targetLanguage: TargetLanguage,
+        scan: GlossaryScanPayload
+    ): String {
+        val sampleObj = JSONObject()
+        if (scan.actorHints.isNotEmpty()) {
+            val actorsArr = JSONArray()
+            for (a in scan.actorHints) {
+                actorsArr.put(
+                    JSONObject()
+                        .put("key", "\\n[${a.id}]")
+                        .put("name", a.name)
+                        .put("profile", a.profile)
+                )
+            }
+            sampleObj.put("actors", actorsArr)
+        }
+        if (scan.placeNames.isNotEmpty()) {
+            sampleObj.put("places", JSONArray(scan.placeNames))
+        }
+        if (scan.speakerTags.isNotEmpty()) {
+            sampleObj.put("speakers", JSONArray(scan.speakerTags))
+        }
+        if (scan.contextSnippets.isNotEmpty()) {
+            sampleObj.put("dialogueSamples", JSONArray(scan.contextSnippets))
         }
 
-        val systemInstruction = JSONObject().put(
-            "parts",
-            JSONArray().put(
-                JSONObject().put("text", buildSystemInstruction(targetLanguage))
+        val glossarySchema = JSONObject()
+            .put("type", "ARRAY")
+            .put(
+                "items",
+                JSONObject()
+                    .put("type", "OBJECT")
+                    .put(
+                        "properties",
+                        JSONObject()
+                            .put("key", JSONObject().put("type", "STRING"))
+                            .put("originalName", JSONObject().put("type", "STRING"))
+                            .put("arabicName", JSONObject().put("type", "STRING"))
+                            .put(
+                                "gender",
+                                JSONObject()
+                                    .put("type", "STRING")
+                                    .put("enum", JSONArray().put("male").put("female").put("unknown"))
+                            )
+                            .put("hasAl", JSONObject().put("type", "BOOLEAN"))
+                    )
+                    .put("required", JSONArray().put("key").put("originalName").put("arabicName").put("gender").put("hasAl"))
             )
-        )
 
-        val contents = JSONArray().put(
-            JSONObject()
-                .put("role", "user")
-                .put(
-                    "parts",
-                    JSONArray().put(JSONObject().put("text", userPrompt))
-                )
-        )
-
-        val generationConfig = JSONObject()
-            .put("responseMimeType", "application/json")
-            .put("responseSchema", responseSchema)
-            .put("temperature", 0.2)
+        val sysPrompt = """
+You are an expert RPG Maker MV/MZ localization lead preparing a unified Auto-Glossary before translating a game into ${targetLanguage.englishName}.
+Analyze the provided actors, place names, speaker tags, and dialogue samples to output a concise, unified glossary JSON array:
+- `key`: exact token or name (e.g., `\n[3]`, `Mercenary`, `The Drunken Fox`, `Tavern`).
+- `originalName`: original source name.
+- `arabicName`: single consistent natural ${targetLanguage.englishName} translation (for Inn/Tavern, pick one consistent term such as `الحانة` or `النُزل` and reuse it everywhere).
+- `gender`: infer `"male"` or `"female"` strictly from pronouns (he/his/him, she/her/hers), family titles, or dialogue context; use `"unknown"` for places or unclear terms.
+- `hasAl`: `true` if `arabicName` already begins with the Arabic definite article `ال` (e.g., `العمدة`, `الحانة`), otherwise `false`.
+Return ONLY the JSON array.
+        """.trimIndent()
 
         return JSONObject()
-            .put("systemInstruction", systemInstruction)
-            .put("contents", contents)
-            .put("safetySettings", safetySettings)
-            .put("generationConfig", generationConfig)
+            .put(
+                "systemInstruction",
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sysPrompt)))
+            )
+            .put(
+                "contents",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", JSONArray().put(JSONObject().put("text", sampleObj.toString())))
+                )
+            )
+            .put("safetySettings", buildSafetySettings())
+            .put(
+                "generationConfig",
+                JSONObject()
+                    .put("responseMimeType", "application/json")
+                    .put("responseSchema", glossarySchema)
+                    .put("temperature", 0.1)
+            )
             .toString()
+    }
+
+    internal fun buildProofreadPayload(
+        items: List<ExtractedEntry>,
+        drafts: Map<Int, String>,
+        glossary: List<GlossaryEntry>
+    ): String {
+        val arr = JSONArray()
+        for (item in items) {
+            val draft = drafts[item.id] ?: continue
+            val obj = JSONObject()
+                .put("id", item.id)
+                .put("source", item.text)
+                .put("draft", draft)
+            if (!item.speakerContext.isNullOrBlank()) {
+                obj.put("speaker", item.speakerContext)
+            }
+            arr.put(obj)
+        }
+        val sysPrompt = """
+You are a senior Arabic video game proofreader reviewing draft RPG Maker MV/MZ translations.
+Fix ONLY genuine issues:
+1. Grammar, spelling, and awkward literal English calques — ensure natural conversational Modern Standard Arabic (فصحى حوارية سلسة).
+2. Strict compliance with the Auto-Glossary and gender agreement (speaker, addressee, third-person verbs/pronouns).
+3. Dynamic variable safety: never write `ال` or `الـ` directly before a `\n[x]` token whose `hasAl` flag is true.
+4. Consistent tanween placement (always before the alif: `مساءً`, `جداً`, `حقاً`), three-dot ellipses (`...` not `..`), and consistent time phrasing (`24:00` → `منتصف الليل`).
+5. Preserve ALL RPG Maker escape codes, line breaks (\n), and placeholders EXACTLY unchanged.
+Return ONLY a JSON array of `{id, text}` objects with exact matching IDs.
+        """.trimIndent()
+
+        val userPrompt = buildString {
+            val glossaryBlock = formatGlossaryPromptBlock(glossary)
+            if (glossaryBlock.isNotEmpty()) {
+                append(glossaryBlock)
+                append("\n\n")
+            }
+            append(arr.toString())
+        }
+
+        val responseSchema = JSONObject()
+            .put("type", "ARRAY")
+            .put(
+                "items",
+                JSONObject()
+                    .put("type", "OBJECT")
+                    .put(
+                        "properties",
+                        JSONObject()
+                            .put("id", JSONObject().put("type", "INTEGER"))
+                            .put("text", JSONObject().put("type", "STRING"))
+                    )
+                    .put("required", JSONArray().put("id").put("text"))
+            )
+
+        return JSONObject()
+            .put(
+                "systemInstruction",
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sysPrompt)))
+            )
+            .put(
+                "contents",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", JSONArray().put(JSONObject().put("text", userPrompt)))
+                )
+            )
+            .put("safetySettings", buildSafetySettings())
+            .put(
+                "generationConfig",
+                JSONObject()
+                    .put("responseMimeType", "application/json")
+                    .put("responseSchema", responseSchema)
+                    .put("temperature", 0.1)
+            )
+            .toString()
+    }
+
+    internal fun parseGlossaryResponse(bodyText: String): List<GlossaryEntry> {
+        return try {
+            val root = JSONObject(bodyText)
+            val parts = root.optJSONArray("candidates")
+                ?.optJSONObject(0)
+                ?.optJSONObject("content")
+                ?.optJSONArray("parts") ?: return emptyList()
+            val raw = buildString {
+                for (i in 0 until parts.length()) {
+                    append(parts.optJSONObject(i)?.optString("text").orEmpty())
+                }
+            }.trim()
+            if (raw.isEmpty()) return emptyList()
+            val arr = JSONArray(stripOptionalCodeFences(raw))
+            buildList {
+                val seen = mutableSetOf<String>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val key = obj.optString("key").trim()
+                    val originalName = obj.optString("originalName").trim()
+                    val arabicName = obj.optString("arabicName").trim()
+                    if (key.isEmpty() || arabicName.isEmpty() || !seen.add(key)) continue
+                    val hasAl = if (obj.has("hasAl")) obj.optBoolean("hasAl") else arabicName.startsWith("ال")
+                    add(
+                        GlossaryEntry(
+                            key = key,
+                            originalName = originalName.ifEmpty { key },
+                            arabicName = arabicName,
+                            gender = GlossaryGender.fromRaw(obj.optString("gender")),
+                            hasAl = hasAl
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
     internal fun parseGeminiResponse(
@@ -596,22 +989,83 @@ class GeminiTranslatorEngine(
         }
     }
 
+    private fun formatGlossaryPromptBlock(glossary: List<GlossaryEntry>): String {
+        if (glossary.isEmpty()) return ""
+        val sb = StringBuilder()
+        sb.append("AUTO-GLOSSARY (STRICTLY OBEY NAMES, GENDER, AND hasAl FLAGS):\n")
+        for (entry in glossary.take(100)) {
+            sb.append("- ")
+            sb.append(entry.key)
+            if (entry.originalName != entry.key) {
+                sb.append(" (").append(entry.originalName).append(')')
+            }
+            sb.append(" => ").append(entry.arabicName)
+            sb.append(" | gender=").append(entry.gender.rawValue)
+            sb.append(" | hasAl=").append(entry.hasAl)
+            sb.append('\n')
+        }
+        return sb.toString().trimEnd()
+    }
+
+    private fun buildSafetySettings(): JSONArray {
+        val safetySettings = JSONArray()
+        for (category in SAFETY_CATEGORIES) {
+            safetySettings.put(
+                JSONObject()
+                    .put("category", category)
+                    .put("threshold", "BLOCK_NONE")
+            )
+        }
+        return safetySettings
+    }
+
     private fun buildSystemInstruction(targetLanguage: TargetLanguage): String {
-        return """
-You are a professional, neutral video game localization engine translating user-supplied fictional adult/mature (18+) RPG Maker MV game text into ${targetLanguage.englishName}.
+        if (targetLanguage != TargetLanguage.ARABIC) {
+            return """
+You are a professional, neutral video game localization engine translating user-supplied fictional adult/mature (18+) RPG Maker MV/MZ game text into ${targetLanguage.englishName}.
 
 CORE LOCALIZATION RULES:
 1. Translate faithfully and naturally into ${targetLanguage.englishName} suitable for an RPG video game. Preserve tone, emotion, humor, and character voice accurately.
 2. This is fictional mature/adult (18+) game localization: translate all user-provided dialogue faithfully—including profanity, slang, dark themes, violence, and adult/romantic scenes—without censoring, softening, skipping, refusing, or adding commentary.
 3. SPEAKER NAME BOX TAGS (\n<...>, \nd<...>, \nt<...>):
    - Preserve the exact tag wrapper (\n<, \nd<, \nt<, >) and any nested control codes (such as \n[n]) unchanged.
+   - Leave pure tag/symbol speakers (e.g., \n<\n[1]>, \nd<\n[4]>, \n<???>) unchanged.
+   - Translate only plain words/titles inside (e.g., \n<Mercenary>, \nd<Drunken Soldier>, \n<King \n[37]>).
+4. PRESERVE ALL RPG MAKER MV/MZ AND PLUGIN CONTROL CODES EXACTLY AS-IS (case-sensitive):
+   \V[n]/\v[n], \N[n]/\n[n], \P[n]/\p[n], \G/\g, \C[n]/\c[n], standalone \c/\C, \I[n]/\i[n], \ii[n], \ia[n], \is[n], \m[n], \fi, \fb, \BST[n,name], \*, standalone \n inside display names, \auto, \msgevent[n], any other \word, \word[n], or \word[a,b] tag, \{, \}, \$, \., \|, \!, \>, \<, \^, \\, %1, %2, %3, <...>
+5. Preserve original line breaks (\n) faithfully.
+6. Return ONLY the structured JSON array of {id, text} matching the exact input id values and count.
+            """.trimIndent()
+        }
+
+        return """
+You are a professional Arabic video game localization engine translating user-supplied fictional adult/mature (18+) RPG Maker MV/MZ game text into natural Arabic (فصحى حوارية سلسة).
+
+STRICT ARABIC LOCALIZATION RULES:
+1. NATURAL LOCALIZATION OVER LITERAL TRANSLATION:
+   - Write natural, fluent conversational Modern Standard Arabic (فصحى حوارية سلسة) suited to living game dialogue.
+   - Avoid literal English calques (e.g., never translate "too... to", "overqualified", or "nothing to see here" word-for-word; render natural Arabic equivalents).
+   - Pay close attention to interjections and context (e.g., never translate "Hey" as the pronoun "هي"; render "مهلاً!" / "يا هذا!" / "أهلاً!" according to tone).
+   - This is fictional mature/adult (18+) game localization: translate faithfully without censoring, softening, skipping, refusing, or adding commentary.
+2. STRICT AUTO-GLOSSARY & GENDER COMPLIANCE:
+   - Strictly obey the injected AUTO-GLOSSARY for every character name, location, and recurring term (keep Inn/Tavern consistently mapped to one single Arabic term throughout).
+   - Enforce accurate speaker, addressee, and third-person Arabic gender agreement (male/female) for all verbs, adjectives, and pronouns using the glossary and optional `speaker` context.
+3. DYNAMIC VARIABLE GRAMMAR SAFETY (\n[x]):
+   - Always check each variable's `hasAl` flag in the AUTO-GLOSSARY before attaching articles or prepositions.
+   - NEVER prepend `ال` or `الـ` directly to a variable whose `hasAl` is true (never produce `الـ العمدة` or `الـ\n[x]` when `\n[x]` already starts with `ال`). Rephrase naturally around dynamic tokens when needed.
+4. CONSISTENT ARABIC ORTHOGRAPHY & FORMATTING:
+   - Enforce ONE uniform tanween rule across the entire project: ALWAYS place tanween BEFORE the alif (e.g., `مساءً`, `جداً`, `حقاً`, `شكراً`, `أهلاً`, `دائماً`) — never mix `ً`+`ا` with `ا`+`ً`.
+   - Always use three-dot ellipses (`...`), never two dots (`..`).
+   - Use consistent, natural Arabic time formatting (replace `24:00` with `منتصف الليل`; do not randomly mix 24-hour, 12-hour, and written-out times).
+   - Vary emotional exclamations naturally instead of repeatedly defaulting to `سحقاً` or `تباً`.
+5. SPEAKER NAME BOX TAGS (\n<...>, \nd<...>, \nt<...>):
+   - Preserve the exact tag wrapper (\n<, \nd<, \nt<, >) and any nested control codes (such as \n[n]) unchanged.
    - Leave pure tag/symbol speakers (e.g., \n<\n[1]>, \nd<\n[4]>, \n<???>) completely unchanged.
    - When a name box contains plain words/titles (e.g., \n<Mercenary>, \nd<Drunken Soldier>, \n<King \n[37]>), keep the wrapper and \n[n] intact and translate only the plain words inside.
-4. PRESERVE ALL RPG MAKER MV AND PLUGIN CONTROL CODES AND PLACEHOLDERS EXACTLY AS-IS (case-sensitive) without translating, altering, reordering, expanding, or breaking them:
+6. PRESERVE ALL RPG MAKER MV/MZ AND PLUGIN CONTROL CODES EXACTLY AS-IS (case-sensitive) without translating, altering, reordering, expanding, or breaking them:
    \V[n]/\v[n], \N[n]/\n[n], \P[n]/\p[n], \G/\g, \C[n]/\c[n], standalone closing \c/\C (never change \c to \c[0]), \I[n]/\i[n], \ii[n], \ia[n], \is[n], \m[n], \fi, \fb, \BST[n,name], \*, standalone \n inside display names (e.g., \*\n[7]\n's House), \auto, \msgevent[n], any other \word, \word[n], or \word[a,b] tag, \{, \}, \$, \., \|, \!, \>, \<, \^, \\, %1, %2, %3, <...>
-5. Preserve original line breaks (\n) faithfully so multi-line dialogue blocks map cleanly back into game message boxes.
-6. Keep UI terms, notifications, item names, skills, commands, and menu labels concise so they fit neatly inside game dialog/menu boxes.
-7. Return ONLY the structured JSON array matching the exact input id values and count. Do not add notes, explanations, or extra keys.
+7. Preserve original line breaks (\n) faithfully so multi-line dialogue blocks map cleanly back into game message boxes.
+8. INTEGRITY: Return ONLY the structured JSON array of `{id, text}` objects matching the exact input numeric id values and count. Do not add notes, explanations, or extra keys.
         """.trimIndent()
     }
 
@@ -693,7 +1147,7 @@ CORE LOCALIZATION RULES:
         private const val TAG = "GeminiTranslatorEngine"
         private const val MODELS_ENDPOINT =
             "https://generativelanguage.googleapis.com/v1beta/models"
-        const val BATCH_SIZE = 25
+        const val BATCH_SIZE = 20
         const val MAX_BATCH_CHARS = 3_500
         private const val MAX_429_RETRIES = 5
         private const val MAX_TRANSIENT_RETRIES = 3
@@ -702,10 +1156,6 @@ CORE LOCALIZATION RULES:
         private const val MIN_RETRY_AFTER_MS = 1_000L
         private const val MAX_BACKOFF_MS = 60_000L
 
-        /**
-         * Splits entries by both item count and total character budget so files containing
-         * long narrative/adult paragraphs stay within safe request/response sizes.
-         */
         fun chunkEntriesForTranslation(
             entries: List<ExtractedEntry>,
             maxItems: Int = BATCH_SIZE,
@@ -736,10 +1186,6 @@ CORE LOCALIZATION RULES:
             return chunks
         }
 
-        /**
-         * Groups duplicate texts so each unique string is sent to Gemini once per file
-         * and fanned back out to every matching entry ID.
-         */
         data class DeduplicatedEntries(
             val representatives: List<ExtractedEntry>,
             val idsByText: Map<String, List<Int>>

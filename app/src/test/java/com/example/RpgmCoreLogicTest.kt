@@ -1,10 +1,18 @@
 package com.example
 
 import com.example.data.ExtractedEntry
+import com.example.data.GlossaryEntry
+import com.example.data.GlossaryGender
+import com.example.data.ParseResult
 import com.example.data.TargetLanguage
+import com.example.engine.EscapeCodeValidator
 import com.example.engine.GeminiTranslatorEngine
 import com.example.engine.RpgmJsonParser
 import com.example.engine.SafZipManager
+import com.example.ui.formatArabicEntriesCount
+import com.example.ui.formatArabicFileProgress
+import com.example.ui.formatArabicFilesCount
+import com.example.ui.formatArabicWarningsCount
 import kotlinx.coroutines.test.runTest
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -761,5 +769,381 @@ class RpgmCoreLogicTest {
         assertEquals(listOf(0, 2, 4), deduped.idsByText["Leave"])
         assertEquals(listOf(1, 5), deduped.idsByText["Hello"])
         assertEquals(listOf(3), deduped.idsByText["Continue"])
+    }
+
+    @Test
+    fun parseEntries_supportsSuffixedFilenamesAndStripsUtf8Bom() {
+        val mapWithBom = "\uFEFF" + """
+            {
+              "displayName": "Harbor",
+              "events": [
+                null,
+                {
+                  "id": 1,
+                  "pages": [
+                    {
+                      "list": [
+                        { "code": 401, "indent": 0, "parameters": ["Welcome aboard!"] }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val actorsWithBom = "\uFEFF" + """
+            [
+              null,
+              { "id": 1, "name": "Alden", "nickname": "", "profile": "A sailor." }
+            ]
+        """.trimIndent()
+
+        val systemWithBom = "\uFEFF" + """
+            {
+              "gameTitle": "Sea Tale",
+              "currencyUnit": "G"
+            }
+        """.trimIndent()
+
+        assertFalse(RpgmJsonParser.shouldSkipFile("Map001-En.json"))
+        assertFalse(RpgmJsonParser.shouldSkipFile("Actors_EN.json"))
+        assertFalse(RpgmJsonParser.shouldSkipFile("System-ja.json"))
+
+        val mapRes = RpgmJsonParser.parseEntries("Map001-En.json", mapWithBom)
+        assertTrue(mapRes is ParseResult.Success)
+        assertEquals(listOf("Harbor", "Welcome aboard!"), (mapRes as ParseResult.Success).entries.map { it.text })
+
+        val actorsRes = RpgmJsonParser.parseEntries("Actors_EN.json", actorsWithBom)
+        assertTrue(actorsRes is ParseResult.Success)
+        assertEquals(listOf("Alden", "A sailor."), (actorsRes as ParseResult.Success).entries.map { it.text })
+
+        val systemRes = RpgmJsonParser.parseEntries("System-ja.json", systemWithBom)
+        assertTrue(systemRes is ParseResult.Success)
+        assertEquals(listOf("Sea Tale", "G"), (systemRes as ParseResult.Success).entries.map { it.text })
+    }
+
+    @Test
+    fun parseEntries_returnsExplicitErrorForMalformedJsonAndNoTextForEmptyValidFiles() {
+        val malformed = RpgmJsonParser.parseEntries("Map001-En.json", "{ \"displayName\": \"Broken\"")
+        assertTrue(malformed is ParseResult.Error)
+        assertTrue((malformed as ParseResult.Error).reason.isNotBlank())
+
+        val wrongRoot = RpgmJsonParser.parseEntries("Actors.json", """{ "not": "an array" }""")
+        assertTrue(wrongRoot is ParseResult.Error)
+
+        val blankFile = RpgmJsonParser.parseEntries("Map002.json", "   \n  ")
+        assertTrue(blankFile is ParseResult.Error)
+
+        val validEmptyMap = RpgmJsonParser.parseEntries("Map003.json", """{ "displayName": "", "events": [] }""")
+        assertEquals(ParseResult.NoText, validEmptyMap)
+
+        val skippedAnim = RpgmJsonParser.parseEntries("Animations.json", "[]")
+        assertEquals(ParseResult.NoText, skippedAnim)
+    }
+
+    @Test
+    fun mapJson_syncs402ChoiceBranchMirrorsWithTranslated102() {
+        val raw = """
+            {
+              "displayName": "",
+              "events": [
+                {
+                  "id": 1,
+                  "pages": [
+                    {
+                      "list": [
+                        { "code": 102, "indent": 0, "parameters": [["Yes", "No"], 1] },
+                        { "code": 402, "indent": 0, "parameters": [0, "Yes"] },
+                        { "code": 402, "indent": 0, "parameters": [1, "No"] },
+                        { "code": 402, "indent": 0, "parameters": [2, "DifferentLabel"] }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val entries = RpgmJsonParser.extractEntries("Map005.json", raw)
+        assertEquals(listOf("Yes", "No"), entries.map { it.text })
+
+        val injected = RpgmJsonParser.injectTranslations(
+            originalJson = raw,
+            entries = entries,
+            translatedMap = mapOf(0 to "نعم", 1 to "لا")
+        )
+        val list = JSONObject(injected)
+            .getJSONArray("events")
+            .getJSONObject(0)
+            .getJSONArray("pages")
+            .getJSONObject(0)
+            .getJSONArray("list")
+
+        val choices = list.getJSONObject(0).getJSONArray("parameters").getJSONArray(0)
+        assertEquals("نعم", choices.getString(0))
+        assertEquals("لا", choices.getString(1))
+        assertEquals("نعم", list.getJSONObject(1).getJSONArray("parameters").getString(1))
+        assertEquals("لا", list.getJSONObject(2).getJSONArray("parameters").getString(1))
+        assertEquals("DifferentLabel", list.getJSONObject(3).getJSONArray("parameters").getString(1))
+    }
+
+    @Test
+    fun mapJson_optionalScriptSetNameToggleExtractsAndEscapesSafely() {
+        val raw = """
+            {
+              "displayName": "",
+              "events": [
+                {
+                  "id": 1,
+                  "pages": [
+                    {
+                      "list": [
+                        { "code": 355, "indent": 0, "parameters": ["${'$'}gameActors.actor(1).setName(\"Knight\")"] },
+                        { "code": 655, "indent": 0, "parameters": ["${'$'}gameActors.actor(2).setName(\"Mage\")"] },
+                        { "code": 355, "indent": 0, "parameters": ["var x = 1 + 2;"] }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val offEntries = RpgmJsonParser.extractEntries("Map006.json", raw, includeScriptSetNames = false)
+        assertTrue(offEntries.isEmpty())
+
+        val onEntries = RpgmJsonParser.extractEntries("Map006.json", raw, includeScriptSetNames = true)
+        assertEquals(listOf("Knight", "Mage"), onEntries.map { it.text })
+        assertTrue(onEntries.all { it.isScriptLiteral })
+
+        val injected = RpgmJsonParser.injectTranslations(
+            originalJson = raw,
+            entries = onEntries,
+            translatedMap = mapOf(0 to "الفارس \"الأول\"", 1 to "الساحرة")
+        )
+        val list = JSONObject(injected)
+            .getJSONArray("events")
+            .getJSONObject(0)
+            .getJSONArray("pages")
+            .getJSONObject(0)
+            .getJSONArray("list")
+
+        assertEquals(
+            "${'$'}gameActors.actor(1).setName(\"الفارس \\\"الأول\\\"\")",
+            list.getJSONObject(0).getJSONArray("parameters").getString(0)
+        )
+        assertEquals(
+            "${'$'}gameActors.actor(2).setName(\"الساحرة\")",
+            list.getJSONObject(1).getJSONArray("parameters").getString(0)
+        )
+        assertEquals("var x = 1 + 2;", list.getJSONObject(2).getJSONArray("parameters").getString(0))
+    }
+
+    @Test
+    fun escapeCodeValidator_validatesNameBoxesAndFlagsMismatchedCodes() {
+        val valid = EscapeCodeValidator.validate(
+            source = "\\n<Mercenary>\\fiHello \\n[3]! \\c[2]Take \\ii[12]\\c",
+            translated = "\\n<مرتزق>\\fiأهلاً \\n[3]! \\c[2]خذ \\ii[12]\\c"
+        )
+        assertTrue(valid.isValid)
+
+        val validNested = EscapeCodeValidator.validate(
+            source = "\\n<King \\n[37]>Welcome.",
+            translated = "\\n<الملك \\n[37]>مرحباً."
+        )
+        assertTrue(validNested.isValid)
+
+        val missingCodes = EscapeCodeValidator.validate(
+            source = "\\n[3] found \\i[10] and \\c[2]gold\\c \\fi\\fb",
+            translated = "وجد \\i[10] وذهباً \\c[0] \\fi"
+        )
+        assertFalse(missingCodes.isValid)
+        assertTrue(missingCodes.missingCodes.containsKey("\\n[3]"))
+        assertTrue(missingCodes.missingCodes.containsKey("\\c[2]"))
+        assertTrue(missingCodes.missingCodes.containsKey("\\c"))
+        assertTrue(missingCodes.missingCodes.containsKey("\\fb"))
+        assertTrue(missingCodes.extraCodes.containsKey("\\c[0]"))
+
+        val missingNestedVar = EscapeCodeValidator.validate(
+            source = "\\n<King \\n[37]>Hello",
+            translated = "\\n<الملك>أهلاً"
+        )
+        assertFalse(missingNestedVar.isValid)
+        assertTrue(missingNestedVar.missingCodes.containsKey("\\n[37]"))
+    }
+
+    @Test
+    fun geminiPayload_includesUpgradedArabicRulesAndInjectedGlossary() {
+        val engine = GeminiTranslatorEngine()
+        val glossary = listOf(
+            GlossaryEntry(
+                key = "\\n[3]",
+                originalName = "Mayor",
+                arabicName = "العمدة",
+                gender = GlossaryGender.MALE,
+                hasAl = true
+            ),
+            GlossaryEntry(
+                key = "Tavern",
+                originalName = "Tavern",
+                arabicName = "الحانة",
+                gender = GlossaryGender.UNKNOWN,
+                hasAl = true
+            )
+        )
+        val payload = JSONObject(
+            engine.buildRequestPayload(
+                targetLanguage = TargetLanguage.ARABIC,
+                items = listOf(
+                    ExtractedEntry(
+                        id = 0,
+                        text = "Hey! \\n[3] went to the Tavern.",
+                        path = emptyList(),
+                        speakerContext = "Guard",
+                        contextTag = "map.dialogue"
+                    )
+                ),
+                glossary = glossary
+            )
+        )
+
+        val instruction = payload
+            .getJSONObject("systemInstruction")
+            .getJSONArray("parts")
+            .getJSONObject(0)
+            .getString("text")
+
+        assertTrue(instruction.contains("فصحى حوارية"))
+        assertTrue(instruction.contains("hasAl"))
+        assertTrue(instruction.contains("مساءً"))
+        assertTrue(instruction.contains("..."))
+        assertTrue(instruction.contains("منتصف الليل"))
+        assertTrue(instruction.contains("Hey"))
+        assertTrue(instruction.contains("هي"))
+
+        val userText = payload
+            .getJSONArray("contents")
+            .getJSONObject(0)
+            .getJSONArray("parts")
+            .getJSONObject(0)
+            .getString("text")
+
+        assertTrue(userText.contains("AUTO-GLOSSARY"))
+        assertTrue(userText.contains("\\n[3]"))
+        assertTrue(userText.contains("العمدة"))
+        assertTrue(userText.contains("hasAl=true"))
+        assertTrue(userText.contains("gender=male"))
+        assertTrue(userText.contains("Guard"))
+    }
+
+    @Test
+    fun parseGlossaryResponse_andCollectGlossarySamples_workProperly() {
+        val actorsJson = """
+            [
+              null,
+              { "id": 3, "name": "Elena", "profile": "She is a skilled mage." }
+            ]
+        """.trimIndent()
+        val mapInfosJson = """
+            [
+              null,
+              { "id": 1, "name": "Drunken Fox Tavern" }
+            ]
+        """.trimIndent()
+        val mapJson = """
+            {
+              "displayName": "Town Square",
+              "events": [
+                {
+                  "id": 1,
+                  "pages": [
+                    {
+                      "list": [
+                        { "code": 101, "indent": 0, "parameters": ["Actor1", 0, 0, 2, "Mayor"] },
+                        { "code": 401, "indent": 0, "parameters": ["\\n<Mercenary>She told \\n[3] to hurry."] }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val scan = RpgmJsonParser.collectGlossarySamples(
+            listOf(
+                "Actors-En.json" to actorsJson,
+                "MapInfos.json" to mapInfosJson,
+                "Map001-En.json" to mapJson
+            )
+        )
+        assertFalse(scan.isEmpty())
+        assertEquals(1, scan.actorHints.size)
+        assertEquals("Elena", scan.actorHints[0].name)
+        assertTrue(scan.placeNames.contains("Drunken Fox Tavern"))
+        assertTrue(scan.placeNames.contains("Town Square"))
+        assertTrue(scan.speakerTags.contains("Mayor"))
+        assertTrue(scan.speakerTags.any { it.contains("Mercenary") })
+        assertTrue(scan.contextSnippets.any { it.contains("\\n[3]") })
+
+        val glossaryArr = JSONArray()
+            .put(
+                JSONObject()
+                    .put("key", "\\n[3]")
+                    .put("originalName", "Elena")
+                    .put("arabicName", "إلينا")
+                    .put("gender", "female")
+                    .put("hasAl", false)
+            )
+            .put(
+                JSONObject()
+                    .put("key", "Mayor")
+                    .put("originalName", "Mayor")
+                    .put("arabicName", "العمدة")
+                    .put("gender", "male")
+                    .put("hasAl", true)
+            )
+        val body = JSONObject().put(
+            "candidates",
+            JSONArray().put(
+                JSONObject().put(
+                    "content",
+                    JSONObject().put(
+                        "parts",
+                        JSONArray().put(JSONObject().put("text", glossaryArr.toString()))
+                    )
+                )
+            )
+        ).toString()
+
+        val parsed = GeminiTranslatorEngine().parseGlossaryResponse(body)
+        assertEquals(2, parsed.size)
+        assertEquals(GlossaryGender.FEMALE, parsed[0].gender)
+        assertFalse(parsed[0].hasAl)
+        assertEquals("العمدة", parsed[1].arabicName)
+        assertEquals(GlossaryGender.MALE, parsed[1].gender)
+        assertTrue(parsed[1].hasAl)
+    }
+
+    @Test
+    fun arabicPluralizationHelpers_formatCountsAccurately() {
+        assertEquals("0 ملفات JSON", formatArabicFilesCount(0))
+        assertEquals("ملف JSON واحد", formatArabicFilesCount(1))
+        assertEquals("ملفا JSON", formatArabicFilesCount(2))
+        assertEquals("10 ملفات JSON", formatArabicFilesCount(10))
+        assertEquals("11 ملفاً JSON", formatArabicFilesCount(11))
+
+        assertEquals("0 نصوص", formatArabicEntriesCount(0))
+        assertEquals("نص واحد", formatArabicEntriesCount(1))
+        assertEquals("نصان", formatArabicEntriesCount(2))
+        assertEquals("7 نصوص", formatArabicEntriesCount(7))
+        assertEquals("169 نصاً", formatArabicEntriesCount(169))
+
+        assertEquals("سطر واحد أُبقي أصلياً", formatArabicWarningsCount(1))
+        assertEquals("سطران أُبقيا أصليين", formatArabicWarningsCount(2))
+        assertEquals("5 أسطر أُبقيت أصلية", formatArabicWarningsCount(5))
+        assertEquals("12 سطراً أُبقي أصلياً", formatArabicWarningsCount(12))
+
+        assertEquals("12 / 169 نصاً", formatArabicFileProgress(12, 169))
     }
 }

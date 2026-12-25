@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "session_meta")
@@ -35,7 +37,8 @@ data class FileQueueEntity(
     val warningCount: Int = 0,
     val originalFileRef: String,
     val translatedFileRef: String? = null,
-    val checkpointFileRef: String? = null
+    val checkpointFileRef: String? = null,
+    val isSelected: Boolean = true
 )
 
 @Dao
@@ -92,6 +95,26 @@ interface TranslatorDao {
         checkpointFileRef: String?
     )
 
+    @Query(
+        "UPDATE files SET status = :status, errorMessage = :errorMessage, " +
+            "totalEntries = :totalEntries, completedEntries = :completedEntries, " +
+            "warningCount = :warningCount WHERE filePath = :filePath"
+    )
+    suspend fun updateFileRescan(
+        filePath: String,
+        status: String,
+        errorMessage: String?,
+        totalEntries: Int,
+        completedEntries: Int,
+        warningCount: Int
+    )
+
+    @Query("UPDATE files SET isSelected = :isSelected WHERE filePath = :filePath")
+    suspend fun updateFileSelection(filePath: String, isSelected: Boolean)
+
+    @Query("UPDATE files SET isSelected = :isSelected")
+    suspend fun updateAllFilesSelection(isSelected: Boolean)
+
     @Query("UPDATE files SET status = 'pending' WHERE status = 'translating'")
     suspend fun resetTranslatingToPending()
 
@@ -104,7 +127,7 @@ interface TranslatorDao {
 
 @Database(
     entities = [SessionMetaEntity::class, FileQueueEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class TranslatorDatabase : RoomDatabase() {
@@ -112,6 +135,12 @@ abstract class TranslatorDatabase : RoomDatabase() {
 
     companion object {
         const val DATABASE_NAME = "rpgm_mv_translator_db"
+
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE files ADD COLUMN isSelected INTEGER NOT NULL DEFAULT 1")
+            }
+        }
 
         @Volatile
         private var instance: TranslatorDatabase? = null
@@ -122,7 +151,10 @@ abstract class TranslatorDatabase : RoomDatabase() {
                     context.applicationContext,
                     TranslatorDatabase::class.java,
                     DATABASE_NAME
-                ).build().also { instance = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { instance = it }
             }
         }
     }
