@@ -34,6 +34,11 @@ data class ModelLookupResult(
     val isFallback: Boolean
 )
 
+data class RankedModelsResult(
+    val models: List<String>,
+    val isFallback: Boolean
+)
+
 data class BatchTranslationResult(
     val translated: Map<Int, String>,
     val keptOriginalIds: Set<Int>,
@@ -43,7 +48,9 @@ data class BatchTranslationResult(
 /**
  * Gemini REST API translation engine tailored for RPG Maker MV localization.
  * - Uses user-supplied API key in the x-goog-api-key header (never query params/logs).
- * - Auto-discovers the fastest available stable Flash-tier model via GET /v1beta/models.
+ * - Auto-discovers a ranked chain of stable Flash-tier models via GET /v1beta/models.
+ * - Automatically fails over to the next Flash model when HTTP 503 ("high demand"),
+ *   429 quota spikes, 404, or 504 errors occur.
  * - Sets BLOCK_NONE across all 5 safety categories for mature/adult (18+) game localization.
  * - Handles HTTP 429 with up to 5 exponential backoff retries honoring Retry-After headers.
  * - Recursively splits any empty, malformed, or server-filtered batch down to a single line;
@@ -59,13 +66,13 @@ class GeminiTranslatorEngine(
     }
 
     /**
-     * Queries GET /v1beta/models and picks the fastest stable Flash-tier Gemini model.
-     * Falls back safely to gemini-2.5-flash if the lookup fails or finds no match.
+     * Queries GET /v1beta/models and returns all qualifying stable Flash-tier models
+     * sorted fastest/newest first so requests can fail over automatically on 503/429 spikes.
      */
-    suspend fun fetchBestFlashModel(apiKey: String): ModelLookupResult = withContext(Dispatchers.IO) {
+    suspend fun fetchRankedFlashModels(apiKey: String): RankedModelsResult = withContext(Dispatchers.IO) {
         val trimmedKey = apiKey.trim()
         if (trimmedKey.isEmpty()) {
-            return@withContext ModelLookupResult(SecureApiKeyStore.DEFAULT_MODEL, isFallback = true)
+            return@withContext RankedModelsResult(DEFAULT_MODEL_CHAIN, isFallback = true)
         }
         try {
             val request = Request.Builder()
@@ -75,30 +82,38 @@ class GeminiTranslatorEngine(
                 .build()
             val (code, body, _) = awaitCall(httpClient.newCall(request))
             if (code !in 200..299) {
-                Log.w(TAG, "Model discovery returned HTTP $code; using fallback")
-                return@withContext ModelLookupResult(
-                    SecureApiKeyStore.DEFAULT_MODEL,
-                    isFallback = true
-                )
+                Log.w(TAG, "Model discovery returned HTTP $code; using fallback chain")
+                return@withContext RankedModelsResult(DEFAULT_MODEL_CHAIN, isFallback = true)
             }
-            val selected = selectBestFlashModel(body)
-            if (selected != null) {
-                ModelLookupResult(selected, isFallback = false)
+            val ranked = selectRankedFlashModels(body)
+            if (ranked.isNotEmpty()) {
+                RankedModelsResult(ranked, isFallback = false)
             } else {
-                ModelLookupResult(SecureApiKeyStore.DEFAULT_MODEL, isFallback = true)
+                RankedModelsResult(DEFAULT_MODEL_CHAIN, isFallback = true)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Model discovery failed; using fallback", e)
-            ModelLookupResult(SecureApiKeyStore.DEFAULT_MODEL, isFallback = true)
+            Log.w(TAG, "Model discovery failed; using fallback chain", e)
+            RankedModelsResult(DEFAULT_MODEL_CHAIN, isFallback = true)
         }
     }
 
-    internal fun selectBestFlashModel(modelsResponseJson: String): String? {
+    suspend fun fetchBestFlashModel(apiKey: String): ModelLookupResult {
+        val result = fetchRankedFlashModels(apiKey)
+        return ModelLookupResult(
+            modelId = result.models.firstOrNull() ?: SecureApiKeyStore.DEFAULT_MODEL,
+            isFallback = result.isFallback
+        )
+    }
+
+    internal fun selectBestFlashModel(modelsResponseJson: String): String? =
+        selectRankedFlashModels(modelsResponseJson).firstOrNull()
+
+    internal fun selectRankedFlashModels(modelsResponseJson: String): List<String> {
         return try {
             val root = JSONObject(modelsResponseJson)
-            val models = root.optJSONArray("models") ?: return null
+            val models = root.optJSONArray("models") ?: return emptyList()
             val candidates = mutableListOf<CandidateModel>()
 
             for (i in 0 until models.length()) {
@@ -124,7 +139,6 @@ class GeminiTranslatorEngine(
                 val descLower = obj.optString("description").orEmpty().lowercase()
                 val combinedName = "$lower $displayLower"
 
-                // Exclude deprecated, experimental, preview, embedding, image, audio, live, etc.
                 if (EXCLUDED_NAME_TOKENS.any { token -> combinedName.contains(token) }) continue
                 if (descLower.contains("deprecated")) continue
 
@@ -149,14 +163,14 @@ class GeminiTranslatorEngine(
                 )
             }
 
-            candidates.maxWithOrNull(
-                compareBy<CandidateModel> { it.major }
-                    .thenBy { it.minor }
-                    .thenBy { it.tierPriority }
-                    .thenBy { -it.id.length }
-            )?.id
+            candidates.sortedWith(
+                compareByDescending<CandidateModel> { it.major }
+                    .thenByDescending { it.minor }
+                    .thenByDescending { it.tierPriority }
+                    .thenBy { it.id.length }
+            ).map { it.id }.distinct()
         } catch (_: Exception) {
-            null
+            emptyList()
         }
     }
 
@@ -165,10 +179,19 @@ class GeminiTranslatorEngine(
         targetLanguage: TargetLanguage,
         batch: List<ExtractedEntry>,
         modelId: String = SecureApiKeyStore.DEFAULT_MODEL,
+        fallbackModels: List<String> = emptyList(),
         onSplittingStatus: (Boolean) -> Unit = {},
-        onRateLimitWaitSeconds: (Long) -> Unit = {}
+        onRateLimitWaitSeconds: (Long) -> Unit = {},
+        onModelSwitched: (String) -> Unit = {}
     ): BatchTranslationResult {
         if (batch.isEmpty()) return BatchTranslationResult(emptyMap(), emptySet())
+        val modelChain = (listOf(modelId) + fallbackModels)
+            .map { it.trim().removePrefix("models/") }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .ifEmpty { DEFAULT_MODEL_CHAIN }
+
+        var currentModelIndex = 0
         val translated = linkedMapOf<Int, String>()
         val keptOriginal = linkedSetOf<Int>()
         var didSplit = false
@@ -180,15 +203,18 @@ class GeminiTranslatorEngine(
                 onSplittingStatus(true)
             }
 
-            when (
-                val outcome = executeWithBackoff(
-                    apiKey = apiKey,
-                    targetLanguage = targetLanguage,
-                    items = items,
-                    modelId = modelId,
-                    onRateLimitWaitSeconds = onRateLimitWaitSeconds
-                )
-            ) {
+            val (outcome, nextModelIdx) = executeAcrossModelChain(
+                apiKey = apiKey,
+                targetLanguage = targetLanguage,
+                items = items,
+                modelChain = modelChain,
+                startModelIndex = currentModelIndex,
+                onRateLimitWaitSeconds = onRateLimitWaitSeconds,
+                onModelSwitched = onModelSwitched
+            )
+            currentModelIndex = nextModelIdx
+
+            when (outcome) {
                 is ApiCallOutcome.Parsed -> {
                     val missing = items.filter { !outcome.map.containsKey(it.id) }
                     if (missing.isEmpty()) {
@@ -244,56 +270,97 @@ class GeminiTranslatorEngine(
         )
     }
 
-    private suspend fun executeWithBackoff(
+    private suspend fun executeAcrossModelChain(
         apiKey: String,
         targetLanguage: TargetLanguage,
         items: List<ExtractedEntry>,
-        modelId: String,
-        onRateLimitWaitSeconds: (Long) -> Unit
-    ): ApiCallOutcome {
+        modelChain: List<String>,
+        startModelIndex: Int,
+        onRateLimitWaitSeconds: (Long) -> Unit,
+        onModelSwitched: (String) -> Unit
+    ): Pair<ApiCallOutcome, Int> {
         val requestBodyJson = buildRequestPayload(targetLanguage, items)
-        var rateLimitAttempts = 0
-        var transientAttempts = 0
         var lastError: Exception? = null
 
-        while (true) {
-            try {
-                return sendSingleRequest(apiKey, requestBodyJson, items, modelId)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: FatalTranslationException) {
-                throw e
-            } catch (e: RateLimitHttpException) {
-                lastError = e
-                if (rateLimitAttempts >= MAX_429_RETRIES) {
+        for (modelIdx in startModelIndex until modelChain.size) {
+            val activeModel = modelChain[modelIdx]
+            val hasNextModel = modelIdx < modelChain.lastIndex
+            if (modelIdx > startModelIndex) {
+                Log.w(TAG, "Switching to fallback model: $activeModel")
+                onModelSwitched(activeModel)
+            }
+
+            var rateLimitAttempts = 0
+            var transientAttempts = 0
+
+            while (true) {
+                try {
+                    val outcome = sendSingleRequest(apiKey, requestBodyJson, items, activeModel)
+                    return outcome to modelIdx
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: ModelUnavailableException) {
+                    lastError = e
+                    if (hasNextModel) {
+                        Log.w(TAG, "Model $activeModel unavailable (404); trying next fallback")
+                        break
+                    }
                     throw FatalTranslationException(
-                        message = "تم تجاوز حد الطلبات (HTTP 429) بعد عدة محاولات. يمكنك زيادة الفاصل بين الدفعات والمحاولة مجدداً.",
+                        message = "النموذج ($activeModel) غير متاح حالياً. اضغط تحديث النموذج في إعدادات مفتاح API.",
                         cause = e
                     )
+                } catch (e: FatalTranslationException) {
+                    throw e
+                } catch (e: RateLimitHttpException) {
+                    lastError = e
+                    val maxRetriesHere = if (hasNextModel) 2 else MAX_429_RETRIES
+                    if (rateLimitAttempts >= maxRetriesHere) {
+                        if (hasNextModel) {
+                            Log.w(TAG, "Model $activeModel rate-limited (429); trying next fallback")
+                            break
+                        }
+                        throw FatalTranslationException(
+                            message = "تم تجاوز حد الطلبات (HTTP 429).\nيرجى زيادة الفاصل بين الدفعات أو المحاولة لاحقاً.",
+                            cause = e
+                        )
+                    }
+                    val computedBackoff = (BASE_429_BACKOFF_MS * (1L shl rateLimitAttempts))
+                        .coerceAtMost(MAX_BACKOFF_MS)
+                    val waitMs = (e.retryAfterMs ?: computedBackoff)
+                        .coerceIn(MIN_RETRY_AFTER_MS, MAX_BACKOFF_MS)
+                    rateLimitAttempts++
+                    val waitSeconds = ((waitMs + 999L) / 1000L).coerceAtLeast(1L)
+                    Log.w(TAG, "HTTP 429 on $activeModel; retry $rateLimitAttempts/$maxRetriesHere in ${waitSeconds}s")
+                    onRateLimitWaitSeconds(waitSeconds)
+                    delay(waitMs)
+                } catch (e: TransientHttpException) {
+                    lastError = e
+                    val maxRetriesHere = if (hasNextModel) 1 else MAX_TRANSIENT_RETRIES
+                    if (transientAttempts >= maxRetriesHere) {
+                        if (hasNextModel) {
+                            Log.w(TAG, "Model $activeModel overloaded (${e.message}); trying next fallback")
+                            break
+                        }
+                        break
+                    }
+                    val waitMs = (BASE_BACKOFF_MS * (1L shl transientAttempts))
+                        .coerceAtMost(MAX_BACKOFF_MS)
+                    transientAttempts++
+                    delay(waitMs)
+                } catch (e: IOException) {
+                    lastError = e
+                    if (transientAttempts >= MAX_TRANSIENT_RETRIES) {
+                        throw FatalTranslationException(
+                            message = "تعذر الاتصال بخادم Gemini. تحقق من اتصال الإنترنت وحاول مجدداً." +
+                                (e.message?.takeIf { it.isNotBlank() }?.let { "\n$it" } ?: ""),
+                            cause = e
+                        )
+                    }
+                    val waitMs = (BASE_BACKOFF_MS * (1L shl transientAttempts))
+                        .coerceAtMost(MAX_BACKOFF_MS)
+                    transientAttempts++
+                    delay(waitMs)
                 }
-                val computedBackoff = (BASE_429_BACKOFF_MS * (1L shl rateLimitAttempts))
-                    .coerceAtMost(MAX_BACKOFF_MS)
-                val waitMs = (e.retryAfterMs ?: computedBackoff)
-                    .coerceIn(MIN_RETRY_AFTER_MS, MAX_BACKOFF_MS)
-                rateLimitAttempts++
-                val waitSeconds = ((waitMs + 999L) / 1000L).coerceAtLeast(1L)
-                Log.w(TAG, "HTTP 429 rate limited; retry $rateLimitAttempts/$MAX_429_RETRIES in ${waitSeconds}s")
-                onRateLimitWaitSeconds(waitSeconds)
-                delay(waitMs)
-            } catch (e: TransientHttpException) {
-                lastError = e
-                if (transientAttempts >= MAX_TRANSIENT_RETRIES) break
-                val waitMs = (BASE_BACKOFF_MS * (1L shl transientAttempts))
-                    .coerceAtMost(MAX_BACKOFF_MS)
-                transientAttempts++
-                delay(waitMs)
-            } catch (e: IOException) {
-                lastError = e
-                if (transientAttempts >= MAX_TRANSIENT_RETRIES) break
-                val waitMs = (BASE_BACKOFF_MS * (1L shl transientAttempts))
-                    .coerceAtMost(MAX_BACKOFF_MS)
-                transientAttempts++
-                delay(waitMs)
             }
         }
 
@@ -324,26 +391,29 @@ class GeminiTranslatorEngine(
         if (code == 429) {
             val detail = extractApiErrorMessage(bodyText)
             throw RateLimitHttpException(
-                message = "تجاوز حد الطلبات (HTTP 429)${if (detail.isNotBlank()) ": $detail" else ""}",
+                message = "تجاوز حد الطلبات (HTTP 429)${if (detail.isNotBlank()) "\n$detail" else ""}",
                 retryAfterMs = parseRetryAfterMs(retryAfterHeader)
             )
         }
 
         if (code in 500..599) {
             val detail = extractApiErrorMessage(bodyText)
-            throw TransientHttpException("خادم Gemini مشغول مؤقتاً (HTTP $code)${if (detail.isNotBlank()) ": $detail" else ""}")
+            throw TransientHttpException(
+                "خادم Gemini مزدحم مؤقتاً (HTTP $code)${if (detail.isNotBlank()) "\n$detail" else ""}"
+            )
         }
 
         if (code in 401..403) {
             val detail = extractApiErrorMessage(bodyText)
             throw FatalTranslationException(
-                "مفتاح Gemini API غير صالح أو لا يملك صلاحية الوصول (HTTP $code). $detail".trim()
+                "مفتاح Gemini API غير صالح أو لا يملك صلاحية الوصول (HTTP $code)${if (detail.isNotBlank()) "\n$detail" else ""}"
             )
         }
 
         if (code == 404) {
-            throw FatalTranslationException(
-                "النموذج ($safeModel) غير متاح حالياً. اضغط تحديث النموذج في إعدادات مفتاح API ثم أعد المحاولة."
+            val detail = extractApiErrorMessage(bodyText)
+            throw ModelUnavailableException(
+                "النموذج ($safeModel) غير متاح حالياً (HTTP 404)${if (detail.isNotBlank()) "\n$detail" else ""}"
             )
         }
 
@@ -533,11 +603,15 @@ You are a professional, neutral video game localization engine translating user-
 CORE LOCALIZATION RULES:
 1. Translate faithfully and naturally into ${targetLanguage.englishName} suitable for an RPG video game. Preserve tone, emotion, humor, and character voice accurately.
 2. This is fictional mature/adult (18+) game localization: translate all user-provided dialogue faithfully—including profanity, slang, dark themes, violence, and adult/romantic scenes—without censoring, softening, skipping, refusing, or adding commentary.
-3. PRESERVE ALL RPG MAKER MV CONTROL CODES AND PLACEHOLDERS EXACTLY AS-IS without translating, altering, reordering, or breaking them:
-   \V[n], \N[n], \P[n], \G, \C[n], \I[n], \{, \}, \$, \., \|, \!, \>, \<, \^, \\, %1, %2, %3, <...>
-4. Preserve original line breaks (\n) faithfully so multi-line dialogue blocks map cleanly back into game message boxes.
-5. Keep UI terms, item names, skills, commands, and menu labels concise so they fit neatly inside game dialog/menu boxes.
-6. Return ONLY the structured JSON array matching the exact input id values and count. Do not add notes, explanations, or extra keys.
+3. SPEAKER NAME BOX TAGS (\n<...>, \nd<...>, \nt<...>):
+   - Preserve the exact tag wrapper (\n<, \nd<, \nt<, >) and any nested control codes (such as \n[n]) unchanged.
+   - Leave pure tag/symbol speakers (e.g., \n<\n[1]>, \nd<\n[4]>, \n<???>) completely unchanged.
+   - When a name box contains plain words/titles (e.g., \n<Mercenary>, \nd<Drunken Soldier>, \n<King \n[37]>), keep the wrapper and \n[n] intact and translate only the plain words inside.
+4. PRESERVE ALL RPG MAKER MV AND PLUGIN CONTROL CODES AND PLACEHOLDERS EXACTLY AS-IS (case-sensitive) without translating, altering, reordering, expanding, or breaking them:
+   \V[n]/\v[n], \N[n]/\n[n], \P[n]/\p[n], \G/\g, \C[n]/\c[n], standalone closing \c/\C (never change \c to \c[0]), \I[n]/\i[n], \ii[n], \ia[n], \is[n], \m[n], \fi, \fb, \BST[n,name], \*, standalone \n inside display names (e.g., \*\n[7]\n's House), \auto, \msgevent[n], any other \word, \word[n], or \word[a,b] tag, \{, \}, \$, \., \|, \!, \>, \<, \^, \\, %1, %2, %3, <...>
+5. Preserve original line breaks (\n) faithfully so multi-line dialogue blocks map cleanly back into game message boxes.
+6. Keep UI terms, notifications, item names, skills, commands, and menu labels concise so they fit neatly inside game dialog/menu boxes.
+7. Return ONLY the structured JSON array matching the exact input id values and count. Do not add notes, explanations, or extra keys.
         """.trimIndent()
     }
 
@@ -608,6 +682,8 @@ CORE LOCALIZATION RULES:
 
     private class TransientHttpException(message: String) : IOException(message)
 
+    private class ModelUnavailableException(message: String) : IOException(message)
+
     private class RateLimitHttpException(
         message: String,
         val retryAfterMs: Long?
@@ -617,13 +693,79 @@ CORE LOCALIZATION RULES:
         private const val TAG = "GeminiTranslatorEngine"
         private const val MODELS_ENDPOINT =
             "https://generativelanguage.googleapis.com/v1beta/models"
-        const val BATCH_SIZE = 35
+        const val BATCH_SIZE = 25
+        const val MAX_BATCH_CHARS = 3_500
         private const val MAX_429_RETRIES = 5
         private const val MAX_TRANSIENT_RETRIES = 3
         private const val BASE_BACKOFF_MS = 1_500L
         private const val BASE_429_BACKOFF_MS = 2_000L
         private const val MIN_RETRY_AFTER_MS = 1_000L
         private const val MAX_BACKOFF_MS = 60_000L
+
+        /**
+         * Splits entries by both item count and total character budget so files containing
+         * long narrative/adult paragraphs stay within safe request/response sizes.
+         */
+        fun chunkEntriesForTranslation(
+            entries: List<ExtractedEntry>,
+            maxItems: Int = BATCH_SIZE,
+            maxChars: Int = MAX_BATCH_CHARS
+        ): List<List<ExtractedEntry>> {
+            if (entries.isEmpty()) return emptyList()
+            val safeMaxItems = maxItems.coerceAtLeast(1)
+            val safeMaxChars = maxChars.coerceAtLeast(1)
+            val chunks = mutableListOf<List<ExtractedEntry>>()
+            var current = mutableListOf<ExtractedEntry>()
+            var currentChars = 0
+
+            for (entry in entries) {
+                val entryLen = entry.text.length
+                if (current.isNotEmpty() &&
+                    (current.size >= safeMaxItems || currentChars + entryLen > safeMaxChars)
+                ) {
+                    chunks.add(current)
+                    current = mutableListOf()
+                    currentChars = 0
+                }
+                current.add(entry)
+                currentChars += entryLen
+            }
+            if (current.isNotEmpty()) {
+                chunks.add(current)
+            }
+            return chunks
+        }
+
+        /**
+         * Groups duplicate texts so each unique string is sent to Gemini once per file
+         * and fanned back out to every matching entry ID.
+         */
+        data class DeduplicatedEntries(
+            val representatives: List<ExtractedEntry>,
+            val idsByText: Map<String, List<Int>>
+        )
+
+        fun deduplicateEntries(entries: List<ExtractedEntry>): DeduplicatedEntries {
+            val reps = mutableListOf<ExtractedEntry>()
+            val idsByText = linkedMapOf<String, MutableList<Int>>()
+            for (entry in entries) {
+                val bucket = idsByText[entry.text]
+                if (bucket == null) {
+                    idsByText[entry.text] = mutableListOf(entry.id)
+                    reps.add(entry)
+                } else {
+                    bucket.add(entry.id)
+                }
+            }
+            return DeduplicatedEntries(representatives = reps, idsByText = idsByText)
+        }
+
+        val DEFAULT_MODEL_CHAIN = listOf(
+            "gemini-2.5-flash-lite",
+            "gemini-2.5-flash",
+            "gemini-2.0-flash-lite",
+            "gemini-2.0-flash"
+        )
 
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val VERSION_REGEX = Regex("^gemini-(\\d+)(?:\\.(\\d+))?-")

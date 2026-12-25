@@ -20,9 +20,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
 class RpgmCoreLogicTest {
 
     @Test
@@ -364,5 +366,400 @@ class RpgmCoreLogicTest {
         assertEquals("FORBIDDEN_LINE", result.translated[1])
         assertEquals("AR:Line 2", result.translated[2])
         assertEquals(setOf(1), result.keptOriginalIds)
+    }
+
+    @Test
+    fun mapJson_extractsSpeaker101_grouped405_andActorChange320_324_325() {
+        val raw = """
+            {
+              "displayName": "",
+              "events": [
+                {
+                  "id": 1,
+                  "pages": [
+                    {
+                      "list": [
+                        { "code": 101, "indent": 0, "parameters": ["Actor1", 0, 0, 2, "Elena"] },
+                        { "code": 401, "indent": 0, "parameters": ["Hello traveler!"] },
+                        { "code": 405, "indent": 0, "parameters": ["Line A"] },
+                        { "code": 405, "indent": 0, "parameters": ["Line B"] },
+                        { "code": 320, "indent": 0, "parameters": [1, "New Hero"] },
+                        { "code": 324, "indent": 0, "parameters": [1, "The Swift"] },
+                        { "code": 325, "indent": 0, "parameters": [1, "Updated bio."] },
+                        { "code": 357, "indent": 0, "parameters": ["Plugin", "Cmd", "desc", {}] },
+                        { "code": 655, "indent": 0, "parameters": ["var x = 1;"] }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val entries = RpgmJsonParser.extractEntries("Map002.json", raw)
+        assertEquals(
+            listOf(
+                "Elena",
+                "Hello traveler!",
+                "Line A\nLine B",
+                "New Hero",
+                "The Swift",
+                "Updated bio."
+            ),
+            entries.map { it.text }
+        )
+
+        val injected = RpgmJsonParser.injectTranslations(
+            originalJson = raw,
+            entries = entries,
+            translatedMap = mapOf(
+                0 to "إلينا",
+                1 to "مرحباً أيها المسافر!",
+                2 to "سطر أ\nسطر ب\nسطر ج", // Extra line must keep code=405
+                3 to "بطل جديد",
+                4 to "السريع",
+                5 to "سيرة محدثة."
+            )
+        )
+
+        val list = JSONObject(injected)
+            .getJSONArray("events")
+            .getJSONObject(0)
+            .getJSONArray("pages")
+            .getJSONObject(0)
+            .getJSONArray("list")
+
+        assertEquals(10, list.length()) // 9 original + 1 extra 405
+        assertEquals("إلينا", list.getJSONObject(0).getJSONArray("parameters").getString(4))
+        assertEquals("مرحباً أيها المسافر!", list.getJSONObject(1).getJSONArray("parameters").getString(0))
+        assertEquals(405, list.getJSONObject(2).getInt("code"))
+        assertEquals("سطر أ", list.getJSONObject(2).getJSONArray("parameters").getString(0))
+        assertEquals(405, list.getJSONObject(3).getInt("code"))
+        assertEquals("سطر ب", list.getJSONObject(3).getJSONArray("parameters").getString(0))
+        assertEquals(405, list.getJSONObject(4).getInt("code"))
+        assertEquals("سطر ج", list.getJSONObject(4).getJSONArray("parameters").getString(0))
+        assertEquals("بطل جديد", list.getJSONObject(5).getJSONArray("parameters").getString(1))
+        assertEquals("السريع", list.getJSONObject(6).getJSONArray("parameters").getString(1))
+        assertEquals("سيرة محدثة.", list.getJSONObject(7).getJSONArray("parameters").getString(1))
+        assertEquals(357, list.getJSONObject(8).getInt("code"))
+        assertEquals(655, list.getJSONObject(9).getInt("code"))
+    }
+
+    @Test
+    fun modelDiscovery_returnsRankedStableFlashChain() {
+        val sampleModelsJson = """
+            {
+              "models": [
+                { "name": "models/gemini-2.0-flash", "supportedGenerationMethods": ["generateContent"] },
+                { "name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"] },
+                { "name": "models/gemini-2.5-flash-lite", "supportedGenerationMethods": ["generateContent"] },
+                { "name": "models/gemini-2.0-flash-lite", "supportedGenerationMethods": ["generateContent"] },
+                { "name": "models/gemini-2.5-flash-preview", "supportedGenerationMethods": ["generateContent"] }
+              ]
+            }
+        """.trimIndent()
+
+        val engine = GeminiTranslatorEngine()
+        assertEquals(
+            listOf(
+                "gemini-2.5-flash-lite",
+                "gemini-2.5-flash",
+                "gemini-2.0-flash-lite",
+                "gemini-2.0-flash"
+            ),
+            engine.selectRankedFlashModels(sampleModelsJson)
+        )
+    }
+
+    @Test
+    fun gemini503HighDemand_automaticallyFailsOverToNextFlashModel() = runTest {
+        val requestedUrls = mutableListOf<String>()
+        val switchedModels = mutableListOf<String>()
+
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                requestedUrls.add(url)
+                if (url.contains("gemini-2.5-flash-lite")) {
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(503)
+                        .message("Service Unavailable")
+                        .body(
+                            """{"error":{"message":"This model is currently experiencing high demand."}}"""
+                                .toResponseBody("application/json".toMediaType())
+                        )
+                        .build()
+                } else {
+                    val outArr = JSONArray().put(
+                        JSONObject().put("id", 0).put("text", "أهلاً")
+                    )
+                    val okJson = JSONObject().put(
+                        "candidates",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("finishReason", "STOP")
+                                .put(
+                                    "content",
+                                    JSONObject().put(
+                                        "parts",
+                                        JSONArray().put(JSONObject().put("text", outArr.toString()))
+                                    )
+                                )
+                        )
+                    ).toString()
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(okJson.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+            }
+            .build()
+
+        val engine = GeminiTranslatorEngine(mockClient)
+        val result = engine.translateBatchWithFallback(
+            apiKey = "test-key",
+            targetLanguage = TargetLanguage.ARABIC,
+            batch = listOf(ExtractedEntry(0, "Hi", emptyList())),
+            modelId = "gemini-2.5-flash-lite",
+            fallbackModels = listOf("gemini-2.5-flash"),
+            onModelSwitched = { switchedModels.add(it) }
+        )
+
+        assertEquals("أهلاً", result.translated[0])
+        assertEquals(listOf("gemini-2.5-flash"), switchedModels)
+        assertTrue(requestedUrls.any { it.contains("gemini-2.5-flash-lite") })
+        assertTrue(requestedUrls.any { it.contains("gemini-2.5-flash:") })
+    }
+
+    @Test
+    fun mapJson_extractsMousePluginHoverLabelsAndPreservesOtherComments() {
+        val raw = """
+            {
+              "displayName": "",
+              "events": [
+                {
+                  "id": 1,
+                  "pages": [
+                    {
+                      "list": [
+                        { "code": 108, "indent": 0, "parameters": ["<mouse talk 0 2 Townswoman>"] },
+                        { "code": 108, "indent": 0, "parameters": ["<mouse exit Travel to Summeredge>"] },
+                        { "code": 108, "indent": 0, "parameters": ["<mouse touch Records>"] },
+                        { "code": 108, "indent": 0, "parameters": ["MOUSE NAME Sibling"] },
+                        { "code": 108, "indent": 0, "parameters": ["<mouse exit>"] },
+                        { "code": 108, "indent": 0, "parameters": ["<mouse fight>"] },
+                        { "code": 108, "indent": 0, "parameters": ["<Compass Icon: 975>"] },
+                        { "code": 108, "indent": 0, "parameters": ["<mmDisplay>"] },
+                        { "code": 108, "indent": 0, "parameters": ["<collider:box,48,48,0,0>"] },
+                        { "code": 108, "indent": 0, "parameters": ["MOUSE ICON 48"] },
+                        { "code": 108, "indent": 0, "parameters": ["MOUSE START"] },
+                        { "code": 108, "indent": 0, "parameters": ["<mouse talk 0 2>"] }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val entries = RpgmJsonParser.extractEntries("Map002.json", raw)
+        assertEquals(
+            listOf("Townswoman", "Travel to Summeredge", "Records", "Sibling"),
+            entries.map { it.text }
+        )
+
+        val injected = RpgmJsonParser.injectTranslations(
+            originalJson = raw,
+            entries = entries,
+            translatedMap = mapOf(
+                0 to "سيدة البلدة",
+                1 to "السفر إلى سامر إيدج",
+                2 to "السجلات",
+                3 to "الشقيق"
+            )
+        )
+
+        val list = JSONObject(injected)
+            .getJSONArray("events")
+            .getJSONObject(0)
+            .getJSONArray("pages")
+            .getJSONObject(0)
+            .getJSONArray("list")
+
+        assertEquals("<mouse talk 0 2 سيدة البلدة>", list.getJSONObject(0).getJSONArray("parameters").getString(0))
+        assertEquals("<mouse exit السفر إلى سامر إيدج>", list.getJSONObject(1).getJSONArray("parameters").getString(0))
+        assertEquals("<mouse touch السجلات>", list.getJSONObject(2).getJSONArray("parameters").getString(0))
+        assertEquals("MOUSE NAME الشقيق", list.getJSONObject(3).getJSONArray("parameters").getString(0))
+        // Untouched technical comments
+        assertEquals("<mouse exit>", list.getJSONObject(4).getJSONArray("parameters").getString(0))
+        assertEquals("<mouse fight>", list.getJSONObject(5).getJSONArray("parameters").getString(0))
+        assertEquals("<Compass Icon: 975>", list.getJSONObject(6).getJSONArray("parameters").getString(0))
+        assertEquals("<mmDisplay>", list.getJSONObject(7).getJSONArray("parameters").getString(0))
+        assertEquals("<collider:box,48,48,0,0>", list.getJSONObject(8).getJSONArray("parameters").getString(0))
+        assertEquals("MOUSE ICON 48", list.getJSONObject(9).getJSONArray("parameters").getString(0))
+        assertEquals("MOUSE START", list.getJSONObject(10).getJSONArray("parameters").getString(0))
+        assertEquals("<mouse talk 0 2>", list.getJSONObject(11).getJSONArray("parameters").getString(0))
+    }
+
+    @Test
+    fun chunkEntriesForTranslation_splitsLongParagraphsByCharBudget() {
+        val entries = listOf(
+            ExtractedEntry(0, "a".repeat(1_800), emptyList()),
+            ExtractedEntry(1, "b".repeat(1_800), emptyList()),
+            ExtractedEntry(2, "c".repeat(4_200), emptyList()),
+            ExtractedEntry(3, "short", emptyList())
+        )
+
+        val chunks = GeminiTranslatorEngine.chunkEntriesForTranslation(
+            entries = entries,
+            maxItems = 25,
+            maxChars = 3_500
+        )
+
+        assertEquals(listOf(listOf(0), listOf(1), listOf(2), listOf(3)), chunks.map { c -> c.map { it.id } })
+    }
+
+    @Test
+    fun geminiPayload_systemInstructionPreservesPluginControlCodes() {
+        val engine = GeminiTranslatorEngine()
+        val payload = JSONObject(
+            engine.buildRequestPayload(
+                targetLanguage = TargetLanguage.ARABIC,
+                items = listOf(ExtractedEntry(0, "\\auto \\msgevent[33]Hello", emptyList()))
+            )
+        )
+        val instructionText = payload
+            .getJSONObject("systemInstruction")
+            .getJSONArray("parts")
+            .getJSONObject(0)
+            .getString("text")
+
+        assertTrue(instructionText.contains("\\auto"))
+        assertTrue(instructionText.contains("\\msgevent[n]"))
+    }
+
+    @Test
+    fun mapJson_extractsNotifyPluginCommandsAndIgnoresOtherPluginCommands() {
+        val raw = """
+            {
+              "displayName": "\\*\\n[7]\\n's House",
+              "events": [
+                {
+                  "id": 1,
+                  "pages": [
+                    {
+                      "list": [
+                        { "code": 356, "indent": 0, "parameters": ["Notify: \\c[18]You don't know how to use the lockpick."] },
+                        { "code": 356, "indent": 0, "parameters": ["Notify: \\c[11]\\i[1392]\\n[3]'s affection increases!"] },
+                        { "code": 356, "indent": 0, "parameters": ["Notify: 12345"] },
+                        { "code": 356, "indent": 0, "parameters": ["CallEvent 80, Map 36, Page 1"] },
+                        { "code": 356, "indent": 0, "parameters": ["Quest 4 Fail Objective 1"] },
+                        { "code": 356, "indent": 0, "parameters": ["BUST LEFT FALSE"] },
+                        { "code": 356, "indent": 0, "parameters": ["HideChoice 3"] },
+                        { "code": 356, "indent": 0, "parameters": ["DisableChoice 1"] },
+                        { "code": 356, "indent": 0, "parameters": ["PopUp Icon -1 116 XP 80 1"] }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val entries = RpgmJsonParser.extractEntries("Map006.json", raw)
+        assertEquals(
+            listOf(
+                "\\*\\n[7]\\n's House",
+                "\\c[18]You don't know how to use the lockpick.",
+                "\\c[11]\\i[1392]\\n[3]'s affection increases!"
+            ),
+            entries.map { it.text }
+        )
+
+        val injected = RpgmJsonParser.injectTranslations(
+            originalJson = raw,
+            entries = entries,
+            translatedMap = mapOf(
+                0 to "منزل \\*\\n[7]\\n",
+                1 to "\\c[18]لا تعرف كيف تستخدم\nأداة فتح الأقفال.",
+                2 to "\\c[11]\\i[1392]ازدادت مودة \\n[3]!"
+            )
+        )
+
+        val root = JSONObject(injected)
+        assertEquals("منزل \\*\\n[7]\\n", root.getString("displayName"))
+        val list = root.getJSONArray("events")
+            .getJSONObject(0)
+            .getJSONArray("pages")
+            .getJSONObject(0)
+            .getJSONArray("list")
+
+        assertEquals(
+            "Notify: \\c[18]لا تعرف كيف تستخدم أداة فتح الأقفال.",
+            list.getJSONObject(0).getJSONArray("parameters").getString(0)
+        )
+        assertEquals(
+            "Notify: \\c[11]\\i[1392]ازدادت مودة \\n[3]!",
+            list.getJSONObject(1).getJSONArray("parameters").getString(0)
+        )
+        // Untouched plugin commands
+        assertEquals("Notify: 12345", list.getJSONObject(2).getJSONArray("parameters").getString(0))
+        assertEquals("CallEvent 80, Map 36, Page 1", list.getJSONObject(3).getJSONArray("parameters").getString(0))
+        assertEquals("Quest 4 Fail Objective 1", list.getJSONObject(4).getJSONArray("parameters").getString(0))
+        assertEquals("BUST LEFT FALSE", list.getJSONObject(5).getJSONArray("parameters").getString(0))
+        assertEquals("HideChoice 3", list.getJSONObject(6).getJSONArray("parameters").getString(0))
+        assertEquals("DisableChoice 1", list.getJSONObject(7).getJSONArray("parameters").getString(0))
+        assertEquals("PopUp Icon -1 116 XP 80 1", list.getJSONObject(8).getJSONArray("parameters").getString(0))
+    }
+
+    @Test
+    fun geminiPayload_systemInstructionCoversNameBoxesAndNewGameControlCodes() {
+        val engine = GeminiTranslatorEngine()
+        val payload = JSONObject(
+            engine.buildRequestPayload(
+                targetLanguage = TargetLanguage.ARABIC,
+                items = listOf(ExtractedEntry(0, "\\n<Mercenary>\\fiHello\\c \\ii[120]", emptyList()))
+            )
+        )
+        val instructionText = payload
+            .getJSONObject("systemInstruction")
+            .getJSONArray("parts")
+            .getJSONObject(0)
+            .getString("text")
+
+        assertTrue(instructionText.contains("\\n<...>"))
+        assertTrue(instructionText.contains("\\nd<...>"))
+        assertTrue(instructionText.contains("\\nt<...>"))
+        assertTrue(instructionText.contains("\\ii[n]"))
+        assertTrue(instructionText.contains("\\ia[n]"))
+        assertTrue(instructionText.contains("\\is[n]"))
+        assertTrue(instructionText.contains("\\m[n]"))
+        assertTrue(instructionText.contains("\\fi"))
+        assertTrue(instructionText.contains("\\fb"))
+        assertTrue(instructionText.contains("\\BST[n,name]"))
+        assertTrue(instructionText.contains("\\*"))
+    }
+
+    @Test
+    fun deduplicateEntries_groupsIdenticalTextsAndMapsAllIds() {
+        val entries = listOf(
+            ExtractedEntry(0, "Leave", emptyList()),
+            ExtractedEntry(1, "Hello", emptyList()),
+            ExtractedEntry(2, "Leave", emptyList()),
+            ExtractedEntry(3, "Continue", emptyList()),
+            ExtractedEntry(4, "Leave", emptyList()),
+            ExtractedEntry(5, "Hello", emptyList())
+        )
+
+        val deduped = GeminiTranslatorEngine.deduplicateEntries(entries)
+        assertEquals(listOf(0, 1, 3), deduped.representatives.map { it.id })
+        assertEquals(listOf(0, 2, 4), deduped.idsByText["Leave"])
+        assertEquals(listOf(1, 5), deduped.idsByText["Hello"])
+        assertEquals(listOf(3), deduped.idsByText["Continue"])
     }
 }

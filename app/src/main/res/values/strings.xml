@@ -82,7 +82,7 @@
     <string name="action_download_json">تحميل الملف</string>
     <string name="action_retry_file">إعادة المحاولة</string>
     <string name="queue_header">قائمة الملفات</string>
-    <string name="entries_count_fmt">%1$d / %2$d سطر</string>
+    <string name="entries_count_fmt">%1$d / %2$d نص</string>
     <string name="error_no_json_found">لم يتم العثور على ملفات JSON صالحة داخل الاختيار.</string>
     <string name="export_success_fmt">تم حفظ الملف: %1$s</string>
     <string name="export_zip_success">تم حفظ data_translated.zip بنجاح</string>
@@ -111,6 +111,7 @@
     <string name="model_refreshing">جاري الفحص…</string>
     <string name="model_fallback_hint">استخدام النموذج الافتراضي (فشل جلب القائمة)</string>
     <string name="model_updated_toast">تم اختيار أسرع نموذج متاح: %1$s</string>
+    <string name="model_switched_toast">النموذج الحالي مزدحم — تم التبديل تلقائياً إلى: %1$s</string>
     <string name="batch_delay_label">الفاصل بين الدفعات</string>
     <string name="batch_delay_value_fmt">%1$s ث</string>
     <string name="content_desc_refresh_model">تحديث قائمة النماذج</string>

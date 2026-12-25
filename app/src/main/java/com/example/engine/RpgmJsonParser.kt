@@ -1,5 +1,6 @@
 package com.example.engine
 
+import android.util.Log
 import com.example.data.ExtractedEntry
 import com.example.data.Grouped401Block
 import com.example.data.JsonPathSegment
@@ -15,6 +16,7 @@ import org.json.JSONObject
  */
 object RpgmJsonParser {
 
+    private const val TAG = "RpgmJsonParser"
     private val SKIPPED_FILES = setOf("animations.json", "tilesets.json")
 
     private val DATABASE_FILES = setOf(
@@ -51,6 +53,22 @@ object RpgmJsonParser {
 
     private val MAP_FILE_REGEX = Regex("^map\\d+\\.json$", RegexOption.IGNORE_CASE)
 
+    // Player-visible hover labels inside common RPG Maker MV mouse cursor plugin comments.
+    private val MOUSE_TAG_LABEL_REGEX = Regex(
+        "^(\\s*<mouse\\s+(?:talk|touch|exit)\\s+(?:\\d+\\s+\\d+\\s+)?)([^<>]+?)(\\s*>\\s*)$",
+        RegexOption.IGNORE_CASE
+    )
+    private val MOUSE_NAME_LABEL_REGEX = Regex(
+        "^(\\s*MOUSE\\s+NAME\\s+)(.+?)(\\s*)$",
+        RegexOption.IGNORE_CASE
+    )
+
+    // Player-visible toast notifications inside Notify: plugin commands (code=356).
+    private val NOTIFY_PLUGIN_CMD_REGEX = Regex(
+        "^(\\s*Notify:\\s*)(.+?)(\\s*)$",
+        RegexOption.IGNORE_CASE
+    )
+
     fun shouldSkipFile(fileName: String): Boolean {
         val lower = fileName.lowercase()
         if (!lower.endsWith(".json")) return true
@@ -64,19 +82,22 @@ object RpgmJsonParser {
 
         val lower = fileName.lowercase()
         val entries = mutableListOf<ExtractedEntry>()
-        var nextId = 0
 
         fun addEntry(
             text: String,
             path: List<JsonPathSegment>,
-            grouped401: Grouped401Block? = null
+            grouped401: Grouped401Block? = null,
+            wrapPrefix: String = "",
+            wrapSuffix: String = ""
         ) {
             entries.add(
                 ExtractedEntry(
-                    id = nextId++,
+                    id = entries.size,
                     text = text,
                     path = path,
-                    grouped401 = grouped401
+                    grouped401 = grouped401,
+                    wrapPrefix = wrapPrefix,
+                    wrapSuffix = wrapSuffix
                 )
             )
         }
@@ -170,7 +191,7 @@ object RpgmJsonParser {
                                 JsonPathSegment.Index(pIdx),
                                 JsonPathSegment.Key("list")
                             )
-                            extractEventCommandList(list, listPath, ::addEntry)
+                            extractEventCommandList(list, listPath, entries)
                         }
                     }
                 }
@@ -184,7 +205,7 @@ object RpgmJsonParser {
                             JsonPathSegment.Index(i),
                             JsonPathSegment.Key("list")
                         )
-                        extractEventCommandList(list, listPath, ::addEntry)
+                        extractEventCommandList(list, listPath, entries)
                     }
                 }
 
@@ -202,12 +223,13 @@ object RpgmJsonParser {
                                 JsonPathSegment.Index(pIdx),
                                 JsonPathSegment.Key("list")
                             )
-                            extractEventCommandList(list, listPath, ::addEntry)
+                            extractEventCommandList(list, listPath, entries)
                         }
                     }
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to parse $fileName", e)
             return emptyList()
         }
 
@@ -234,14 +256,26 @@ object RpgmJsonParser {
             else -> return cleanJson
         }
 
-        // 1. Apply non-grouped entries directly
+        // 1. Apply non-grouped entries directly (re-wrapping plugin label delimiters when present)
         for (entry in entries) {
             if (entry.grouped401 != null) continue
             val translated = translatedMap[entry.id] ?: continue
-            setValueAtPath(root, entry.path, translated)
+            val finalValue = if (entry.wrapPrefix.isNotEmpty() || entry.wrapSuffix.isNotEmpty()) {
+                val cleaned = if (entry.wrapPrefix.trimStart().startsWith("<")) {
+                    translated.replace('\r', ' ').replace('\n', ' ')
+                        .replace('<', ' ').replace('>', ' ').trim()
+                } else {
+                    translated.replace('\r', ' ').replace('\n', ' ').trim()
+                }
+                val safeLabel = cleaned.ifEmpty { entry.text }
+                "${entry.wrapPrefix}$safeLabel${entry.wrapSuffix}"
+            } else {
+                translated
+            }
+            setValueAtPath(root, entry.path, finalValue)
         }
 
-        // 2. Rebuild any command lists containing grouped 401 blocks cleanly in one pass
+        // 2. Rebuild any command lists containing grouped 401/405 blocks cleanly in one pass
         val groupedByList = entries
             .filter { it.grouped401 != null && translatedMap.containsKey(it.id) }
             .groupBy { it.grouped401!!.listPath }
@@ -258,10 +292,11 @@ object RpgmJsonParser {
                     idx++
                 } else {
                     val block = entry.grouped401!!
+                    val cmdCode = originalList.optJSONObject(idx)?.optInt("code", 401) ?: 401
                     val translatedRaw = translatedMap[entry.id] ?: ""
                     val lines = translatedRaw.replace("\r\n", "\n").replace("\r", "\n").split('\n')
 
-                    // Fill original 401 slots (pad with empty string if translation has fewer lines)
+                    // Fill original slots (pad with empty string if translation has fewer lines)
                     for (slot in 0 until block.count) {
                         val originalCmd = originalList.optJSONObject(idx + slot)
                         val lineText = lines.getOrNull(slot) ?: ""
@@ -271,14 +306,14 @@ object RpgmJsonParser {
                             originalCmd.put("parameters", params)
                             rebuilt.put(originalCmd)
                         } else {
-                            rebuilt.put(create401Command(block.indent, lineText))
+                            rebuilt.put(createTextCommand(cmdCode, block.indent, lineText))
                         }
                     }
 
-                    // Safely append extra 401 commands if translation has more lines than original
+                    // Safely append extra commands if translation has more lines than original
                     if (lines.size > block.count) {
                         for (extra in block.count until lines.size) {
-                            rebuilt.put(create401Command(block.indent, lines[extra]))
+                            rebuilt.put(createTextCommand(cmdCode, block.indent, lines[extra]))
                         }
                     }
 
@@ -295,9 +330,9 @@ object RpgmJsonParser {
         }
     }
 
-    private fun create401Command(indent: Int, text: String): JSONObject {
+    private fun createTextCommand(code: Int, indent: Int, text: String): JSONObject {
         return JSONObject()
-            .put("code", 401)
+            .put("code", code)
             .put("indent", indent)
             .put("parameters", JSONArray().put(text))
     }
@@ -318,8 +353,27 @@ object RpgmJsonParser {
     private fun extractEventCommandList(
         list: JSONArray,
         listPath: List<JsonPathSegment>,
-        addEntry: (String, List<JsonPathSegment>, Grouped401Block?) -> Unit
+        entries: MutableList<ExtractedEntry>
     ) {
+        fun addEntry(
+            text: String,
+            path: List<JsonPathSegment>,
+            grouped401: Grouped401Block? = null,
+            wrapPrefix: String = "",
+            wrapSuffix: String = ""
+        ) {
+            entries.add(
+                ExtractedEntry(
+                    id = entries.size,
+                    text = text,
+                    path = path,
+                    grouped401 = grouped401,
+                    wrapPrefix = wrapPrefix,
+                    wrapSuffix = wrapSuffix
+                )
+            )
+        }
+
         var cmdIdx = 0
         while (cmdIdx < list.length()) {
             val cmdObj = list.optJSONObject(cmdIdx)
@@ -335,15 +389,31 @@ object RpgmJsonParser {
             }
 
             when (code) {
-                401 -> {
-                    // Merge contiguous code=401 (Show Text) lines sharing the same indent
+                101 -> {
+                    // Show Text header: in MZ or MV speaker-name extensions, parameters[4] holds the speaker name
+                    if (params.length() > 4) {
+                        val speaker = params.opt(4)
+                        if (speaker is String && speaker.isNotBlank()) {
+                            val path = listPath + listOf(
+                                JsonPathSegment.Index(cmdIdx),
+                                JsonPathSegment.Key("parameters"),
+                                JsonPathSegment.Index(4)
+                            )
+                            addEntry(speaker, path, null)
+                        }
+                    }
+                    cmdIdx++
+                }
+
+                401, 405 -> {
+                    // Merge contiguous code=401 (Show Text) or code=405 (Scrolling Text) sharing indent
                     val blockIndent = cmdObj.optInt("indent", 0)
                     val startIdx = cmdIdx
                     val lines = mutableListOf<String>()
 
                     while (cmdIdx < list.length()) {
                         val candidate = list.optJSONObject(cmdIdx) ?: break
-                        if (candidate.optInt("code", -1) != 401) break
+                        if (candidate.optInt("code", -1) != code) break
                         if (candidate.optInt("indent", 0) != blockIndent) break
                         val cParams = candidate.optJSONArray("parameters") ?: break
                         val lineText = cParams.opt(0) as? String ?: break
@@ -372,20 +442,6 @@ object RpgmJsonParser {
                     }
                 }
 
-                405 -> {
-                    // Scrolling Text: parameters[0] is string
-                    val text = params.opt(0)
-                    if (text is String && text.isNotBlank()) {
-                        val path = listPath + listOf(
-                            JsonPathSegment.Index(cmdIdx),
-                            JsonPathSegment.Key("parameters"),
-                            JsonPathSegment.Index(0)
-                        )
-                        addEntry(text, path, null)
-                    }
-                    cmdIdx++
-                }
-
                 102 -> {
                     // Show Choices: parameters[0] is array of choice strings
                     val choices = params.optJSONArray(0)
@@ -405,12 +461,107 @@ object RpgmJsonParser {
                     cmdIdx++
                 }
 
+                320, 324, 325 -> {
+                    // Change Actor Name (320), Nickname (324), Profile (325): parameters[1] is player-visible string
+                    if (params.length() > 1) {
+                        val value = params.opt(1)
+                        if (value is String && value.isNotBlank()) {
+                            val path = listPath + listOf(
+                                JsonPathSegment.Index(cmdIdx),
+                                JsonPathSegment.Key("parameters"),
+                                JsonPathSegment.Index(1)
+                            )
+                            addEntry(value, path, null)
+                        }
+                    }
+                    cmdIdx++
+                }
+
+                108 -> {
+                    // Only extract player-visible hover labels from mouse-cursor plugin comments
+                    val comment = params.opt(0) as? String
+                    if (comment != null) {
+                        val match = extractMousePluginLabel(comment)
+                        if (match != null) {
+                            val path = listPath + listOf(
+                                JsonPathSegment.Index(cmdIdx),
+                                JsonPathSegment.Key("parameters"),
+                                JsonPathSegment.Index(0)
+                            )
+                            addEntry(
+                                text = match.label,
+                                path = path,
+                                grouped401 = null,
+                                wrapPrefix = match.prefix,
+                                wrapSuffix = match.suffix
+                            )
+                        }
+                    }
+                    cmdIdx++
+                }
+
+                356 -> {
+                    // Only extract player-visible toast messages from Notify: plugin commands
+                    val pluginCmd = params.opt(0) as? String
+                    if (pluginCmd != null) {
+                        val match = extractNotifyPluginMessage(pluginCmd)
+                        if (match != null) {
+                            val path = listPath + listOf(
+                                JsonPathSegment.Index(cmdIdx),
+                                JsonPathSegment.Key("parameters"),
+                                JsonPathSegment.Index(0)
+                            )
+                            addEntry(
+                                text = match.label,
+                                path = path,
+                                grouped401 = null,
+                                wrapPrefix = match.prefix,
+                                wrapSuffix = match.suffix
+                            )
+                        }
+                    }
+                    cmdIdx++
+                }
+
                 else -> {
-                    // Strictly ignore 355/655 (scripts), 356 (plugin commands), 108/408 (comments), etc.
+                    // Strictly ignore 355/655 (scripts), non-Notify 356/357 (plugin commands), 408 (comment continuations), 402 (choice branch mirror), etc.
                     cmdIdx++
                 }
             }
         }
+    }
+
+    private data class WrappedLabelMatch(
+        val prefix: String,
+        val label: String,
+        val suffix: String
+    )
+
+    private fun extractMousePluginLabel(comment: String): WrappedLabelMatch? {
+        val m = MOUSE_TAG_LABEL_REGEX.matchEntire(comment)
+            ?: MOUSE_NAME_LABEL_REGEX.matchEntire(comment)
+            ?: return null
+        return buildWrappedMatch(m)
+    }
+
+    private fun extractNotifyPluginMessage(pluginCmd: String): WrappedLabelMatch? {
+        val m = NOTIFY_PLUGIN_CMD_REGEX.matchEntire(pluginCmd) ?: return null
+        return buildWrappedMatch(m)
+    }
+
+    private fun buildWrappedMatch(match: MatchResult): WrappedLabelMatch? {
+        val prefixRaw = match.groupValues[1]
+        val labelRaw = match.groupValues[2]
+        val suffixRaw = match.groupValues[3]
+        val trimmedLabel = labelRaw.trim()
+        if (trimmedLabel.isEmpty() || trimmedLabel.none { it.isLetter() }) return null
+        val leadingWs = labelRaw.takeWhile { it.isWhitespace() }
+        val trailingWs = labelRaw.takeLastWhile { it.isWhitespace() }
+        return WrappedLabelMatch(
+            prefix = prefixRaw + leadingWs,
+            label = trimmedLabel,
+            suffix = trailingWs + suffixRaw
+        )
     }
 
     private fun getNodeAtPath(root: Any, path: List<JsonPathSegment>): Any? {

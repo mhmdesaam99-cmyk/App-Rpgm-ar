@@ -82,6 +82,7 @@ data class TranslatorUiState(
     val activeFile: FileQueueEntity?
         get() = activeFilePath?.let { path -> files.firstOrNull { it.filePath == path } }
             ?: files.firstOrNull { FileStatus.fromRaw(it.status) == FileStatus.TRANSLATING }
+            ?: files.firstOrNull { FileStatus.fromRaw(it.status) == FileStatus.ERROR }
             ?: files.firstOrNull { FileStatus.fromRaw(it.status) == FileStatus.PENDING }
 
     val currentLanguage: TargetLanguage

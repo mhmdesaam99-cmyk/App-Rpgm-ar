@@ -137,13 +137,20 @@ class TranslationForegroundService : Service() {
 
         activeJob = serviceScope.launch {
             try {
-                // Auto-fetch fastest stable Flash model before starting the translation queue
-                val modelResult = engine.fetchBestFlashModel(apiKey)
-                apiKeyStore.saveSelectedModel(modelResult.modelId, modelResult.isFallback)
+                // Auto-fetch ranked chain of stable Flash models for automatic 503/429 failover
+                val rankedResult = engine.fetchRankedFlashModels(apiKey)
+                val primaryModel = rankedResult.models.firstOrNull()
+                    ?: com.example.data.SecureApiKeyStore.DEFAULT_MODEL
+                val fallbackModels = (rankedResult.models + GeminiTranslatorEngine.DEFAULT_MODEL_CHAIN)
+                    .distinct()
+                    .filter { it != primaryModel }
+                var activeModelId = primaryModel
+
+                apiKeyStore.saveSelectedModel(primaryModel, rankedResult.isFallback)
                 AppRuntime.updateSnapshot {
                     it.copy(
-                        selectedModel = modelResult.modelId,
-                        isModelFallback = modelResult.isFallback
+                        selectedModel = primaryModel,
+                        isModelFallback = rankedResult.isFallback
                     )
                 }
 
@@ -174,9 +181,18 @@ class TranslationForegroundService : Service() {
                     val ok = processSingleFile(
                         filePath = entity.filePath,
                         apiKey = apiKey,
-                        modelId = modelResult.modelId,
+                        modelId = activeModelId,
+                        fallbackModels = fallbackModels.filter { it != activeModelId },
                         overallIndex = (completedBefore + 1).coerceAtMost(translatableTotal),
-                        overallTotal = translatableTotal
+                        overallTotal = translatableTotal,
+                        onModelSwitched = { nextModel ->
+                            activeModelId = nextModel
+                            apiKeyStore.saveSelectedModel(nextModel, isFallback = false)
+                            AppRuntime.updateSnapshot {
+                                it.copy(selectedModel = nextModel, isModelFallback = false)
+                            }
+                            AppRuntime.emitMessage(getString(R.string.model_switched_toast, nextModel))
+                        }
                     )
                     if (!ok) {
                         break
@@ -215,8 +231,10 @@ class TranslationForegroundService : Service() {
         filePath: String,
         apiKey: String,
         modelId: String,
+        fallbackModels: List<String>,
         overallIndex: Int,
-        overallTotal: Int
+        overallTotal: Int,
+        onModelSwitched: (String) -> Unit
     ): Boolean {
         val repository = AppRuntime.getRepository(applicationContext)
         val apiKeyStore = AppRuntime.getApiKeyStore(applicationContext)
@@ -237,6 +255,7 @@ class TranslationForegroundService : Service() {
 
         val checkpoint: FileCheckpoint = repository.readCheckpoint(entity.checkpointFileRef)
         var latestCheckpointRef = entity.checkpointFileRef
+        var currentModel = modelId
 
         AppRuntime.updateSnapshot {
             it.copy(activeFilePath = filePath, rateLimitWaitSeconds = null)
@@ -257,27 +276,75 @@ class TranslationForegroundService : Service() {
         )
 
         val pendingEntries = entries.filter { !checkpoint.translatedMap.containsKey(it.id) }
-        val batches = pendingEntries.chunked(GeminiTranslatorEngine.BATCH_SIZE)
+
+        // Reuse already-translated identical strings from an earlier checkpoint when resuming
+        val knownByText = mutableMapOf<String, String>()
+        val knownWarningTexts = mutableSetOf<String>()
+        for (entry in entries) {
+            val saved = checkpoint.translatedMap[entry.id] ?: continue
+            knownByText.putIfAbsent(entry.text, saved)
+            if (entry.id in checkpoint.warningIds) {
+                knownWarningTexts.add(entry.text)
+            }
+        }
+        val unresolvedPending = mutableListOf<com.example.data.ExtractedEntry>()
+        for (entry in pendingEntries) {
+            val reused = knownByText[entry.text]
+            if (reused != null) {
+                checkpoint.translatedMap[entry.id] = reused
+                if (entry.text in knownWarningTexts) {
+                    checkpoint.warningIds.add(entry.id)
+                }
+            } else {
+                unresolvedPending.add(entry)
+            }
+        }
+
+        val deduped = GeminiTranslatorEngine.deduplicateEntries(unresolvedPending)
+        val repTextById = deduped.representatives.associate { it.id to it.text }
+        val batches = GeminiTranslatorEngine.chunkEntriesForTranslation(deduped.representatives)
 
         try {
+            if (unresolvedPending.size != pendingEntries.size && unresolvedPending.isEmpty()) {
+                latestCheckpointRef = repository.persistBatchCheckpoint(
+                    filePath = filePath,
+                    checkpoint = checkpoint,
+                    status = FileStatus.TRANSLATING
+                )
+            }
             for ((batchIdx, batch) in batches.withIndex()) {
                 val result = engine.translateBatchWithFallback(
                     apiKey = apiKey,
                     targetLanguage = targetLanguage,
                     batch = batch,
-                    modelId = modelId,
+                    modelId = currentModel,
+                    fallbackModels = fallbackModels.filter { it != currentModel },
                     onSplittingStatus = { splitting ->
                         AppRuntime.updateSnapshot { it.copy(isSplittingFallback = splitting) }
                     },
                     onRateLimitWaitSeconds = { waitSec ->
                         AppRuntime.updateSnapshot { it.copy(rateLimitWaitSeconds = waitSec) }
                         AppRuntime.emitMessage(getString(R.string.rate_limit_retrying_fmt, waitSec))
+                    },
+                    onModelSwitched = { nextModel ->
+                        currentModel = nextModel
+                        onModelSwitched(nextModel)
                     }
                 )
                 AppRuntime.updateSnapshot { it.copy(rateLimitWaitSeconds = null) }
 
-                checkpoint.translatedMap.putAll(result.translated)
-                checkpoint.warningIds.addAll(result.keptOriginalIds)
+                for ((repId, translatedText) in result.translated) {
+                    val originalText = repTextById[repId]
+                    val targetIds = originalText?.let { deduped.idsByText[it] } ?: listOf(repId)
+                    for (id in targetIds) {
+                        checkpoint.translatedMap[id] = translatedText
+                    }
+                }
+                for (repId in result.keptOriginalIds) {
+                    val originalText = repTextById[repId]
+                    val targetIds = originalText?.let { deduped.idsByText[it] } ?: listOf(repId)
+                    checkpoint.warningIds.addAll(targetIds)
+                }
 
                 latestCheckpointRef = repository.persistBatchCheckpoint(
                     filePath = filePath,
@@ -341,7 +408,7 @@ class TranslationForegroundService : Service() {
                 completedEntries = checkpoint.translatedMap.size,
                 warningCount = checkpoint.warningIds.size
             )
-            AppRuntime.emitMessage(e.message ?: "توقفت الترجمة بسبب خطأ في الاتصال أو المفتاح.")
+            AppRuntime.emitMessage(e.message ?: "توقفت الترجمة مؤقتاً بسبب خطأ في الخادم أو الاتصال.")
             return false
         } catch (e: Exception) {
             Log.e(TAG, "Unexpected error translating $filePath", e)

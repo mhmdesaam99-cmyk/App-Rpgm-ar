@@ -1105,11 +1105,27 @@ fun FileQueueItemCard(
             }
 
             if (entity.status == FileStatus.ERROR.rawValue && !entity.errorMessage.isNullOrBlank()) {
-                Text(
-                    text = entity.errorMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = StatusError
-                )
+                val lines = entity.errorMessage.split("\n", limit = 2)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = lines[0],
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StatusError
+                    )
+                    if (lines.size > 1 && lines[1].isNotBlank()) {
+                        androidx.compose.runtime.CompositionLocalProvider(
+                            androidx.compose.ui.platform.LocalLayoutDirection provides
+                                androidx.compose.ui.unit.LayoutDirection.Ltr
+                        ) {
+                            Text(
+                                text = lines[1],
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StatusError.copy(alpha = 0.85f),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
             }
 
             // Actions and optional kept-original warning pill

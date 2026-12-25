@@ -55,7 +55,9 @@ data class ExtractedEntry(
     val id: Int,
     val text: String,
     val path: List<JsonPathSegment>,
-    val grouped401: Grouped401Block? = null
+    val grouped401: Grouped401Block? = null,
+    val wrapPrefix: String = "",
+    val wrapSuffix: String = ""
 )
 
 data class ImportedFilePayload(
