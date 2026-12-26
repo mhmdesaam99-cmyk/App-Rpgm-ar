@@ -120,6 +120,12 @@ data class ImportedFilePayload(
     val isJson: Boolean,
     val rawBytes: ByteArray
 ) {
+    val isTxt: Boolean
+        get() = com.example.engine.PlainTextParser.isTxtFile(fileName)
+
+    val isSupported: Boolean
+        get() = isJson || isTxt
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is ImportedFilePayload) return false

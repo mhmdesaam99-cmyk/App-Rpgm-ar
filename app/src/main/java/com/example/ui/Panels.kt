@@ -79,6 +79,25 @@ fun formatArabicFilesCount(count: Int): String = when (count) {
     else -> "$count ملفاً JSON"
 }
 
+fun formatArabicSupportedFilesCount(
+    count: Int,
+    hasJson: Boolean,
+    hasTxt: Boolean
+): String {
+    val suffix = when {
+        hasJson && !hasTxt -> " JSON"
+        !hasJson && hasTxt -> " TXT"
+        else -> ""
+    }
+    return when (count) {
+        0 -> "0 ملفات$suffix"
+        1 -> "ملف$suffix واحد"
+        2 -> "ملفا$suffix"
+        in 3..10 -> "$count ملفات$suffix"
+        else -> "$count ملفاً$suffix"
+    }
+}
+
 fun formatArabicEntriesCount(count: Int): String = when (count) {
     0 -> "0 نصوص"
     1 -> "نص واحد"

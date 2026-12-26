@@ -108,6 +108,14 @@ fun MainScreen(viewModel: TranslatorViewModel) {
         }
     }
 
+    val filesPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.importFromDocuments(uris)
+        }
+    }
+
     val outputFolderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
@@ -116,6 +124,16 @@ fun MainScreen(viewModel: TranslatorViewModel) {
 
     val singleFileExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val entity = pendingSingleExport
+        pendingSingleExport = null
+        if (uri != null && entity != null) {
+            viewModel.exportSingleFile(entity, uri)
+        }
+    }
+
+    val singleTxtExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
     ) { uri ->
         val entity = pendingSingleExport
         pendingSingleExport = null
@@ -257,6 +275,16 @@ fun MainScreen(viewModel: TranslatorViewModel) {
                                                 "application/octet-stream"
                                             )
                                         )
+                                    },
+                                    onPickFiles = {
+                                        filesPickerLauncher.launch(
+                                            arrayOf(
+                                                "text/plain",
+                                                "text/*",
+                                                "application/json",
+                                                "application/octet-stream"
+                                            )
+                                        )
                                     }
                                 )
                             }
@@ -353,7 +381,7 @@ fun MainScreen(viewModel: TranslatorViewModel) {
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
                                         Text(
-                                            text = "${stringResource(R.string.queue_header)} (${uiState.selectedFilesCount}/${uiState.files.count { it.isJson }})",
+                                            text = "${stringResource(R.string.queue_header)} (${uiState.selectedFilesCount}/${uiState.files.count { it.isSupported }})",
                                             style = MaterialTheme.typography.titleMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -386,7 +414,11 @@ fun MainScreen(viewModel: TranslatorViewModel) {
                                         },
                                         onDownloadJson = {
                                             pendingSingleExport = entity
-                                            singleFileExportLauncher.launch(entity.fileName)
+                                            if (entity.isTxt) {
+                                                singleTxtExportLauncher.launch(entity.fileName)
+                                            } else {
+                                                singleFileExportLauncher.launch(entity.fileName)
+                                            }
                                         },
                                         onRetry = {
                                             runWithNotificationPermission {

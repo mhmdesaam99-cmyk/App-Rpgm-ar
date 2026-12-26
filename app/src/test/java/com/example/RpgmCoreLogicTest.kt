@@ -7,11 +7,13 @@ import com.example.data.ParseResult
 import com.example.data.TargetLanguage
 import com.example.engine.EscapeCodeValidator
 import com.example.engine.GeminiTranslatorEngine
+import com.example.engine.PlainTextParser
 import com.example.engine.RpgmJsonParser
 import com.example.engine.SafZipManager
 import com.example.ui.formatArabicEntriesCount
 import com.example.ui.formatArabicFileProgress
 import com.example.ui.formatArabicFilesCount
+import com.example.ui.formatArabicSupportedFilesCount
 import com.example.ui.formatArabicWarningsCount
 import kotlinx.coroutines.test.runTest
 import okhttp3.MediaType.Companion.toMediaType
@@ -1145,5 +1147,49 @@ class RpgmCoreLogicTest {
         assertEquals("12 سطراً أُبقي أصلياً", formatArabicWarningsCount(12))
 
         assertEquals("12 / 169 نصاً", formatArabicFileProgress(12, 169))
+
+        assertEquals("3 ملفات TXT", formatArabicSupportedFilesCount(3, hasJson = false, hasTxt = true))
+        assertEquals("ملفا JSON", formatArabicSupportedFilesCount(2, hasJson = true, hasTxt = false))
+        assertEquals("5 ملفات", formatArabicSupportedFilesCount(5, hasJson = true, hasTxt = true))
+    }
+
+    @Test
+    fun plainTextParser_stripsBomPreservesLineEndingsIndentationAndSeparators() {
+        val raw = "\uFEFF  Hello world!  \r\n\r\n---\r\nHero: Welcome \\n[1].\r\n12345\r\n"
+        val res = PlainTextParser.parseEntries("story.txt", raw)
+        assertTrue(res is ParseResult.Success)
+        val entries = (res as ParseResult.Success).entries
+        assertEquals(listOf("Hello world!", "Hero: Welcome \\n[1]."), entries.map { it.text })
+        assertEquals("Hero", entries[1].speakerContext)
+
+        val injected = PlainTextParser.injectTranslations(
+            originalText = raw,
+            entries = entries,
+            translatedMap = mapOf(
+                0 to "مرحباً بالعالم!",
+                1 to "البطل: أهلاً \\n[1].\nسطر إضافي"
+            )
+        )
+        assertEquals(
+            "  مرحباً بالعالم!  \r\n\r\n---\r\nالبطل: أهلاً \\n[1]. سطر إضافي\r\n12345\r\n",
+            injected
+        )
+    }
+
+    @Test
+    fun plainTextParser_handlesEmptyNoTextAndGlossarySamples() {
+        assertTrue(PlainTextParser.parseEntries("empty.txt", "   \n  ") is ParseResult.Error)
+        assertEquals(ParseResult.NoText, PlainTextParser.parseEntries("lines.txt", "---\n===\n12345\n"))
+        assertEquals(ParseResult.NoText, PlainTextParser.parseEntries("Map001.json", "{}"))
+
+        val scan = PlainTextParser.collectGlossarySamples(
+            listOf(
+                "dialogue.txt" to "Elena: She told \\n[3] to wait.\n\\n<Guard>Stop right there!"
+            )
+        )
+        assertFalse(scan.isEmpty())
+        assertTrue(scan.speakerTags.contains("Elena"))
+        assertTrue(scan.speakerTags.any { it.contains("Guard") })
+        assertTrue(scan.contextSnippets.any { it.contains("\\n[3]") })
     }
 }

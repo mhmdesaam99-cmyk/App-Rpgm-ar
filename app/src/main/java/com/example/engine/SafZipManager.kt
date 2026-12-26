@@ -3,6 +3,7 @@ package com.example.engine
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import com.example.data.FileQueueEntity
 import com.example.data.ImportedFilePayload
 import com.example.data.SessionRepository
@@ -132,10 +133,76 @@ object SafZipManager {
             ImportedFilePayload(
                 filePath = path,
                 fileName = name,
-                isJson = name.lowercase().endsWith(".json"),
+                isJson = PlainTextParser.isJsonFile(name),
                 rawBytes = bytes
             )
         }
+    }
+
+    suspend fun importFromDocumentUris(
+        context: Context,
+        uris: List<Uri>
+    ): List<ImportedFilePayload> = withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+        val results = mutableListOf<ImportedFilePayload>()
+        val seenNames = mutableSetOf<String>()
+
+        for (uri in uris) {
+            if (results.size >= MAX_ZIP_ENTRIES) break
+            var displayName: String? = null
+            var declaredSize = 0L
+            resolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                        displayName = cursor.getString(nameIdx)
+                    }
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        declaredSize = cursor.getLong(sizeIdx)
+                    }
+                }
+            }
+            val rawName = displayName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: uri.lastPathSegment?.substringAfterLast('/')?.trim()
+                ?: continue
+            if (declaredSize > MAX_SINGLE_FILE_BYTES) {
+                throw IllegalArgumentException("حجم الملف $rawName يتجاوز الحد المسموح به.")
+            }
+            val cleanName = rawName.substringAfterLast('/').substringAfterLast('\\')
+            if (!seenNames.add(cleanName.lowercase())) continue
+
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            var fileBytes = 0L
+            resolver.openInputStream(uri)?.use { input ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    fileBytes += read
+                    if (fileBytes > MAX_SINGLE_FILE_BYTES) {
+                        throw IllegalArgumentException("حجم الملف $cleanName يتجاوز الحد المسموح به.")
+                    }
+                    out.write(buffer, 0, read)
+                }
+            } ?: continue
+
+            results.add(
+                ImportedFilePayload(
+                    filePath = cleanName,
+                    fileName = cleanName,
+                    isJson = PlainTextParser.isJsonFile(cleanName),
+                    rawBytes = out.toByteArray()
+                )
+            )
+        }
+        results
     }
 
     suspend fun exportAllAsZip(
@@ -173,7 +240,7 @@ object SafZipManager {
     }
 
     /**
-     * Saves or overwrites a translated JSON file inside the user-chosen SAF directory.
+     * Saves or overwrites a translated file (.json or .txt) inside the user-chosen SAF directory.
      */
     suspend fun saveFileToOutputTree(
         context: Context,
@@ -184,13 +251,18 @@ object SafZipManager {
         try {
             val resolver = context.contentResolver
             val cleanName = fileName.substringAfterLast('/').substringAfterLast('\\')
+            val mimeType = when {
+                PlainTextParser.isTxtFile(cleanName) -> "text/plain"
+                PlainTextParser.isJsonFile(cleanName) -> "application/json"
+                else -> "application/octet-stream"
+            }
             val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
             val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
             val existingUri = findChildDocumentUri(context, treeUri, rootDocId, cleanName)
             val targetUri = existingUri ?: DocumentsContract.createDocument(
                 resolver,
                 parentDocUri,
-                "application/json",
+                mimeType,
                 cleanName
             ) ?: return@withContext false
 

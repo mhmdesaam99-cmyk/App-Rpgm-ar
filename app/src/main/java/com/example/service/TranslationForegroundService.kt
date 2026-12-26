@@ -26,6 +26,7 @@ import com.example.data.ParseResult
 import com.example.data.TargetLanguage
 import com.example.engine.FatalTranslationException
 import com.example.engine.GeminiTranslatorEngine
+import com.example.engine.PlainTextParser
 import com.example.engine.RpgmJsonParser
 import com.example.engine.SafZipManager
 import kotlinx.coroutines.CancellationException
@@ -186,12 +187,19 @@ class TranslationForegroundService : Service() {
                 // 2. Zero-input automatic Pre-Pass Auto-Glossary before translating maps
                 var glossary: List<GlossaryEntry> = repository.readGlossary()
                 if (glossary.isEmpty() && targetLanguage == TargetLanguage.ARABIC) {
-                    val sampleCandidates = queue.filter { it.isJson && FileStatus.fromRaw(it.status) != FileStatus.ERROR }
+                    val jsonCandidates = queue.filter { it.isJson && FileStatus.fromRaw(it.status) != FileStatus.ERROR }
                         .filter {
                             val base = RpgmJsonParser.normalizeBaseName(it.fileName)
                             base == "actors" || base == "mapinfos" || base == "map"
                         }
                         .take(16)
+                    val txtCandidates = if (jsonCandidates.isEmpty()) {
+                        queue.filter { it.isTxt && FileStatus.fromRaw(it.status) != FileStatus.ERROR }
+                            .take(10)
+                    } else {
+                        emptyList()
+                    }
+                    val sampleCandidates = jsonCandidates + txtCandidates
                     if (sampleCandidates.isNotEmpty()) {
                         AppRuntime.updateSnapshot { it.copy(isBuildingGlossary = true) }
                         AppRuntime.appendLog(
@@ -203,7 +211,11 @@ class TranslationForegroundService : Service() {
                             entity.fileName to repository.readOriginalText(entity.originalFileRef)
                         }
                         val scanPayload = withContext(Dispatchers.Default) {
-                            RpgmJsonParser.collectGlossarySamples(filePairs)
+                            if (jsonCandidates.isNotEmpty()) {
+                                RpgmJsonParser.collectGlossarySamples(filePairs)
+                            } else {
+                                PlainTextParser.collectGlossarySamples(filePairs)
+                            }
                         }
                         if (!scanPayload.isEmpty()) {
                             glossary = engine.generateAutoGlossary(
@@ -321,9 +333,13 @@ class TranslationForegroundService : Service() {
         val batchSize = apiKeyStore.getBatchSize()
 
         val entity = repository.getFileByPath(filePath) ?: return true
-        val originalJson = repository.readOriginalText(entity.originalFileRef)
+        val originalContent = repository.readOriginalText(entity.originalFileRef)
         val parseResult = withContext(Dispatchers.Default) {
-            RpgmJsonParser.parseEntries(entity.fileName, originalJson, includeScriptSetNames)
+            if (entity.isTxt) {
+                PlainTextParser.parseEntries(entity.fileName, originalContent)
+            } else {
+                RpgmJsonParser.parseEntries(entity.fileName, originalContent, includeScriptSetNames)
+            }
         }
 
         val entries = when (parseResult) {
@@ -496,17 +512,25 @@ class TranslationForegroundService : Service() {
                 }
             }
 
-            val translatedJson = withContext(Dispatchers.Default) {
-                RpgmJsonParser.injectTranslations(
-                    originalJson = originalJson,
-                    entries = entries,
-                    translatedMap = checkpoint.translatedMap
-                )
+            val translatedContent = withContext(Dispatchers.Default) {
+                if (entity.isTxt) {
+                    PlainTextParser.injectTranslations(
+                        originalText = originalContent,
+                        entries = entries,
+                        translatedMap = checkpoint.translatedMap
+                    )
+                } else {
+                    RpgmJsonParser.injectTranslations(
+                        originalJson = originalContent,
+                        entries = entries,
+                        translatedMap = checkpoint.translatedMap
+                    )
+                }
             }
 
             repository.markFileCompleted(
                 filePath = filePath,
-                translatedJson = translatedJson,
+                translatedContent = translatedContent,
                 checkpoint = checkpoint,
                 checkpointRef = latestCheckpointRef
             )
@@ -517,7 +541,7 @@ class TranslationForegroundService : Service() {
                     if (checkpoint.warningIds.isNotEmpty()) " مع ${checkpoint.warningIds.size} تنبيه." else "."
             )
 
-            maybeAutoSaveCompletedFile(entity.fileName, translatedJson.toByteArray(Charsets.UTF_8))
+            maybeAutoSaveCompletedFile(entity.fileName, translatedContent.toByteArray(Charsets.UTF_8))
 
             val interFileDelay = apiKeyStore.getBatchDelayMs()
             if (interFileDelay > 0L) {

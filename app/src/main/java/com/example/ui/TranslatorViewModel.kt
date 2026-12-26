@@ -19,6 +19,7 @@ import com.example.data.SecureApiKeyStore
 import com.example.data.SessionMetaEntity
 import com.example.data.TargetLanguage
 import com.example.engine.GeminiTranslatorEngine
+import com.example.engine.PlainTextParser
 import com.example.engine.RpgmJsonParser
 import com.example.engine.SafZipManager
 import com.example.service.AppRuntime
@@ -86,7 +87,7 @@ data class TranslatorUiState(
 
     val allSelectableChecked: Boolean
         get() {
-            val selectable = files.filter { it.isJson }
+            val selectable = files.filter { it.isSupported }
             return selectable.isNotEmpty() && selectable.all { it.isSelected }
         }
 
@@ -423,10 +424,14 @@ class TranslatorViewModel(
 
     fun rescanFile(entity: FileQueueEntity) {
         viewModelScope.launch {
-            val originalJson = repository.readOriginalText(entity.originalFileRef)
+            val originalText = repository.readOriginalText(entity.originalFileRef)
             val includeSetName = apiKeyStore.isScriptSetNameEnabled()
             val result = withContext(Dispatchers.Default) {
-                RpgmJsonParser.parseEntries(entity.fileName, originalJson, includeSetName)
+                if (entity.isTxt) {
+                    PlainTextParser.parseEntries(entity.fileName, originalText)
+                } else {
+                    RpgmJsonParser.parseEntries(entity.fileName, originalText, includeSetName)
+                }
             }
             repository.updateFileAfterRescan(entity.filePath, result)
             when (result) {
@@ -557,20 +562,44 @@ class TranslatorViewModel(
         }
     }
 
+    fun importFromDocuments(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isImporting = true) }
+            try {
+                val payloads = SafZipManager.importFromDocumentUris(appContext, uris)
+                finalizeImport(payloads)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Document import failed", e)
+                AppRuntime.appendLog(LogLevel.ERROR, "الاستيراد", "فشل استيراد الملفات: ${e.localizedMessage}")
+                emitMessage(e.localizedMessage ?: "فشل استيراد الملفات المحددة")
+            } finally {
+                _uiState.update { it.copy(isImporting = false) }
+            }
+        }
+    }
+
     private suspend fun finalizeImport(payloads: List<ImportedFilePayload>) {
-        if (payloads.isEmpty() || payloads.none { it.isJson }) {
-            AppRuntime.appendLog(LogLevel.WARN, "الاستيراد", "لم يتم العثور على ملفات JSON صالحة داخل الاختيار.")
-            emitMessage("لم يتم العثور على ملفات JSON صالحة داخل الاختيار.")
+        if (payloads.isEmpty() || payloads.none { it.isSupported }) {
+            AppRuntime.appendLog(LogLevel.WARN, "الاستيراد", "لم يتم العثور على ملفات JSON أو TXT صالحة داخل الاختيار.")
+            emitMessage("لم يتم العثور على ملفات JSON أو TXT صالحة داخل الاختيار.")
             return
         }
         val includeSetName = apiKeyStore.isScriptSetNameEnabled()
         val outcomes = withContext(Dispatchers.Default) {
             payloads.map { payload ->
-                val result = if (payload.isJson) {
-                    val text = payload.rawBytes.toString(Charsets.UTF_8)
-                    RpgmJsonParser.parseEntries(payload.fileName, text, includeSetName)
-                } else {
-                    ParseResult.NoText
+                val result = when {
+                    payload.isJson -> {
+                        val text = payload.rawBytes.toString(Charsets.UTF_8)
+                        RpgmJsonParser.parseEntries(payload.fileName, text, includeSetName)
+                    }
+                    payload.isTxt -> {
+                        val text = payload.rawBytes.toString(Charsets.UTF_8)
+                        PlainTextParser.parseEntries(payload.fileName, text)
+                    }
+                    else -> ParseResult.NoText
                 }
                 ImportedFileOutcome(payload, result)
             }
@@ -578,6 +607,13 @@ class TranslatorViewModel(
 
         val errCount = outcomes.count { it.parseResult is ParseResult.Error }
         val okCount = outcomes.count { it.parseResult is ParseResult.Success }
+        val supportedPayloads = outcomes.filter { it.payload.isSupported }
+        val supportedCount = supportedPayloads.size
+        val summaryLabel = formatArabicSupportedFilesCount(
+            count = supportedCount,
+            hasJson = supportedPayloads.any { it.payload.isJson },
+            hasTxt = supportedPayloads.any { it.payload.isTxt }
+        )
         for (o in outcomes) {
             val res = o.parseResult
             if (res is ParseResult.Error) {
@@ -591,7 +627,7 @@ class TranslatorViewModel(
         AppRuntime.appendLog(
             LogLevel.INFO,
             "الاستيراد",
-            "تم استيراد ${outcomes.count { it.payload.isJson }} ملف JSON ($okCount جاهز للترجمة، $errCount أخطاء)."
+            "تم استيراد $summaryLabel ($okCount جاهز للترجمة، $errCount أخطاء)."
         )
         _uiState.update {
             it.copy(
@@ -601,7 +637,7 @@ class TranslatorViewModel(
                 activeFilePath = null
             )
         }
-        emitMessage("تم استيراد ${outcomes.count { it.payload.isJson }} ملف JSON وحفظها محلياً")
+        emitMessage("تم استيراد $summaryLabel وحفظها محلياً")
     }
 
     fun startOrResumeTranslation() {

@@ -155,7 +155,8 @@ class SessionRepository(
         ensureDirs()
 
         val sorted = files.sortedWith(
-            compareBy<ImportedFileOutcome> { !it.payload.isJson }
+            compareBy<ImportedFileOutcome> { !it.payload.isSupported }
+                .thenBy { if (it.payload.isJson) 0 else 1 }
                 .thenBy { filePriorityOrder(it.payload.fileName) }
                 .thenBy { it.payload.filePath.lowercase() }
         )
@@ -171,7 +172,7 @@ class SessionRepository(
                 is ParseResult.NoText -> Triple(
                     FileStatus.SKIPPED,
                     0,
-                    if (payload.isJson) "لا توجد نصوص قابلة للترجمة" else null
+                    if (payload.isSupported) "لا توجد نصوص قابلة للترجمة" else null
                 )
                 is ParseResult.Error -> Triple(
                     FileStatus.ERROR,
@@ -320,15 +321,16 @@ class SessionRepository(
 
     suspend fun markFileCompleted(
         filePath: String,
-        translatedJson: String,
+        translatedContent: String,
         checkpoint: FileCheckpoint,
         checkpointRef: String?
     ) = withContext(Dispatchers.IO) {
         ensureDirs()
-        val translatedRef = "${sha256Short(filePath)}.json"
+        val ext = if (com.example.engine.PlainTextParser.isTxtFile(filePath)) "txt" else "json"
+        val translatedRef = "${sha256Short(filePath)}.$ext"
         writeBytesAtomic(
             confinedFile(translatedDir, translatedRef),
-            translatedJson.toByteArray(Charsets.UTF_8)
+            translatedContent.toByteArray(Charsets.UTF_8)
         )
         dao.updateFileState(
             filePath = filePath,

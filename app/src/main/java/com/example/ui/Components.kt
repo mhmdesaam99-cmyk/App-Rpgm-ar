@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FindInPage
 import androidx.compose.material.icons.outlined.FolderZip
@@ -340,7 +341,8 @@ fun RecoveryCard(
 fun UploadCard(
     isImporting: Boolean,
     onPickFolder: () -> Unit,
-    onPickZip: () -> Unit
+    onPickZip: () -> Unit,
+    onPickFiles: () -> Unit
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -396,6 +398,14 @@ fun UploadCard(
                     accentColor = StatusTranslating,
                     onClick = onPickZip,
                     testTag = "upload_zip_button"
+                )
+                UploadOptionTile(
+                    icon = Icons.Outlined.Description,
+                    title = stringResource(R.string.action_pick_files),
+                    subtitle = stringResource(R.string.action_pick_files_desc),
+                    accentColor = StatusCompleted,
+                    onClick = onPickFiles,
+                    testTag = "upload_files_button"
                 )
             }
 
@@ -515,8 +525,13 @@ fun ControlsBarCard(
                     shape = RoundedCornerShape(999.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant
                 ) {
+                    val supportedFiles = uiState.files.filter { it.isSupported }
                     Text(
-                        text = formatArabicFilesCount(uiState.files.count { it.isJson }),
+                        text = formatArabicSupportedFilesCount(
+                            count = supportedFiles.size,
+                            hasJson = supportedFiles.any { it.isJson },
+                            hasTxt = supportedFiles.any { it.isTxt }
+                        ),
                         style = MaterialTheme.typography.labelMedium,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     )
@@ -1081,7 +1096,7 @@ fun FileQueueItemCard(
                 Checkbox(
                     checked = entity.isSelected,
                     onCheckedChange = onToggleSelected,
-                    enabled = entity.isJson && !isBusy,
+                    enabled = entity.isSupported && !isBusy,
                     colors = CheckboxDefaults.colors(
                         checkedColor = MaterialTheme.colorScheme.primary
                     ),
@@ -1093,17 +1108,39 @@ fun FileQueueItemCard(
                         .weight(1f)
                         .padding(end = 8.dp)
                 ) {
-                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                        Text(
-                            text = entity.fileName,
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontFamily = MonoCodeFamily,
-                                fontWeight = FontWeight.Medium
-                            ),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Text(
+                                text = entity.fileName,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontFamily = MonoCodeFamily,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                        }
+                        if (entity.isTxt) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                            ) {
+                                Text(
+                                    text = "TXT",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = MonoCodeFamily,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                     }
                     if (entity.totalEntries > 0) {
                         Text(
@@ -1251,7 +1288,7 @@ fun FileQueueItemCard(
                         }
                     }
 
-                    if ((status == FileStatus.ERROR || status == FileStatus.SKIPPED) && entity.isJson) {
+                    if ((status == FileStatus.ERROR || status == FileStatus.SKIPPED) && entity.isSupported) {
                         OutlinedButton(
                             onClick = onRescan,
                             enabled = !isBusy,

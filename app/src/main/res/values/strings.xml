@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">مترجم RPG Maker</string>
-    <string name="app_tagline">تعريب تلقائي ذكي لملفات ألعاب RPG Maker MV / MZ (data/*.json)</string>
+    <string name="app_tagline">تعريب تلقائي ذكي لملفات RPG Maker MV / MZ (JSON و TXT)</string>
 
     <!-- Recovery Screen -->
     <string name="recovery_title">استكمال الجلسة السابقة</string>
@@ -24,12 +24,14 @@
     <string name="action_stay">البقاء</string>
 
     <!-- Upload Screen -->
-    <string name="upload_title">استيراد ملفات اللعبة</string>
-    <string name="upload_subtitle">اختر مجلد data الخاص بلعبة RPG Maker MV أو MZ أو ملفاً مضغوطاً .zip يحتوي على ملفات JSON (مع دعم لواحق مثل -En).</string>
+    <string name="upload_title">استيراد ملفات اللعبة أو النصوص</string>
+    <string name="upload_subtitle">اختر مجلد data الخاص بلعبة RPG Maker MV أو MZ، أو ملفاً مضغوطاً .zip، أو ملفات .txt و .json مباشرة (مع دعم لواحق مثل -En).</string>
     <string name="action_pick_folder">رفع مجلد data</string>
-    <string name="action_pick_folder_desc">اختيار مجلد ملفات JSON مباشرة من الجهاز</string>
+    <string name="action_pick_folder_desc">اختيار مجلد ملفات JSON أو TXT مباشرة من الجهاز</string>
     <string name="action_pick_zip">رفع ملف مضغوط .zip</string>
-    <string name="action_pick_zip_desc">فك الضغط محلياً واستخراج ملفات data بأمان</string>
+    <string name="action_pick_zip_desc">فك الضغط محلياً واستخراج ملفات JSON و TXT بأمان</string>
+    <string name="action_pick_files">رفع ملفات .txt أو .json</string>
+    <string name="action_pick_files_desc">اختيار ملف نصي واحد أو عدة ملفات مباشرة للترجمة</string>
     <string name="upload_safe_note">يتم تجاهل الشيفرات البرمجية وأوامر الإضافات والوسوم (note) تلقائياً لحماية منطق اللعبة، مع بناء قاموس موحد للأسماء والنوع الاجتماعي تلقائياً.</string>
     <string name="upload_importing">جاري استيراد الملفات وفحص النصوص…</string>
 
@@ -87,7 +89,7 @@
     <string name="queue_header">قائمة الملفات</string>
     <string name="action_select_all">تحديد الكل</string>
     <string name="action_deselect_all">إلغاء الكل</string>
-    <string name="error_no_json_found">لم يتم العثور على ملفات JSON صالحة داخل الاختيار.</string>
+    <string name="error_no_json_found">لم يتم العثور على ملفات JSON أو TXT صالحة داخل الاختيار.</string>
     <string name="error_no_files_selected">يرجى تحديد ملف واحد على الأقل قبل بدء التعريب.</string>
     <string name="export_success_fmt">تم حفظ الملف: %1$s</string>
     <string name="export_zip_success">تم حفظ data_translated.zip بنجاح</string>

@@ -39,7 +39,13 @@ data class FileQueueEntity(
     val translatedFileRef: String? = null,
     val checkpointFileRef: String? = null,
     val isSelected: Boolean = true
-)
+) {
+    val isTxt: Boolean
+        get() = com.example.engine.PlainTextParser.isTxtFile(fileName)
+
+    val isSupported: Boolean
+        get() = isJson || isTxt
+}
 
 @Dao
 interface TranslatorDao {
