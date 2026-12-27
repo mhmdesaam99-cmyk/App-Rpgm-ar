@@ -22,6 +22,24 @@ object PlainTextParser {
     )
     private val NAME_BOX_REGEX = Regex("\\\\n[dt]?<([^>]+)>", RegexOption.IGNORE_CASE)
     private val ACTOR_VAR_REGEX = Regex("\\\\n\\[\\d+]", RegexOption.IGNORE_CASE)
+    // Pure RPG Maker plugin/sprite notetag lines (e.g., <Sprite Offset Y: -10>, <Mini Label Range: 5>, <mmDisplay>)
+    private val METADATA_TAG_NUMERIC_REGEX = Regex(
+        """^<(?=[A-Za-z])[A-Za-z0-9 _.-]+:\s*[+-]?\d[\d.,\s+-]*>$"""
+    )
+    private val METADATA_TAG_KNOWN_PLUGIN_REGEX = Regex(
+        """^<(?:Sprite\s+Offset|Mini\s+Label|Compass\s+Icon|mmDisplay|collider|Region(?:\s+Id)?|Event\s+Offset|Character\s+Offset|Shadow|Animation|Balloon|Footstep|Light|Glow|Opacity|Scale|Zoom|Tone|Blend|Z\s*Index|Layer|Switch|Variable|Self\s*Switch|No\s*Shadow|No\s*Collision|Through|Passable|Priority)\b[^<>]*>$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val METADATA_TAG_KV_NO_SPACE_REGEX = Regex(
+        """^<[A-Za-z][A-Za-z0-9_-]*:[^<>\s]+>$"""
+    )
+
+    fun isMetadataTagLine(trimmed: String): Boolean {
+        if (trimmed.length < 3 || trimmed.first() != '<' || trimmed.last() != '>') return false
+        return METADATA_TAG_NUMERIC_REGEX.matches(trimmed) ||
+            METADATA_TAG_KNOWN_PLUGIN_REGEX.matches(trimmed) ||
+            METADATA_TAG_KV_NO_SPACE_REGEX.matches(trimmed)
+    }
 
     fun isTxtFile(fileName: String): Boolean =
         fileName.substringAfterLast('/').substringAfterLast('\\').trim().lowercase().endsWith(".txt")
@@ -51,6 +69,8 @@ object PlainTextParser {
             if (trimmed.isEmpty()) continue
             // Skip pure separator lines, numbers, or symbol-only lines (e.g., "---", "===", "123")
             if (trimmed.none { it.isLetter() }) continue
+            // Skip pure RPG Maker plugin/sprite notetag lines (preserved byte-for-byte)
+            if (isMetadataTagLine(trimmed)) continue
 
             val leadingLen = line.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
             val trailingStart = (line.indexOfLast { !it.isWhitespace() } + 1).coerceAtLeast(leadingLen)

@@ -15,6 +15,19 @@ object EscapeCodeMasker {
         val tokens: List<String>
     )
 
+    sealed interface Segment {
+        data class Text(val value: String) : Segment
+        data class Code(val value: String) : Segment
+    }
+
+    data class SafeUnmaskResult(
+        val text: String,
+        val allRestored: Boolean,
+        val hasLeftovers: Boolean
+    ) {
+        val isClean: Boolean get() = allRestored && !hasLeftovers
+    }
+
     // Ordered from most specific (multi-character tags) to simplest symbol codes
     private val CONTROL_CODE_REGEX = Regex(
         """\\[nN](?:[dDtTaAgGpP])?<[^>]*>""" +
@@ -26,6 +39,37 @@ object EscapeCodeMasker {
 
     // Tolerates whitespace/casing artifacts that non-AI translators occasionally inject
     private val RESTORE_TOKEN_REGEX = Regex("""@\s*@\s*(\d+)\s*@\s*@""")
+
+    // Alphanumeric sentinel used for ML Kit (avoids '@' punctuation splitting/garbling)
+    private val SAFE_TOKEN_REGEX = Regex("""q\s*x\s*(\d+)\s*x\s*q""", RegexOption.IGNORE_CASE)
+    private val LEFTOVER_TOKEN_REGEX = Regex(
+        """(?:q\s*x\s*\d+\s*x\s*q|@\s*@\s*\d+\s*@\s*@|\bqx\d+\b|\b\d+xq\b)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun hasControlCodes(input: String): Boolean =
+        input.isNotEmpty() && CONTROL_CODE_REGEX.containsMatchIn(input)
+
+    /**
+     * Splits text into alternating plain-text and verbatim RPG Maker control-code segments
+     * so lines can be translated segment-by-segment with zero placeholders when needed.
+     */
+    fun splitAroundControlCodes(input: String): List<Segment> {
+        if (input.isEmpty()) return emptyList()
+        val segments = mutableListOf<Segment>()
+        var cursor = 0
+        for (match in CONTROL_CODE_REGEX.findAll(input)) {
+            if (match.range.first > cursor) {
+                segments.add(Segment.Text(input.substring(cursor, match.range.first)))
+            }
+            segments.add(Segment.Code(match.value))
+            cursor = match.range.last + 1
+        }
+        if (cursor < input.length) {
+            segments.add(Segment.Text(input.substring(cursor)))
+        }
+        return segments
+    }
 
     fun mask(input: String): MaskedText {
         if (input.isEmpty()) return MaskedText(input, emptyList())
@@ -43,10 +87,40 @@ object EscapeCodeMasker {
      * (longest-first, case-insensitive, whole-word safe on ASCII/Latin edges) with
      * protected tokens that unmask directly to the user's preferred translation.
      */
-    fun maskWithGlossary(input: String, glossary: List<GlossaryEntry>): MaskedText {
-        if (input.isEmpty() || glossary.isEmpty()) return mask(input)
+    fun maskWithGlossary(input: String, glossary: List<GlossaryEntry>): MaskedText =
+        maskInternal(input, glossary, tokenFormat = { "@@${it}@@" }, existingTokenBranch = """@@\d+@@""", isExistingToken = { it.startsWith("@@") && it.endsWith("@@") })
 
-        val base = mask(input)
+    /**
+     * Variant for on-device neural translators (ML Kit) using alphanumeric sentinels (`QX0XQ`)
+     * that are less prone to punctuation splitting than `@@0@@`.
+     */
+    fun maskWithSafeTokens(input: String, glossary: List<GlossaryEntry>): MaskedText =
+        maskInternal(
+            input = input,
+            glossary = glossary,
+            tokenFormat = { "QX${it}XQ" },
+            existingTokenBranch = """QX\d+XQ""",
+            isExistingToken = { it.length >= 5 && it.startsWith("QX", ignoreCase = true) && it.endsWith("XQ", ignoreCase = true) }
+        )
+
+    private fun maskInternal(
+        input: String,
+        glossary: List<GlossaryEntry>,
+        tokenFormat: (Int) -> String,
+        existingTokenBranch: String,
+        isExistingToken: (String) -> Boolean
+    ): MaskedText {
+        if (input.isEmpty()) return MaskedText(input, emptyList())
+
+        val tokens = mutableListOf<String>()
+        var current = CONTROL_CODE_REGEX.replace(input) { match ->
+            val index = tokens.size
+            tokens.add(match.value)
+            tokenFormat(index)
+        }
+
+        if (glossary.isEmpty()) return MaskedText(current, tokens)
+
         val usableTerms = glossary
             .mapNotNull { entry ->
                 val term = entry.originalName.ifBlank { entry.key }.trim()
@@ -60,16 +134,12 @@ object EscapeCodeMasker {
             .distinctBy { it.first.lowercase() }
             .sortedByDescending { it.first.length }
 
-        if (usableTerms.isEmpty()) return base
+        if (usableTerms.isEmpty()) return MaskedText(current, tokens)
 
-        val tokens = base.tokens.toMutableList()
-        var current = base.text
-
-        // Single-pass combined regex avoids replacing inside previously inserted @@n@@ tokens
+        // Single-pass combined regex avoids replacing inside previously inserted tokens
         val lookup = usableTerms.associate { it.first.lowercase() to it.second }
         val patternParts = buildList {
-            // Preserve existing @@digits@@ tokens untouched as first alternation branch
-            add("""@@\d+@@""")
+            add(existingTokenBranch)
             for ((term, _) in usableTerms) {
                 val escaped = Regex.escape(term)
                 val prefix = if (isWordChar(term.first())) """(?<![a-zA-Z0-9_])""" else ""
@@ -81,13 +151,13 @@ object EscapeCodeMasker {
 
         current = combinedRegex.replace(current) { match ->
             val value = match.value
-            if (value.startsWith("@@") && value.endsWith("@@")) {
+            if (isExistingToken(value)) {
                 value
             } else {
                 val target = lookup[value.lowercase()] ?: return@replace value
                 val idx = tokens.size
                 tokens.add(target)
-                "@@${idx}@@"
+                tokenFormat(idx)
             }
         }
 
@@ -108,4 +178,42 @@ object EscapeCodeMasker {
             }
         }
     }
+
+    /**
+     * Restores `QXnXQ` safe tokens and verifies that every expected index was restored
+     * and zero corrupted placeholder fragments remain.
+     */
+    fun unmaskSafeTokensChecked(translated: String, tokens: List<String>): SafeUnmaskResult {
+        if (tokens.isEmpty()) {
+            return SafeUnmaskResult(
+                text = translated,
+                allRestored = true,
+                hasLeftovers = hasUnrestoredSafeTokens(translated)
+            )
+        }
+        if (translated.isEmpty()) {
+            return SafeUnmaskResult(text = "", allRestored = false, hasLeftovers = false)
+        }
+
+        val restoredIndices = mutableSetOf<Int>()
+        val restored = SAFE_TOKEN_REGEX.replace(translated) { match ->
+            val idx = match.groupValues[1].toIntOrNull()
+            if (idx != null && idx in tokens.indices) {
+                restoredIndices.add(idx)
+                tokens[idx]
+            } else {
+                match.value
+            }
+        }
+        val allRestored = restoredIndices.size == tokens.size
+        val hasLeftovers = hasUnrestoredSafeTokens(restored)
+        return SafeUnmaskResult(
+            text = restored,
+            allRestored = allRestored,
+            hasLeftovers = hasLeftovers
+        )
+    }
+
+    fun hasUnrestoredSafeTokens(text: String): Boolean =
+        text.isNotEmpty() && LEFTOVER_TOKEN_REGEX.containsMatchIn(text)
 }

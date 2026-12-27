@@ -186,12 +186,12 @@ class LocalTranslatorEngine(
 
         val sourceCode = sourceLangProvider()
         val includeBuiltIn = builtInGlossaryEnabledProvider()
-        val mergedGlossary = withContext(Dispatchers.Default) {
-            BuiltInRpgGlossary.mergeWithUser(glossary, includeBuiltIn)
-        }
 
         val normalizedMode = modelId.trim().lowercase()
         if (normalizedMode == MODE_DICT_ONLY) {
+            val mergedGlossary = withContext(Dispatchers.Default) {
+                BuiltInRpgGlossary.mergeWithUser(glossary, includeBuiltIn)
+            }
             return translateWithDictionaryOnly(
                 targetLanguage = targetLanguage,
                 batch = batch,
@@ -239,59 +239,29 @@ class LocalTranslatorEngine(
 
         for (entry in batch) {
             val original = entry.text
-            if (original.isBlank()) {
-                translated[entry.id] = original
-                continue
-            }
-
-            // Fast exact-phrase shortcut for RPG Maker UI commands & exact user glossary entries
-            val exactHit = if (targetLanguage == TargetLanguage.ARABIC) {
-                BuiltInRpgGlossary.translateExactPhrase(original, mergedGlossary)
-            } else {
-                null
-            }
-            if (exactHit != null) {
-                val polished = polishArabicText(exactHit)
-                if (!validateEscapeCodes || EscapeCodeValidator.validate(original, polished).isValid) {
-                    translated[entry.id] = polished
-                    continue
-                }
-            }
-
-            val glossaryMasked = if (targetLanguage == TargetLanguage.ARABIC) {
-                EscapeCodeMasker.maskWithGlossary(original, mergedGlossary)
-            } else {
-                EscapeCodeMasker.mask(original)
-            }
-
             try {
-                var rawTranslated = awaitTask(translator.translate(glossaryMasked.text))
-                var candidate = EscapeCodeMasker.unmask(rawTranslated, glossaryMasked.tokens)
-                if (targetLanguage == TargetLanguage.ARABIC) {
-                    candidate = polishArabicText(candidate)
-                }
-
-                // If glossary masking caused an escape code mismatch, retry once masking only escape codes
-                if (validateEscapeCodes && !EscapeCodeValidator.validate(original, candidate).isValid) {
-                    val escapeOnly = EscapeCodeMasker.mask(original)
-                    rawTranslated = awaitTask(translator.translate(escapeOnly.text))
-                    candidate = EscapeCodeMasker.unmask(rawTranslated, escapeOnly.tokens)
-                    if (targetLanguage == TargetLanguage.ARABIC) {
-                        candidate = polishArabicText(candidate)
+                val outcome = translateSingleLineForMlKit(
+                    original = original,
+                    targetLanguage = targetLanguage,
+                    userGlossary = glossary,
+                    includeBuiltInExact = includeBuiltIn,
+                    validateEscapeCodes = validateEscapeCodes,
+                    translateFn = { text -> awaitTask(translator.translate(text)) }
+                )
+                when (outcome) {
+                    is NeuralLineOutcome.Translated -> translated[entry.id] = outcome.text
+                    is NeuralLineOutcome.Skipped -> translated[entry.id] = outcome.text
+                    is NeuralLineOutcome.MismatchFallback -> {
+                        onLog(
+                            LogLevel.WARN,
+                            "عدم تطابق رموز التحكم أو المؤقتات في السطر #${entry.id} (${outcome.summary}) — تم الاحتفاظ بالأصل."
+                        )
+                        translated[entry.id] = original
+                        keptOriginal.add(entry.id)
+                        if (outcome.isEscapeMismatch) {
+                            escapeMismatchIds.add(entry.id)
+                        }
                     }
-                }
-
-                if (validateEscapeCodes && !EscapeCodeValidator.validate(original, candidate).isValid) {
-                    val check = EscapeCodeValidator.validate(original, candidate)
-                    onLog(
-                        LogLevel.WARN,
-                        "عدم تطابق رموز التحكم في السطر #${entry.id} (${check.formatMismatchSummary()}) — تم الاحتفاظ بالأصل."
-                    )
-                    translated[entry.id] = original
-                    keptOriginal.add(entry.id)
-                    escapeMismatchIds.add(entry.id)
-                } else {
-                    translated[entry.id] = candidate
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -311,6 +281,136 @@ class LocalTranslatorEngine(
             hadSplitFallback = false,
             escapeMismatchIds = escapeMismatchIds
         )
+    }
+
+    internal sealed interface NeuralLineOutcome {
+        data class Translated(val text: String) : NeuralLineOutcome
+        data class Skipped(val text: String) : NeuralLineOutcome
+        data class MismatchFallback(val summary: String, val isEscapeMismatch: Boolean) : NeuralLineOutcome
+    }
+
+    /**
+     * Core ML Kit line pipeline (extracted as internal helper for fast JVM unit tests):
+     * - Skips blank lines and pure RPG Maker metadata tags byte-for-byte.
+     * - Uses BuiltInRpgGlossary strictly for exact whole-line UI matches (never mid-sentence masking).
+     * - Sends clean raw text directly when no control codes or user `.txt` glossary hits exist.
+     * - Uses alphanumeric `QXnXQ` safe tokens (never `@@n@@`) with strict zero-leakage verification.
+     * - Falls back to zero-placeholder control-code segment splitting if ML Kit drops/mangles any token.
+     */
+    internal suspend fun translateSingleLineForMlKit(
+        original: String,
+        targetLanguage: TargetLanguage,
+        userGlossary: List<GlossaryEntry>,
+        includeBuiltInExact: Boolean,
+        validateEscapeCodes: Boolean,
+        translateFn: suspend (String) -> String
+    ): NeuralLineOutcome {
+        if (original.isBlank()) return NeuralLineOutcome.Skipped(original)
+        if (PlainTextParser.isMetadataTagLine(original.trim())) {
+            return NeuralLineOutcome.Skipped(original)
+        }
+
+        // Exact whole-line shortcut: user glossary first, then built-in UI terms ONLY as full-line match
+        if (targetLanguage == TargetLanguage.ARABIC) {
+            val exactUser = BuiltInRpgGlossary.translateExactPhrase(original, userGlossary)
+            val exactHit = exactUser ?: if (includeBuiltInExact) {
+                BuiltInRpgGlossary.translateExactPhrase(original, BuiltInRpgGlossary.entries)
+            } else {
+                null
+            }
+            if (exactHit != null) {
+                val polished = polishArabicText(exactHit)
+                if (!validateEscapeCodes || EscapeCodeValidator.validate(original, polished).isValid) {
+                    return NeuralLineOutcome.Translated(polished)
+                }
+            }
+        }
+
+        // Never pass BuiltInRpgGlossary into mid-sentence masking!
+        val safeGlossary = if (targetLanguage == TargetLanguage.ARABIC) userGlossary else emptyList()
+        val masked = EscapeCodeMasker.maskWithSafeTokens(original, safeGlossary)
+
+        // Case A: Common case — zero control codes and zero user glossary matches → send raw clean text
+        if (masked.tokens.isEmpty()) {
+            val raw = translateFn(original)
+            val candidate = if (targetLanguage == TargetLanguage.ARABIC) polishArabicText(raw) else raw
+            if (EscapeCodeMasker.hasUnrestoredSafeTokens(candidate)) {
+                return NeuralLineOutcome.MismatchFallback("بقايا مؤقتات غير متوقعة", isEscapeMismatch = false)
+            }
+            if (validateEscapeCodes) {
+                val check = EscapeCodeValidator.validate(original, candidate)
+                if (!check.isValid) {
+                    return NeuralLineOutcome.MismatchFallback(check.formatMismatchSummary(), isEscapeMismatch = true)
+                }
+            }
+            return NeuralLineOutcome.Translated(candidate)
+        }
+
+        // Case B: Has control codes and/or user glossary matches → use safe alphanumeric sentinels
+        val rawMasked = translateFn(masked.text)
+        val unmasked = EscapeCodeMasker.unmaskSafeTokensChecked(rawMasked, masked.tokens)
+        val candidate = if (targetLanguage == TargetLanguage.ARABIC) {
+            polishArabicText(unmasked.text)
+        } else {
+            unmasked.text
+        }
+        val escapeValid = !validateEscapeCodes || EscapeCodeValidator.validate(original, candidate).isValid
+        if (unmasked.isClean && escapeValid) {
+            return NeuralLineOutcome.Translated(candidate)
+        }
+
+        // Fallback #1: Translate cleanly with ZERO placeholders by splitting around control codes
+        val fallbackCandidate = if (EscapeCodeMasker.hasControlCodes(original)) {
+            translateSegmentsWithoutPlaceholders(original, targetLanguage, translateFn)
+        } else {
+            val rawClean = translateFn(original)
+            if (targetLanguage == TargetLanguage.ARABIC) polishArabicText(rawClean) else rawClean
+        }
+
+        if (EscapeCodeMasker.hasUnrestoredSafeTokens(fallbackCandidate)) {
+            return NeuralLineOutcome.MismatchFallback("تعذر تنظيف المؤقتات", isEscapeMismatch = false)
+        }
+        if (validateEscapeCodes) {
+            val check = EscapeCodeValidator.validate(original, fallbackCandidate)
+            if (!check.isValid) {
+                return NeuralLineOutcome.MismatchFallback(check.formatMismatchSummary(), isEscapeMismatch = true)
+            }
+        }
+        return NeuralLineOutcome.Translated(fallbackCandidate)
+    }
+
+    private suspend fun translateSegmentsWithoutPlaceholders(
+        original: String,
+        targetLanguage: TargetLanguage,
+        translateFn: suspend (String) -> String
+    ): String {
+        val segments = EscapeCodeMasker.splitAroundControlCodes(original)
+        return buildString {
+            for (segment in segments) {
+                when (segment) {
+                    is EscapeCodeMasker.Segment.Code -> append(segment.value)
+                    is EscapeCodeMasker.Segment.Text -> {
+                        val rawSeg = segment.value
+                        if (rawSeg.none { it.isLetter() }) {
+                            append(rawSeg)
+                        } else {
+                            val leadingLen = rawSeg.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
+                            val trailingStart = (rawSeg.indexOfLast { !it.isWhitespace() } + 1).coerceAtLeast(leadingLen)
+                            val leading = rawSeg.substring(0, leadingLen)
+                            val core = rawSeg.substring(leadingLen, trailingStart)
+                            val trailing = rawSeg.substring(trailingStart)
+                            val translatedCore = translateFn(core)
+                            val polished = if (targetLanguage == TargetLanguage.ARABIC) {
+                                polishArabicText(translatedCore)
+                            } else {
+                                translatedCore
+                            }
+                            append(leading).append(polished).append(trailing)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -449,11 +549,16 @@ class LocalTranslatorEngine(
                 if (leading.length == line.length) {
                     line
                 } else {
-                    val core = line.substring(leading.length, line.length - trailing.length)
-                        .replace(TWO_DOT_ELLIPSIS_REGEX, "...")
-                        .replace(SPACE_BEFORE_PUNCT_REGEX, "$1")
-                        .replace(MULTI_HORIZONTAL_SPACE_REGEX, " ")
-                    "$leading$core$trailing"
+                    val coreRaw = line.substring(leading.length, line.length - trailing.length)
+                    if (PlainTextParser.isMetadataTagLine(coreRaw)) {
+                        line
+                    } else {
+                        val core = coreRaw
+                            .replace(TWO_DOT_ELLIPSIS_REGEX, "...")
+                            .replace(SPACE_BEFORE_PUNCT_REGEX, "$1")
+                            .replace(MULTI_HORIZONTAL_SPACE_REGEX, " ")
+                        "$leading$core$trailing"
+                    }
                 }
             }
         }

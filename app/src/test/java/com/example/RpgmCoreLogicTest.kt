@@ -1829,4 +1829,176 @@ class RpgmCoreLogicTest {
             assertTrue(LocalTranslatorEngine.mapLanguageCode(lang.code).isNotBlank())
         }
     }
+
+    @Test
+    fun localTranslatorEngine_mlkitMode_neverMasksBuiltInWordsInsideSentences() = runTest {
+        val engine = LocalTranslatorEngine(
+            sourceLangProvider = { "en" },
+            builtInGlossaryEnabledProvider = { true }
+        )
+        val seenInputs = mutableListOf<String>()
+
+        val goLine = engine.translateSingleLineForMlKit(
+            original = "Go upstairs and help the others!",
+            targetLanguage = TargetLanguage.ARABIC,
+            userGlossary = emptyList(),
+            includeBuiltInExact = true,
+            validateEscapeCodes = true,
+            translateFn = { input ->
+                seenInputs.add(input)
+                "اصعد إلى الطابق العلوي وساعد الآخرين!"
+            }
+        )
+        assertEquals(listOf("Go upstairs and help the others!"), seenInputs)
+        assertTrue(goLine is LocalTranslatorEngine.NeuralLineOutcome.Translated)
+        assertEquals(
+            "اصعد إلى الطابق العلوي وساعد الآخرين!",
+            (goLine as LocalTranslatorEngine.NeuralLineOutcome.Translated).text
+        )
+
+        seenInputs.clear()
+        val yesLine = engine.translateSingleLineForMlKit(
+            original = "No... Wait... is that blood on the ground?!",
+            targetLanguage = TargetLanguage.ARABIC,
+            userGlossary = emptyList(),
+            includeBuiltInExact = true,
+            validateEscapeCodes = true,
+            translateFn = { input ->
+                seenInputs.add(input)
+                "لا... انتظر... هل هذا دم على الأرض؟!"
+            }
+        )
+        assertEquals(listOf("No... Wait... is that blood on the ground?!"), seenInputs)
+        assertTrue(yesLine is LocalTranslatorEngine.NeuralLineOutcome.Translated)
+
+        // Built-in glossary still applies ONLY for exact whole-line UI matches
+        seenInputs.clear()
+        val exactUi = engine.translateSingleLineForMlKit(
+            original = "New Game",
+            targetLanguage = TargetLanguage.ARABIC,
+            userGlossary = emptyList(),
+            includeBuiltInExact = true,
+            validateEscapeCodes = true,
+            translateFn = { input ->
+                seenInputs.add(input)
+                "should not be called"
+            }
+        )
+        assertTrue(seenInputs.isEmpty())
+        assertEquals("لعبة جديدة", (exactUi as LocalTranslatorEngine.NeuralLineOutcome.Translated).text)
+    }
+
+    @Test
+    fun localTranslatorEngine_mlkitMode_usesSafeTokensAndFallsBackWithoutLeakingGarbage() = runTest {
+        val engine = LocalTranslatorEngine()
+        val userGlossary = listOf(
+            GlossaryEntry("Fire Sword", "Fire Sword", "نصل اللهب")
+        )
+
+        // 1. Safe alphanumeric token restored cleanly even with injected spaces/lowercase
+        var sentToMt = ""
+        val cleanOk = engine.translateSingleLineForMlKit(
+            original = "Take the Fire Sword now!",
+            targetLanguage = TargetLanguage.ARABIC,
+            userGlossary = userGlossary,
+            includeBuiltInExact = true,
+            validateEscapeCodes = true,
+            translateFn = { input ->
+                sentToMt = input
+                assertFalse(input.contains("@@"))
+                assertTrue(input.contains("QX0XQ"))
+                "خذ q x 0 x q الآن!"
+            }
+        )
+        assertFalse(sentToMt.contains("Fire Sword"))
+        assertEquals("خذ نصل اللهب الآن!", (cleanOk as LocalTranslatorEngine.NeuralLineOutcome.Translated).text)
+
+        // 2. If ML Kit corrupts token into bare "0", discard corrupted output and retry cleanly
+        val calls = mutableListOf<String>()
+        val recovered = engine.translateSingleLineForMlKit(
+            original = "\\c[18]Take the Fire Sword!",
+            targetLanguage = TargetLanguage.ARABIC,
+            userGlossary = userGlossary,
+            includeBuiltInExact = true,
+            validateEscapeCodes = true,
+            translateFn = { input ->
+                calls.add(input)
+                if (input.contains("QX0XQ")) {
+                    "0 خذ 1!"
+                } else {
+                    "خذ سيف النار!"
+                }
+            }
+        )
+        assertEquals(listOf("QX0XQTake the QX1XQ!", "Take the Fire Sword!"), calls)
+        val recoveredText = (recovered as LocalTranslatorEngine.NeuralLineOutcome.Translated).text
+        assertEquals("\\c[18]خذ سيف النار!", recoveredText)
+        assertFalse(EscapeCodeMasker.hasUnrestoredSafeTokens(recoveredText))
+        assertTrue(EscapeCodeValidator.validate("\\c[18]Take the Fire Sword!", recoveredText).isValid)
+    }
+
+    @Test
+    fun escapeCodeMasker_splitAroundControlCodes_andSafeUnmaskChecksLeakage() {
+        val segments = EscapeCodeMasker.splitAroundControlCodes("\\c[18]Hello \\n[1]!")
+        assertEquals(
+            listOf(
+                EscapeCodeMasker.Segment.Code("\\c[18]"),
+                EscapeCodeMasker.Segment.Text("Hello "),
+                EscapeCodeMasker.Segment.Code("\\n[1]"),
+                EscapeCodeMasker.Segment.Text("!")
+            ),
+            segments
+        )
+
+        val leaked = EscapeCodeMasker.unmaskSafeTokensChecked("مرحباً 0!", listOf("\\n[1]"))
+        assertFalse(leaked.allRestored)
+        assertFalse(leaked.isClean)
+
+        val leftover = EscapeCodeMasker.unmaskSafeTokensChecked("مرحباً \\n[1] @@0@@", listOf("\\n[1]"))
+        assertTrue(leftover.hasLeftovers)
+        assertFalse(leftover.isClean)
+    }
+
+    @Test
+    fun plainTextParser_skipsPluginMetadataTagsAndPreservesThemByteForByte() {
+        val raw = listOf(
+            "---------0",
+            "<Sprite Offset Y: -10>",
+            "<Sprite Offset X: +25>",
+            "<Mini Label Range: 5>",
+            "<Compass Icon: 975>",
+            "<mmDisplay>",
+            "<collider:box,48,48,0,0>",
+            "Go upstairs and help the others!",
+            "\\n<Mercenary>Stay sharp."
+        ).joinToString("\n")
+
+        val parsed = PlainTextParser.parseEntries("for_translate.txt", raw)
+        assertTrue(parsed is ParseResult.Success)
+        val entries = (parsed as ParseResult.Success).entries
+        assertEquals(
+            listOf(
+                "Go upstairs and help the others!",
+                "\\n<Mercenary>Stay sharp."
+            ),
+            entries.map { it.text }
+        )
+
+        val injected = PlainTextParser.injectTranslations(
+            originalText = raw,
+            entries = entries,
+            translatedMap = mapOf(
+                0 to "اصعد إلى الطابق العلوي وساعد الآخرين!",
+                1 to "\\n<مرتزق>ابقَ متيقظاً."
+            )
+        )
+        assertTrue(injected.contains("<Sprite Offset Y: -10>"))
+        assertTrue(injected.contains("<Sprite Offset X: +25>"))
+        assertTrue(injected.contains("<Mini Label Range: 5>"))
+        assertTrue(injected.contains("<Compass Icon: 975>"))
+        assertTrue(injected.contains("<mmDisplay>"))
+        assertTrue(injected.contains("<collider:box,48,48,0,0>"))
+        assertTrue(injected.contains("اصعد إلى الطابق العلوي وساعد الآخرين!"))
+        assertTrue(injected.contains("\\n<مرتزق>ابقَ متيقظاً."))
+    }
 }
