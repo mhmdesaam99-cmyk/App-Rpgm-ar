@@ -19,13 +19,14 @@ enum class AiProvider(
     val shortBadge: String,
     val requiresApiKey: Boolean = true
 ) {
+    LOCAL("local", "محلي مستقل", "محلي", requiresApiKey = false),
+    STANDARD("standard", "بدون AI (مجاني)", "مجاني", requiresApiKey = false),
     GEMINI("gemini", "Google Gemini", "Gemini", requiresApiKey = true),
-    OPENAI("openai", "OpenAI Platform", "OpenAI", requiresApiKey = true),
-    STANDARD("standard", "بدون AI (مجاني)", "مجاني", requiresApiKey = false);
+    OPENAI("openai", "OpenAI Platform", "OpenAI", requiresApiKey = true);
 
     companion object {
         fun fromRaw(value: String?): AiProvider =
-            entries.firstOrNull { it.rawValue.equals(value?.trim(), ignoreCase = true) } ?: GEMINI
+            entries.firstOrNull { it.rawValue.equals(value?.trim(), ignoreCase = true) } ?: LOCAL
     }
 }
 

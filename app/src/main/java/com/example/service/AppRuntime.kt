@@ -8,6 +8,7 @@ import com.example.data.SecureApiKeyStore
 import com.example.data.SessionRepository
 import com.example.data.TranslatorDatabase
 import com.example.engine.GeminiTranslatorEngine
+import com.example.engine.LocalTranslatorEngine
 import com.example.engine.OpenAiTranslatorEngine
 import com.example.engine.StandardTranslatorEngine
 import com.example.engine.TranslatorApiEngine
@@ -27,11 +28,11 @@ data class RuntimeTranslationSnapshot(
     val isProofreading: Boolean = false,
     val activeFilePath: String? = null,
     val rateLimitWaitSeconds: Long? = null,
-    val activeProvider: AiProvider = AiProvider.GEMINI,
-    val selectedModel: String = SecureApiKeyStore.DEFAULT_MODEL,
+    val activeProvider: AiProvider = AiProvider.LOCAL,
+    val selectedModel: String = SecureApiKeyStore.DEFAULT_LOCAL_MODEL,
     val isModelFallback: Boolean = false,
     val autoModelEnabled: Boolean = true,
-    val availableModels: List<String> = GeminiTranslatorEngine.DEFAULT_MODEL_CHAIN
+    val availableModels: List<String> = LocalTranslatorEngine.DEFAULT_MODE_CHAIN
 )
 
 /**
@@ -53,17 +54,29 @@ object AppRuntime {
     val translatorEngine: GeminiTranslatorEngine by lazy { GeminiTranslatorEngine() }
     val openAiEngine: OpenAiTranslatorEngine by lazy { OpenAiTranslatorEngine() }
     val standardEngine: StandardTranslatorEngine by lazy { StandardTranslatorEngine() }
+    val localEngine: LocalTranslatorEngine by lazy {
+        LocalTranslatorEngine(
+            sourceLangProvider = {
+                apiKeyStore?.getLocalSourceLanguage() ?: SecureApiKeyStore.DEFAULT_LOCAL_SOURCE_LANG
+            },
+            builtInGlossaryEnabledProvider = {
+                apiKeyStore?.isBuiltInRpgGlossaryEnabled() ?: true
+            }
+        )
+    }
 
     fun engineFor(provider: AiProvider): TranslatorApiEngine = when (provider) {
         AiProvider.GEMINI -> translatorEngine
         AiProvider.OPENAI -> openAiEngine
         AiProvider.STANDARD -> standardEngine
+        AiProvider.LOCAL -> localEngine
     }
 
     fun defaultModelsFor(provider: AiProvider): List<String> = when (provider) {
         AiProvider.GEMINI -> GeminiTranslatorEngine.DEFAULT_MODEL_CHAIN
         AiProvider.OPENAI -> OpenAiTranslatorEngine.DEFAULT_MODEL_CHAIN
         AiProvider.STANDARD -> StandardTranslatorEngine.DEFAULT_ENGINE_CHAIN
+        AiProvider.LOCAL -> LocalTranslatorEngine.DEFAULT_MODE_CHAIN
     }
 
     private val _snapshot = MutableStateFlow(RuntimeTranslationSnapshot())

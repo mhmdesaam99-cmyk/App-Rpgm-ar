@@ -20,11 +20,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.OfflineBolt
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -42,6 +45,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -65,8 +70,14 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.GlossaryEntry
 import com.example.data.GlossaryGender
+import com.example.engine.BuiltInRpgGlossary
+import com.example.engine.LocalModelState
+import com.example.engine.LocalTranslatorEngine
 import com.example.engine.StandardTranslatorEngine
 import com.example.ui.theme.MonoCodeFamily
+import com.example.ui.theme.StatusCompleted
+import com.example.ui.theme.StatusError
+import com.example.ui.theme.StatusWarning
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -80,6 +91,15 @@ fun ApiKeyBottomSheet(
     availableModels: List<String>,
     isModelFallback: Boolean,
     isRefreshingModel: Boolean,
+    localSourceLanguage: String,
+    targetLanguageCode: String,
+    builtInRpgGlossaryEnabled: Boolean,
+    localModelState: LocalModelState,
+    onLocalSourceLanguageSelected: (String) -> Unit,
+    onBuiltInGlossaryToggled: (Boolean) -> Unit,
+    onDownloadLocalModel: () -> Unit,
+    onDeleteLocalModel: () -> Unit,
+    onRefreshLocalModelStatus: () -> Unit,
     onProviderSelected: (com.example.data.AiProvider) -> Unit,
     onAutoModelSelected: (com.example.data.AiProvider) -> Unit,
     onManualModelSelected: (com.example.data.AiProvider, String) -> Unit,
@@ -92,6 +112,7 @@ fun ApiKeyBottomSheet(
     var keyInput by remember(activeProvider) { mutableStateOf(initialKeyProvider(activeProvider)) }
     var visible by remember { mutableStateOf(false) }
     var modelDropdownExpanded by remember { mutableStateOf(false) }
+    var sourceLangDropdownExpanded by remember { mutableStateOf(false) }
 
     val modelOptions = remember(availableModels, selectedModel) {
         (availableModels + listOf(selectedModel)).filter { it.isNotBlank() }.distinct()
@@ -108,7 +129,7 @@ fun ApiKeyBottomSheet(
     val hasStoredForActive = when (activeProvider) {
         com.example.data.AiProvider.GEMINI -> hasGeminiKey
         com.example.data.AiProvider.OPENAI -> hasOpenAiKey
-        com.example.data.AiProvider.STANDARD -> false
+        com.example.data.AiProvider.STANDARD, com.example.data.AiProvider.LOCAL -> false
     }
 
     ModalBottomSheet(
@@ -131,7 +152,11 @@ fun ApiKeyBottomSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Icon(
-                    imageVector = if (activeProvider.requiresApiKey) Icons.Outlined.Key else Icons.Outlined.Translate,
+                    imageVector = when (activeProvider) {
+                        com.example.data.AiProvider.LOCAL -> Icons.Outlined.OfflineBolt
+                        com.example.data.AiProvider.STANDARD -> Icons.Outlined.Translate
+                        else -> Icons.Outlined.Key
+                    },
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(24.dp)
@@ -148,71 +173,318 @@ fun ApiKeyBottomSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            // Provider Switcher (Google Gemini | OpenAI Platform | Standard Non-AI Free)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // 2x2 Provider Switcher Grid (Local | Standard Free, Gemini | OpenAI)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = stringResource(R.string.api_provider_label),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    com.example.data.AiProvider.entries.forEach { provider ->
-                        val isSelected = activeProvider == provider
-                        val hasReadyForProvider = when (provider) {
-                            com.example.data.AiProvider.GEMINI -> hasGeminiKey
-                            com.example.data.AiProvider.OPENAI -> hasOpenAiKey
-                            com.example.data.AiProvider.STANDARD -> true
-                        }
-                        Surface(
-                            onClick = { onProviderSelected(provider) },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(
-                                1.dp,
-                                if (isSelected) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.outlineVariant
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .minimumInteractiveComponentSize()
-                                .testTag("provider_option_${provider.rawValue}")
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                val rows = com.example.data.AiProvider.entries.chunked(2)
+                rows.forEach { rowProviders ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        rowProviders.forEach { provider ->
+                            val isSelected = activeProvider == provider
+                            val hasReadyForProvider = when (provider) {
+                                com.example.data.AiProvider.GEMINI -> hasGeminiKey
+                                com.example.data.AiProvider.OPENAI -> hasOpenAiKey
+                                com.example.data.AiProvider.STANDARD, com.example.data.AiProvider.LOCAL -> true
+                            }
+                            Surface(
+                                onClick = { onProviderSelected(provider) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surfaceVariant,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.outlineVariant
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("provider_option_${provider.rawValue}")
                             ) {
-                                Text(
-                                    text = if (!provider.requiresApiKey) "بدون AI" else provider.shortBadge,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
-                                    else MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1
-                                )
-                                Text(
-                                    text = stringResource(
-                                        when {
-                                            !provider.requiresApiKey -> R.string.api_provider_status_free
-                                            hasReadyForProvider -> R.string.api_provider_status_saved
-                                            else -> R.string.api_provider_status_empty
-                                        }
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (hasReadyForProvider) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1
-                                )
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = when (provider) {
+                                            com.example.data.AiProvider.LOCAL -> "محلي مستقل"
+                                            com.example.data.AiProvider.STANDARD -> "بدون AI"
+                                            else -> provider.shortBadge
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                                        else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = stringResource(
+                                            when {
+                                                provider == com.example.data.AiProvider.LOCAL -> R.string.api_provider_status_local
+                                                !provider.requiresApiKey -> R.string.api_provider_status_free
+                                                hasReadyForProvider -> R.string.api_provider_status_saved
+                                                else -> R.string.api_provider_status_empty
+                                            }
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (hasReadyForProvider) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
 
-            if (!activeProvider.requiresApiKey) {
+            if (activeProvider == com.example.data.AiProvider.LOCAL) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.local_mode_card_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = stringResource(R.string.local_mode_card_body),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+
+                        // Source language selector dropdown
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = stringResource(R.string.local_source_language_label),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Box {
+                                Surface(
+                                    onClick = { sourceLangDropdownExpanded = true },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("local_source_lang_dropdown")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = LocalTranslatorEngine.sourceLanguageLabel(localSourceLanguage),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Outlined.ArrowDropDown,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = sourceLangDropdownExpanded,
+                                    onDismissRequest = { sourceLangDropdownExpanded = false },
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                                ) {
+                                    LocalTranslatorEngine.SOURCE_LANGUAGE_OPTIONS.forEach { opt ->
+                                        DropdownMenuItem(
+                                            text = { Text(opt.arabicLabel) },
+                                            onClick = {
+                                                sourceLangDropdownExpanded = false
+                                                onLocalSourceLanguageSelected(opt.code)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Live ML Kit language pack status & controls
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${stringResource(R.string.local_model_pair_title)}: ${localSourceLanguage.uppercase()} ← ${targetLanguageCode.uppercase()}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    IconButton(
+                                        onClick = onRefreshLocalModelStatus,
+                                        modifier = Modifier.testTag("refresh_local_model_status_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Refresh,
+                                            contentDescription = stringResource(R.string.local_model_action_refresh),
+                                            modifier = Modifier.size(18.dp),
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+
+                                val (statusText, statusColor) = when (localModelState) {
+                                    LocalModelState.Unknown ->
+                                        stringResource(R.string.local_model_status_unknown) to MaterialTheme.colorScheme.onSurfaceVariant
+                                    LocalModelState.Downloaded ->
+                                        stringResource(R.string.local_model_status_downloaded) to StatusCompleted
+                                    LocalModelState.NotDownloaded ->
+                                        stringResource(R.string.local_model_status_not_downloaded) to StatusWarning
+                                    LocalModelState.Downloading ->
+                                        stringResource(R.string.local_model_status_downloading) to MaterialTheme.colorScheme.primary
+                                    is LocalModelState.Error ->
+                                        stringResource(R.string.local_model_status_error_fmt, localModelState.message) to StatusError
+                                }
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (localModelState is LocalModelState.Downloading) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else if (localModelState is LocalModelState.Downloaded) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = null,
+                                            tint = statusColor,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = statusText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = statusColor
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (localModelState !is LocalModelState.Downloaded) {
+                                        Button(
+                                            onClick = onDownloadLocalModel,
+                                            enabled = localModelState !is LocalModelState.Downloading,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                                .testTag("download_local_model_button"),
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Download,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = stringResource(R.string.local_model_action_download),
+                                                maxLines = 1
+                                            )
+                                        }
+                                    } else {
+                                        OutlinedButton(
+                                            onClick = onDeleteLocalModel,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                                .testTag("delete_local_model_button"),
+                                            shape = RoundedCornerShape(10.dp),
+                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                contentColor = MaterialTheme.colorScheme.error
+                                            )
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.DeleteOutline,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(stringResource(R.string.local_model_action_delete))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Built-in RPG Glossary toggle
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onBuiltInGlossaryToggled(!builtInRpgGlossaryEnabled) },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 10.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.local_builtin_glossary_title),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = stringResource(
+                                        R.string.local_builtin_glossary_desc,
+                                        BuiltInRpgGlossary.entries.size
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = builtInRpgGlossaryEnabled,
+                                onCheckedChange = onBuiltInGlossaryToggled,
+                                colors = SwitchDefaults.colors(
+                                    checkedTrackColor = MaterialTheme.colorScheme.primary
+                                ),
+                                modifier = Modifier.testTag("builtin_rpg_glossary_switch")
+                            )
+                        }
+                    }
+                }
+            } else if (!activeProvider.requiresApiKey) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
@@ -316,10 +588,10 @@ fun ApiKeyBottomSheet(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = if (!activeProvider.requiresApiKey) {
-                                stringResource(R.string.standard_engine_selector_label)
-                            } else {
-                                stringResource(R.string.model_mode_label_fmt, activeProvider.shortBadge)
+                            text = when (activeProvider) {
+                                com.example.data.AiProvider.LOCAL -> stringResource(R.string.local_mode_selector_label)
+                                com.example.data.AiProvider.STANDARD -> stringResource(R.string.standard_engine_selector_label)
+                                else -> stringResource(R.string.model_mode_label_fmt, activeProvider.shortBadge)
                             },
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurface
@@ -371,10 +643,10 @@ fun ApiKeyBottomSheet(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = if (autoModelEnabled) {
-                                            if (!activeProvider.requiresApiKey) {
-                                                stringResource(R.string.standard_engine_auto_option)
-                                            } else {
-                                                stringResource(R.string.model_auto_option)
+                                            when (activeProvider) {
+                                                com.example.data.AiProvider.LOCAL -> stringResource(R.string.local_mode_auto_option)
+                                                com.example.data.AiProvider.STANDARD -> stringResource(R.string.standard_engine_auto_option)
+                                                else -> stringResource(R.string.model_auto_option)
                                             }
                                         } else {
                                             stringResource(R.string.model_manual_label)
@@ -384,10 +656,10 @@ fun ApiKeyBottomSheet(
                                     )
                                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                         Text(
-                                            text = if (!activeProvider.requiresApiKey) {
-                                                StandardTranslatorEngine.displayLabelFor(selectedModel)
-                                            } else {
-                                                selectedModel
+                                            text = when (activeProvider) {
+                                                com.example.data.AiProvider.LOCAL -> LocalTranslatorEngine.displayLabelFor(selectedModel)
+                                                com.example.data.AiProvider.STANDARD -> StandardTranslatorEngine.displayLabelFor(selectedModel)
+                                                else -> selectedModel
                                             },
                                             style = MaterialTheme.typography.bodyMedium.copy(
                                                 fontFamily = MonoCodeFamily
@@ -412,10 +684,10 @@ fun ApiKeyBottomSheet(
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = if (!activeProvider.requiresApiKey) {
-                                            stringResource(R.string.standard_engine_auto_option)
-                                        } else {
-                                            stringResource(R.string.model_auto_option)
+                                        text = when (activeProvider) {
+                                            com.example.data.AiProvider.LOCAL -> stringResource(R.string.local_mode_auto_option)
+                                            com.example.data.AiProvider.STANDARD -> stringResource(R.string.standard_engine_auto_option)
+                                            else -> stringResource(R.string.model_auto_option)
                                         },
                                         color = if (autoModelEnabled) MaterialTheme.colorScheme.primary
                                         else MaterialTheme.colorScheme.onSurface
@@ -432,10 +704,10 @@ fun ApiKeyBottomSheet(
                                     text = {
                                         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                             Text(
-                                                text = if (!activeProvider.requiresApiKey) {
-                                                    StandardTranslatorEngine.displayLabelFor(modelId)
-                                                } else {
-                                                    modelId
+                                                text = when (activeProvider) {
+                                                    com.example.data.AiProvider.LOCAL -> LocalTranslatorEngine.displayLabelFor(modelId)
+                                                    com.example.data.AiProvider.STANDARD -> StandardTranslatorEngine.displayLabelFor(modelId)
+                                                    else -> modelId
                                                 },
                                                 style = MaterialTheme.typography.bodySmall.copy(
                                                     fontFamily = MonoCodeFamily
@@ -480,8 +752,11 @@ fun ApiKeyBottomSheet(
                 ) {
                     Text(
                         stringResource(
-                            if (!activeProvider.requiresApiKey) R.string.standard_activate_button
-                            else R.string.api_key_save
+                            when (activeProvider) {
+                                com.example.data.AiProvider.LOCAL -> R.string.local_activate_button
+                                com.example.data.AiProvider.STANDARD -> R.string.standard_activate_button
+                                else -> R.string.api_key_save
+                            }
                         )
                     )
                 }
@@ -687,6 +962,76 @@ fun ExitDuringRunDialog(
                 modifier = Modifier.testTag("stay_in_app_button")
             ) {
                 Text(stringResource(R.string.action_stay))
+            }
+        }
+    )
+}
+
+@Composable
+fun LocalModelRequiredDialog(
+    sourceCode: String,
+    targetCode: String,
+    onDownloadAndStart: () -> Unit,
+    onContinueDictOnly: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        icon = {
+            Icon(
+                imageVector = Icons.Outlined.OfflineBolt,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = { Text(stringResource(R.string.local_prompt_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = stringResource(
+                        R.string.local_prompt_body,
+                        sourceCode.uppercase(),
+                        targetCode.uppercase()
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = onDownloadAndStart,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("local_prompt_download_button"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Download,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(stringResource(R.string.local_prompt_download_and_start))
+                }
+                OutlinedButton(
+                    onClick = onContinueDictOnly,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("local_prompt_dict_only_button"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(stringResource(R.string.local_prompt_dict_only))
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("local_prompt_cancel_button")
+            ) {
+                Text(stringResource(R.string.action_cancel))
             }
         }
     )

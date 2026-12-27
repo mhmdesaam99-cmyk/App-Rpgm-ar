@@ -467,6 +467,15 @@ fun MainScreen(viewModel: TranslatorViewModel) {
             availableModels = uiState.availableModels,
             isModelFallback = uiState.isModelFallback,
             isRefreshingModel = uiState.isRefreshingModel,
+            localSourceLanguage = uiState.localSourceLanguage,
+            targetLanguageCode = uiState.currentLanguage.code,
+            builtInRpgGlossaryEnabled = uiState.builtInRpgGlossaryEnabled,
+            localModelState = uiState.localModelState,
+            onLocalSourceLanguageSelected = viewModel::selectLocalSourceLanguage,
+            onBuiltInGlossaryToggled = viewModel::setBuiltInRpgGlossaryEnabled,
+            onDownloadLocalModel = { viewModel.downloadLocalModel(startAfter = false) },
+            onDeleteLocalModel = viewModel::deleteLocalModel,
+            onRefreshLocalModelStatus = { viewModel.refreshLocalModelStatus() },
             onProviderSelected = viewModel::selectProvider,
             onAutoModelSelected = { provider -> viewModel.setAutoModelEnabled(true, provider) },
             onManualModelSelected = { provider, modelId -> viewModel.selectManualModel(modelId, provider) },
@@ -474,6 +483,16 @@ fun MainScreen(viewModel: TranslatorViewModel) {
             onSave = viewModel::saveApiKey,
             onClear = viewModel::clearApiKey,
             onDismiss = viewModel::dismissApiKeySheet
+        )
+    }
+
+    if (uiState.showLocalModelPromptDialog) {
+        LocalModelRequiredDialog(
+            sourceCode = uiState.localSourceLanguage,
+            targetCode = uiState.currentLanguage.code,
+            onDownloadAndStart = { viewModel.downloadLocalModel(startAfter = true) },
+            onContinueDictOnly = viewModel::confirmStartWithDictOnly,
+            onDismiss = viewModel::dismissLocalModelPrompt
         )
     }
 

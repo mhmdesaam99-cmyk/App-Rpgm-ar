@@ -182,8 +182,16 @@ class TranslationForegroundService : Service() {
                 AppRuntime.appendLog(
                     LogLevel.INFO,
                     provider.shortBadge,
-                    if (autoMode) "النموذج المختار تلقائياً: $primaryModel"
-                    else "النموذج المختار يدوياً: $primaryModel"
+                    when {
+                        provider == AiProvider.LOCAL ->
+                            if (primaryModel == com.example.engine.LocalTranslatorEngine.MODE_DICT_ONLY) {
+                                "الوضع المحلي المستقل: المعجم المحلي فقط (بدون نت وبدون تحميل)."
+                            } else {
+                                "الوضع المحلي المستقل: ML Kit على الجهاز (المصدر: ${apiKeyStore.getLocalSourceLanguage().uppercase()})."
+                            }
+                        autoMode -> "النموذج المختار تلقائياً: $primaryModel"
+                        else -> "النموذج المختار يدوياً: $primaryModel"
+                    }
                 )
 
                 val meta = repository.getSessionMeta()
@@ -249,6 +257,7 @@ class TranslationForegroundService : Service() {
                     }
                 } else if (glossary.isEmpty() && orderedQueue.isNotEmpty()) {
                     val skipReason = when {
+                        provider == AiProvider.LOCAL -> "تخطي القاموس التلقائي (المترجم المحلي المستقل يعمل مباشرة بدون ذكاء اصطناعي خارجي)."
                         !provider.requiresApiKey -> "تخطي القاموس التلقائي (المترجم القياسي يعمل مباشرة بدون قاموس)."
                         !hasJsonInQueue -> "تخطي القاموس التلقائي لترجمة ملفات TXT مباشرة."
                         !apiKeyStore.isAutoGlossaryEnabled() -> "تم تعطيل بناء القاموس التلقائي من الإعدادات المتقدمة."

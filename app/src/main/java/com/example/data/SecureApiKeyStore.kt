@@ -23,7 +23,7 @@ class SecureApiKeyStore(context: Context) {
     )
 
     fun getActiveProvider(): AiProvider =
-        AiProvider.fromRaw(prefs.getString(KEY_ACTIVE_PROVIDER, AiProvider.GEMINI.rawValue))
+        AiProvider.fromRaw(prefs.getString(KEY_ACTIVE_PROVIDER, AiProvider.LOCAL.rawValue))
 
     fun saveActiveProvider(provider: AiProvider) {
         prefs.edit()
@@ -177,28 +177,50 @@ class SecureApiKeyStore(context: Context) {
             .commit()
     }
 
+    fun getLocalSourceLanguage(): String =
+        prefs.getString(KEY_LOCAL_SOURCE_LANG, DEFAULT_LOCAL_SOURCE_LANG).orEmpty().ifBlank { DEFAULT_LOCAL_SOURCE_LANG }
+
+    fun saveLocalSourceLanguage(code: String) {
+        val clean = code.trim().lowercase().ifBlank { DEFAULT_LOCAL_SOURCE_LANG }
+        prefs.edit()
+            .putString(KEY_LOCAL_SOURCE_LANG, clean)
+            .commit()
+    }
+
+    fun isBuiltInRpgGlossaryEnabled(): Boolean =
+        prefs.getBoolean(KEY_BUILTIN_RPG_GLOSSARY_ENABLED, true)
+
+    fun setBuiltInRpgGlossaryEnabled(enabled: Boolean) {
+        prefs.edit()
+            .putBoolean(KEY_BUILTIN_RPG_GLOSSARY_ENABLED, enabled)
+            .commit()
+    }
+
     private fun keyPrefsFor(provider: AiProvider): Pair<String, String> = when (provider) {
         AiProvider.GEMINI -> KEY_CIPHERTEXT to KEY_IV
         AiProvider.OPENAI -> KEY_OPENAI_CIPHERTEXT to KEY_OPENAI_IV
-        AiProvider.STANDARD -> error("Standard non-AI provider does not store an API key")
+        AiProvider.STANDARD, AiProvider.LOCAL -> error("Provider ${provider.rawValue} does not store an API key")
     }
 
     private fun modelPrefFor(provider: AiProvider): String = when (provider) {
         AiProvider.GEMINI -> KEY_SELECTED_MODEL
         AiProvider.OPENAI -> KEY_OPENAI_SELECTED_MODEL
         AiProvider.STANDARD -> KEY_STANDARD_SELECTED_MODEL
+        AiProvider.LOCAL -> KEY_LOCAL_SELECTED_MODEL
     }
 
     private fun modelFallbackPrefFor(provider: AiProvider): String = when (provider) {
         AiProvider.GEMINI -> KEY_MODEL_IS_FALLBACK
         AiProvider.OPENAI -> KEY_OPENAI_MODEL_IS_FALLBACK
         AiProvider.STANDARD -> KEY_STANDARD_MODEL_IS_FALLBACK
+        AiProvider.LOCAL -> KEY_LOCAL_MODEL_IS_FALLBACK
     }
 
     private fun autoModelPrefFor(provider: AiProvider): String = when (provider) {
         AiProvider.GEMINI -> KEY_AUTO_MODEL_ENABLED
         AiProvider.OPENAI -> KEY_OPENAI_AUTO_MODEL_ENABLED
         AiProvider.STANDARD -> KEY_STANDARD_AUTO_MODEL_ENABLED
+        AiProvider.LOCAL -> KEY_LOCAL_AUTO_MODEL_ENABLED
     }
 
     private fun getOrCreateSecretKey(): SecretKey {
@@ -232,6 +254,8 @@ class SecureApiKeyStore(context: Context) {
         const val DEFAULT_MODEL = "gemini-2.5-flash"
         const val DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
         const val DEFAULT_STANDARD_MODEL = "google_translate"
+        const val DEFAULT_LOCAL_MODEL = "local_mlkit"
+        const val DEFAULT_LOCAL_SOURCE_LANG = "en"
         const val DEFAULT_BATCH_DELAY_MS = 1_000L
         const val DEFAULT_BATCH_SIZE = 20
 
@@ -252,6 +276,12 @@ class SecureApiKeyStore(context: Context) {
         private const val KEY_STANDARD_MODEL_IS_FALLBACK = "selected_standard_engine_fallback"
         private const val KEY_STANDARD_AUTO_MODEL_ENABLED = "standard_auto_engine_enabled"
 
+        private const val KEY_LOCAL_SELECTED_MODEL = "selected_local_mode"
+        private const val KEY_LOCAL_MODEL_IS_FALLBACK = "selected_local_mode_fallback"
+        private const val KEY_LOCAL_AUTO_MODEL_ENABLED = "local_auto_mode_enabled"
+        private const val KEY_LOCAL_SOURCE_LANG = "local_source_language"
+        private const val KEY_BUILTIN_RPG_GLOSSARY_ENABLED = "builtin_rpg_glossary_enabled"
+
         private const val KEY_BATCH_DELAY_MS = "batch_delay_ms"
         private const val KEY_BATCH_SIZE = "batch_size"
         private const val KEY_SCRIPT_SETNAME_ENABLED = "script_setname_enabled"
@@ -262,6 +292,7 @@ class SecureApiKeyStore(context: Context) {
             AiProvider.GEMINI -> DEFAULT_MODEL
             AiProvider.OPENAI -> DEFAULT_OPENAI_MODEL
             AiProvider.STANDARD -> DEFAULT_STANDARD_MODEL
+            AiProvider.LOCAL -> DEFAULT_LOCAL_MODEL
         }
     }
 }

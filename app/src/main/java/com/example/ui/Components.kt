@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.FindInPage
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.OfflineBolt
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Translate
@@ -92,6 +93,8 @@ import com.example.R
 import com.example.data.FileQueueEntity
 import com.example.data.FileStatus
 import com.example.data.TargetLanguage
+import com.example.engine.LocalModelState
+import com.example.engine.LocalTranslatorEngine
 import com.example.engine.StandardTranslatorEngine
 import com.example.ui.theme.MonoCodeFamily
 import com.example.ui.theme.StatusCompleted
@@ -149,10 +152,10 @@ fun AppHeader(
                     maxLines = 1
                 )
                 // Full active model/engine name shown without truncation
-                val displayModelLabel = if (!activeProvider.requiresApiKey) {
-                    StandardTranslatorEngine.displayLabelFor(selectedModel)
-                } else {
-                    selectedModel
+                val displayModelLabel = when (activeProvider) {
+                    com.example.data.AiProvider.LOCAL -> LocalTranslatorEngine.displayLabelFor(selectedModel)
+                    com.example.data.AiProvider.STANDARD -> StandardTranslatorEngine.displayLabelFor(selectedModel)
+                    else -> selectedModel
                 }
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     Text(
@@ -186,13 +189,18 @@ fun AppHeader(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
-                    imageVector = if (!activeProvider.requiresApiKey) Icons.Outlined.Translate else Icons.Outlined.Key,
+                    imageVector = when (activeProvider) {
+                        com.example.data.AiProvider.LOCAL -> Icons.Outlined.OfflineBolt
+                        com.example.data.AiProvider.STANDARD -> Icons.Outlined.Translate
+                        else -> Icons.Outlined.Key
+                    },
                     contentDescription = stringResource(R.string.content_desc_api_settings),
                     tint = if (isReady) MaterialTheme.colorScheme.primary else StatusWarning,
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
                     text = when {
+                        activeProvider == com.example.data.AiProvider.LOCAL -> stringResource(R.string.api_key_badge_local)
                         !activeProvider.requiresApiKey -> stringResource(R.string.api_key_badge_free)
                         hasApiKey -> stringResource(R.string.api_key_badge_set_fmt, activeProvider.shortBadge)
                         else -> stringResource(R.string.api_key_badge_missing)
@@ -970,6 +978,14 @@ fun CurrentProgressCard(uiState: TranslatorUiState) {
                 )
             }
 
+            if (uiState.localModelState is LocalModelState.Downloading) {
+                StatusBanner(
+                    icon = Icons.Outlined.OfflineBolt,
+                    text = stringResource(R.string.status_downloading_local_model),
+                    color = MaterialTheme.colorScheme.primary,
+                    bgColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                )
+            }
             if (uiState.isBuildingGlossary) {
                 StatusBanner(
                     icon = Icons.Outlined.Book,

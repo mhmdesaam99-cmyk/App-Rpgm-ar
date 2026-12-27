@@ -6,18 +6,21 @@ import com.example.data.GlossaryEntry
 import com.example.data.GlossaryGender
 import com.example.data.ParseResult
 import com.example.data.TargetLanguage
+import com.example.engine.BuiltInRpgGlossary
 import com.example.engine.EscapeCodeMasker
 import com.example.engine.EscapeCodeValidator
 import com.example.engine.FatalTranslationException
 import com.example.engine.GeminiTranslatorEngine
 import com.example.engine.GlossaryScanPayload
 import com.example.engine.GlossaryTxtParser
+import com.example.engine.LocalTranslatorEngine
 import com.example.engine.OpenAiTranslatorEngine
 import com.example.engine.PlainTextParser
 import com.example.engine.RpgmJsonParser
 import com.example.engine.SafZipManager
 import com.example.engine.StandardTranslatorEngine
 import com.example.engine.TranslationPromptHelper
+import com.google.mlkit.nl.translate.TranslateLanguage
 import com.example.ui.formatArabicEntriesCount
 import com.example.ui.formatArabicFileProgress
 import com.example.ui.formatArabicFilesCount
@@ -1202,12 +1205,19 @@ class RpgmCoreLogicTest {
     }
 
     @Test
-    fun aiProvider_fromRaw_parsesOpenAiAndDefaultsToGemini() {
+    fun aiProvider_fromRaw_parsesAllProvidersAndDefaultsToLocal() {
+        assertEquals(AiProvider.LOCAL, AiProvider.fromRaw("local"))
+        assertEquals(AiProvider.LOCAL, AiProvider.fromRaw("LOCAL"))
+        assertEquals(AiProvider.STANDARD, AiProvider.fromRaw("standard"))
         assertEquals(AiProvider.OPENAI, AiProvider.fromRaw("openai"))
         assertEquals(AiProvider.OPENAI, AiProvider.fromRaw("OPENAI"))
         assertEquals(AiProvider.GEMINI, AiProvider.fromRaw("gemini"))
-        assertEquals(AiProvider.GEMINI, AiProvider.fromRaw("unknown"))
-        assertEquals(AiProvider.GEMINI, AiProvider.fromRaw(null))
+        assertEquals(AiProvider.LOCAL, AiProvider.fromRaw("unknown"))
+        assertEquals(AiProvider.LOCAL, AiProvider.fromRaw(null))
+        assertFalse(AiProvider.LOCAL.requiresApiKey)
+        assertFalse(AiProvider.STANDARD.requiresApiKey)
+        assertTrue(AiProvider.GEMINI.requiresApiKey)
+        assertTrue(AiProvider.OPENAI.requiresApiKey)
     }
 
     @Test
@@ -1746,5 +1756,77 @@ class RpgmCoreLogicTest {
         assertTrue(block.contains("SpecialKey => مفتاح خاص"))
         assertTrue(block.contains("Term140 => مصطلح140"))
         assertFalse(block.contains("Term1 => مصطلح1"))
+    }
+
+    @Test
+    fun builtInRpgGlossary_userEntriesOverrideBuiltInAndToggleWorks() {
+        assertTrue(BuiltInRpgGlossary.entries.size >= 180)
+        val userEntries = listOf(
+            GlossaryEntry("knight", "knight", "فارس الظلام"),
+            GlossaryEntry("Custom Relic", "Custom Relic", "الأثر الفريد")
+        )
+        val merged = BuiltInRpgGlossary.mergeWithUser(userEntries, includeBuiltIn = true)
+        val byKeyLower = merged.associateBy { it.key.lowercase() }
+        assertEquals("فارس الظلام", byKeyLower["knight"]?.arabicName)
+        assertEquals("الأثر الفريد", byKeyLower["custom relic"]?.arabicName)
+        assertEquals("جرعة", byKeyLower["potion"]?.arabicName)
+        assertEquals(1, merged.count { it.key.equals("knight", ignoreCase = true) })
+
+        val userOnly = BuiltInRpgGlossary.mergeWithUser(userEntries, includeBuiltIn = false)
+        assertEquals(2, userOnly.size)
+        assertNull(userOnly.firstOrNull { it.key.equals("potion", ignoreCase = true) })
+    }
+
+    @Test
+    fun localTranslatorEngine_dictOnlyMode_translatesTermsPreservesEscapeCodesZeroNetwork() = runTest {
+        val engine = LocalTranslatorEngine(
+            sourceLangProvider = { "en" },
+            builtInGlossaryEnabledProvider = { true }
+        )
+        val userGlossary = listOf(
+            GlossaryEntry("Fire Sword", "Fire Sword", "نصل اللهب")
+        )
+        val batch = listOf(
+            ExtractedEntry(0, "New Game", emptyList()),
+            ExtractedEntry(1, "\\c[18]\\n[1] Fire Sword", emptyList()),
+            ExtractedEntry(2, "Potion!", emptyList()),
+            ExtractedEntry(3, "UnlistedPhraseXYZ", emptyList())
+        )
+        val result = engine.translateBatchWithFallback(
+            apiKey = "",
+            targetLanguage = TargetLanguage.ARABIC,
+            batch = batch,
+            modelId = LocalTranslatorEngine.MODE_DICT_ONLY,
+            glossary = userGlossary
+        )
+
+        assertEquals("لعبة جديدة", result.translated[0])
+        assertEquals("\\c[18]\\n[1] نصل اللهب", result.translated[1])
+        assertEquals("جرعة!", result.translated[2])
+        assertEquals("UnlistedPhraseXYZ", result.translated[3])
+        assertTrue(result.keptOriginalIds.contains(3))
+        assertTrue(result.escapeMismatchIds.isEmpty())
+    }
+
+    @Test
+    fun localTranslatorEngine_polishArabicTextAndLanguageMappingWorkCleanly() {
+        assertEquals(
+            "مرحباً يا \\n[1]!\nكيف حالك؟...",
+            LocalTranslatorEngine.polishArabicText("مرحباً   يا  \\n[1] !\nكيف  حالك ؟..")
+        )
+        assertEquals(TranslateLanguage.ARABIC, LocalTranslatorEngine.mapLanguageCode("ar"))
+        assertEquals(TranslateLanguage.ENGLISH, LocalTranslatorEngine.mapLanguageCode("en"))
+        assertEquals(TranslateLanguage.SPANISH, LocalTranslatorEngine.mapLanguageCode("es"))
+        assertEquals(TranslateLanguage.FRENCH, LocalTranslatorEngine.mapLanguageCode("fr"))
+        assertEquals(TranslateLanguage.GERMAN, LocalTranslatorEngine.mapLanguageCode("de"))
+        assertEquals(TranslateLanguage.RUSSIAN, LocalTranslatorEngine.mapLanguageCode("ru"))
+        assertEquals(TranslateLanguage.TURKISH, LocalTranslatorEngine.mapLanguageCode("tr"))
+        assertEquals(TranslateLanguage.JAPANESE, LocalTranslatorEngine.mapLanguageCode("ja"))
+        assertEquals(TranslateLanguage.KOREAN, LocalTranslatorEngine.mapLanguageCode("ko"))
+        assertEquals(TranslateLanguage.CHINESE, LocalTranslatorEngine.mapLanguageCode("zh"))
+        assertEquals(TranslateLanguage.ENGLISH, LocalTranslatorEngine.mapLanguageCode("unknown"))
+        TargetLanguage.entries.forEach { lang ->
+            assertTrue(LocalTranslatorEngine.mapLanguageCode(lang.code).isNotBlank())
+        }
     }
 }

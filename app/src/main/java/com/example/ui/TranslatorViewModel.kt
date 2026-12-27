@@ -21,6 +21,8 @@ import com.example.data.SessionMetaEntity
 import com.example.data.TargetLanguage
 import com.example.engine.GeminiTranslatorEngine
 import com.example.engine.GlossaryTxtParser
+import com.example.engine.LocalModelState
+import com.example.engine.LocalTranslatorEngine
 import com.example.engine.PlainTextParser
 import com.example.engine.RpgmJsonParser
 import com.example.engine.SafZipManager
@@ -61,15 +63,20 @@ data class TranslatorUiState(
     val isExportingZip: Boolean = false,
     val activeFilePath: String? = null,
     val rateLimitWaitSeconds: Long? = null,
-    val activeProvider: AiProvider = AiProvider.GEMINI,
+    val activeProvider: AiProvider = AiProvider.LOCAL,
     val hasGeminiKey: Boolean = false,
     val hasOpenAiKey: Boolean = false,
     val hasApiKey: Boolean = false,
-    val selectedModel: String = SecureApiKeyStore.DEFAULT_MODEL,
+    val selectedModel: String = SecureApiKeyStore.DEFAULT_LOCAL_MODEL,
     val autoModelEnabled: Boolean = true,
-    val availableModels: List<String> = GeminiTranslatorEngine.DEFAULT_MODEL_CHAIN,
+    val availableModels: List<String> = LocalTranslatorEngine.DEFAULT_MODE_CHAIN,
     val isModelFallback: Boolean = false,
     val isRefreshingModel: Boolean = false,
+    val localSourceLanguage: String = SecureApiKeyStore.DEFAULT_LOCAL_SOURCE_LANG,
+    val builtInRpgGlossaryEnabled: Boolean = true,
+    val localModelState: LocalModelState = LocalModelState.Unknown,
+    val showLocalModelPromptDialog: Boolean = false,
+    val pendingLocalRetryFilePath: String? = null,
     val batchDelayMs: Long = SecureApiKeyStore.DEFAULT_BATCH_DELAY_MS,
     val batchSize: Int = SecureApiKeyStore.DEFAULT_BATCH_SIZE,
     val scriptSetNameEnabled: Boolean = false,
@@ -161,6 +168,8 @@ class TranslatorViewModel(
             autoModelEnabled = apiKeyStore.isAutoModelEnabled(initialProvider),
             availableModels = AppRuntime.defaultModelsFor(initialProvider),
             isModelFallback = apiKeyStore.isModelFallback(initialProvider),
+            localSourceLanguage = apiKeyStore.getLocalSourceLanguage(),
+            builtInRpgGlossaryEnabled = apiKeyStore.isBuiltInRpgGlossaryEnabled(),
             batchDelayMs = apiKeyStore.getBatchDelayMs(),
             batchSize = apiKeyStore.getBatchSize(),
             scriptSetNameEnabled = apiKeyStore.isScriptSetNameEnabled(),
@@ -178,6 +187,7 @@ class TranslatorViewModel(
     init {
         observeState()
         observeServiceMessages()
+        refreshLocalModelStatus()
     }
 
     private fun observeServiceMessages() {
@@ -322,7 +332,7 @@ class TranslatorViewModel(
         val hasSelected = when (provider) {
             AiProvider.GEMINI -> hasGemini
             AiProvider.OPENAI -> hasOpenAi
-            AiProvider.STANDARD -> true
+            AiProvider.STANDARD, AiProvider.LOCAL -> true
         }
         val selectedModel = apiKeyStore.getSelectedModel(provider)
         val autoMode = apiKeyStore.isAutoModelEnabled(provider)
@@ -351,6 +361,9 @@ class TranslatorViewModel(
             )
         }
         AppRuntime.appendLog(LogLevel.INFO, "النظام", "تم تبديل المزوّد إلى: ${provider.displayName}")
+        if (provider == AiProvider.LOCAL) {
+            refreshLocalModelStatus()
+        }
     }
 
     fun saveApiKey(provider: AiProvider, rawKey: String) {
@@ -364,7 +377,7 @@ class TranslatorViewModel(
             val saved = when (provider) {
                 AiProvider.GEMINI -> hasGemini
                 AiProvider.OPENAI -> hasOpenAi
-                AiProvider.STANDARD -> true
+                AiProvider.STANDARD, AiProvider.LOCAL -> true
             }
             val selectedModel = apiKeyStore.getSelectedModel(provider)
             val autoMode = apiKeyStore.isAutoModelEnabled(provider)
@@ -393,7 +406,9 @@ class TranslatorViewModel(
                     showApiKeySheet = false
                 )
             }
-            if (!provider.requiresApiKey) {
+            if (provider == AiProvider.LOCAL) {
+                emitMessage("تم تفعيل المترجم المحلي المستقل داخل التطبيق")
+            } else if (!provider.requiresApiKey) {
                 emitMessage("تم تفعيل المترجم القياسي المجاني (بدون AI)")
             } else if (saved) {
                 emitMessage("تم حفظ مفتاح ${provider.shortBadge} بنجاح")
@@ -417,7 +432,7 @@ class TranslatorViewModel(
         val activeHasKey = when (active) {
             AiProvider.GEMINI -> hasGemini
             AiProvider.OPENAI -> hasOpenAi
-            AiProvider.STANDARD -> true
+            AiProvider.STANDARD, AiProvider.LOCAL -> true
         }
         _uiState.update {
             it.copy(
@@ -595,6 +610,147 @@ class TranslatorViewModel(
     fun setTargetLanguage(language: TargetLanguage) {
         viewModelScope.launch {
             repository.updateTargetLanguage(language.code)
+            refreshLocalModelStatus(targetOverride = language.code)
+        }
+    }
+
+    fun selectLocalSourceLanguage(code: String) {
+        apiKeyStore.saveLocalSourceLanguage(code)
+        val clean = apiKeyStore.getLocalSourceLanguage()
+        _uiState.update { it.copy(localSourceLanguage = clean) }
+        AppRuntime.appendLog(
+            LogLevel.INFO,
+            "محلي",
+            "تم تحديد لغة المصدر للمترجم المحلي: ${LocalTranslatorEngine.sourceLanguageLabel(clean)}"
+        )
+        refreshLocalModelStatus(sourceOverride = clean)
+    }
+
+    fun setBuiltInRpgGlossaryEnabled(enabled: Boolean) {
+        apiKeyStore.setBuiltInRpgGlossaryEnabled(enabled)
+        _uiState.update { it.copy(builtInRpgGlossaryEnabled = enabled) }
+        AppRuntime.appendLog(
+            LogLevel.INFO,
+            "محلي",
+            if (enabled) "تم تفعيل قاموس RPG المدمج (${com.example.engine.BuiltInRpgGlossary.entries.size} مصطلح)."
+            else "تم تعطيل قاموس RPG المدمج — سيعتمد على قاموسك المرفوع فقط."
+        )
+    }
+
+    fun refreshLocalModelStatus(
+        sourceOverride: String? = null,
+        targetOverride: String? = null
+    ) {
+        val src = sourceOverride ?: apiKeyStore.getLocalSourceLanguage()
+        val dst = targetOverride ?: _uiState.value.currentLanguage.code
+        viewModelScope.launch {
+            val downloaded = withContext(Dispatchers.IO) {
+                AppRuntime.localEngine.isModelDownloaded(src, dst)
+            }
+            _uiState.update { current ->
+                if (current.localModelState is LocalModelState.Downloading) current
+                else current.copy(
+                    localModelState = if (downloaded) LocalModelState.Downloaded else LocalModelState.NotDownloaded
+                )
+            }
+        }
+    }
+
+    fun downloadLocalModel(startAfter: Boolean = false) {
+        val src = apiKeyStore.getLocalSourceLanguage()
+        val dst = _uiState.value.currentLanguage.code
+        val pendingRetry = _uiState.value.pendingLocalRetryFilePath
+        _uiState.update {
+            it.copy(
+                localModelState = LocalModelState.Downloading,
+                showLocalModelPromptDialog = false
+            )
+        }
+        AppRuntime.appendLog(
+            LogLevel.INFO,
+            "محلي",
+            "جاري تحميل حزمة اللغة المحلية (${src.uppercase()} ← ${dst.uppercase()})…"
+        )
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                AppRuntime.localEngine.downloadModel(src, dst)
+            }
+            if (result.isSuccess) {
+                _uiState.update {
+                    it.copy(
+                        localModelState = LocalModelState.Downloaded,
+                        pendingLocalRetryFilePath = null
+                    )
+                }
+                AppRuntime.appendLog(
+                    LogLevel.INFO,
+                    "محلي",
+                    "تم تحميل حزمة اللغة المحلية بنجاح — تعمل الآن بدون إنترنت."
+                )
+                emitMessage("تم تحميل حزمة اللغة المحلية بنجاح! جاهزة للعمل بدون إنترنت.")
+                if (startAfter) {
+                    if (!pendingRetry.isNullOrBlank()) {
+                        TranslationForegroundService.retryFile(appContext, pendingRetry)
+                    } else if (_uiState.value.selectedFilesCount > 0) {
+                        TranslationForegroundService.startAll(appContext)
+                    }
+                }
+            } else {
+                val reason = result.exceptionOrNull()?.localizedMessage ?: "تأكد من الاتصال بالإنترنت"
+                _uiState.update {
+                    it.copy(
+                        localModelState = LocalModelState.Error(reason),
+                        pendingLocalRetryFilePath = null
+                    )
+                }
+                AppRuntime.appendLog(LogLevel.ERROR, "محلي", "فشل تحميل حزمة اللغة: $reason")
+                emitMessage("تعذر تحميل حزمة اللغة المحلية: $reason")
+            }
+        }
+    }
+
+    fun deleteLocalModel() {
+        val src = apiKeyStore.getLocalSourceLanguage()
+        val dst = _uiState.value.currentLanguage.code
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                AppRuntime.localEngine.deleteModel(src, dst)
+            }
+            if (result.isSuccess) {
+                _uiState.update { it.copy(localModelState = LocalModelState.NotDownloaded) }
+                AppRuntime.appendLog(LogLevel.INFO, "محلي", "تم حذف حزمة اللغة المحلية لتوفير المساحة.")
+                emitMessage("تم حذف حزمة اللغة المحلية")
+            } else {
+                val reason = result.exceptionOrNull()?.localizedMessage ?: "خطأ غير معروف"
+                emitMessage("تعذر حذف حزمة اللغة: $reason")
+            }
+        }
+    }
+
+    fun dismissLocalModelPrompt() {
+        _uiState.update {
+            it.copy(
+                showLocalModelPromptDialog = false,
+                pendingLocalRetryFilePath = null
+            )
+        }
+    }
+
+    fun confirmStartWithDictOnly() {
+        val pendingRetry = _uiState.value.pendingLocalRetryFilePath
+        selectManualModel(LocalTranslatorEngine.MODE_DICT_ONLY, AiProvider.LOCAL)
+        _uiState.update {
+            it.copy(
+                selectedModel = LocalTranslatorEngine.MODE_DICT_ONLY,
+                autoModelEnabled = false,
+                showLocalModelPromptDialog = false,
+                pendingLocalRetryFilePath = null
+            )
+        }
+        if (!pendingRetry.isNullOrBlank()) {
+            TranslationForegroundService.retryFile(appContext, pendingRetry)
+        } else if (_uiState.value.selectedFilesCount > 0) {
+            TranslationForegroundService.startAll(appContext)
         }
     }
 
@@ -833,6 +989,10 @@ class TranslatorViewModel(
             emitMessage("يرجى تحديد ملف واحد على الأقل قبل بدء التعريب.")
             return
         }
+        if (provider == AiProvider.LOCAL && needsLocalModelDownload()) {
+            checkLocalModelThenRun(retryFilePath = null)
+            return
+        }
         TranslationForegroundService.startAll(appContext)
     }
 
@@ -847,7 +1007,47 @@ class TranslatorViewModel(
             emitMessage("يرجى إدخال مفتاح ${provider.displayName} API أولاً.")
             return
         }
+        if (provider == AiProvider.LOCAL && needsLocalModelDownload()) {
+            checkLocalModelThenRun(retryFilePath = filePath)
+            return
+        }
         TranslationForegroundService.retryFile(appContext, filePath)
+    }
+
+    private fun needsLocalModelDownload(): Boolean {
+        val mode = apiKeyStore.getSelectedModel(AiProvider.LOCAL)
+        val autoMode = apiKeyStore.isAutoModelEnabled(AiProvider.LOCAL)
+        val effectiveMode = if (autoMode) LocalTranslatorEngine.MODE_MLKIT else mode
+        if (effectiveMode == LocalTranslatorEngine.MODE_DICT_ONLY) return false
+        val src = apiKeyStore.getLocalSourceLanguage()
+        val dst = _uiState.value.currentLanguage.code
+        return LocalTranslatorEngine.mapLanguageCode(src) != LocalTranslatorEngine.mapLanguageCode(dst)
+    }
+
+    private fun checkLocalModelThenRun(retryFilePath: String?) {
+        val src = apiKeyStore.getLocalSourceLanguage()
+        val dst = _uiState.value.currentLanguage.code
+        viewModelScope.launch {
+            val downloaded = withContext(Dispatchers.IO) {
+                AppRuntime.localEngine.isModelDownloaded(src, dst)
+            }
+            if (downloaded) {
+                _uiState.update { it.copy(localModelState = LocalModelState.Downloaded) }
+                if (!retryFilePath.isNullOrBlank()) {
+                    TranslationForegroundService.retryFile(appContext, retryFilePath)
+                } else {
+                    TranslationForegroundService.startAll(appContext)
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        localModelState = LocalModelState.NotDownloaded,
+                        showLocalModelPromptDialog = true,
+                        pendingLocalRetryFilePath = retryFilePath
+                    )
+                }
+            }
+        }
     }
 
     fun exportSingleFile(entity: FileQueueEntity, destUri: Uri) {
