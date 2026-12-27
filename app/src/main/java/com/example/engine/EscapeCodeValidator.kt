@@ -39,10 +39,11 @@ object EscapeCodeValidator {
             "|%\\d+"
     )
 
-    fun extractTokenCounts(text: String): Map<String, Int> {
+    fun extractTokenCounts(text: String, ignoreCase: Boolean = false): Map<String, Int> {
         val counts = linkedMapOf<String, Int>()
         fun bump(token: String) {
-            counts[token] = (counts[token] ?: 0) + 1
+            val normalized = if (ignoreCase) token.lowercase() else token
+            counts[normalized] = (counts[normalized] ?: 0) + 1
         }
 
         // Track name-box wrappers separately so plain role names inside \n<Mercenary> can translate
@@ -65,9 +66,9 @@ object EscapeCodeValidator {
         return counts
     }
 
-    fun validate(source: String, translated: String): ValidationResult {
-        val srcCounts = extractTokenCounts(source)
-        val outCounts = extractTokenCounts(translated)
+    fun validate(source: String, translated: String, ignoreCase: Boolean = false): ValidationResult {
+        val srcCounts = extractTokenCounts(source, ignoreCase)
+        val outCounts = extractTokenCounts(translated, ignoreCase)
 
         val missing = linkedMapOf<String, Int>()
         val extra = linkedMapOf<String, Int>()

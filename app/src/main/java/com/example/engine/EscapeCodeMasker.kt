@@ -29,13 +29,14 @@ object EscapeCodeMasker {
     }
 
     // Ordered from most specific (multi-character tags) to simplest symbol codes
-    private val CONTROL_CODE_REGEX = Regex(
+    internal const val SEGMENT_CONTROL_CODE_PATTERN =
         """\\[nN](?:[dDtTaAgGpP])?<[^>]*>""" +
             """|\\[a-zA-Z]+\[[^\]]*]""" +
             """|\\(?:fi|fb|fr|fn|fs|auto|nw|nc)(?![a-zA-Z])""" +
             """|\\[{}.!|<>^$*#\\]""" +
             """|%[0-9]+"""
-    )
+
+    private val CONTROL_CODE_REGEX = Regex(SEGMENT_CONTROL_CODE_PATTERN)
 
     // Tolerates whitespace/casing artifacts that non-AI translators occasionally inject
     private val RESTORE_TOKEN_REGEX = Regex("""@\s*@\s*(\d+)\s*@\s*@""")

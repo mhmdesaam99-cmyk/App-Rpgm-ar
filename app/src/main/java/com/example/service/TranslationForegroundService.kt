@@ -132,6 +132,7 @@ class TranslationForegroundService : Service() {
         if (activeJob?.isActive == true) return
 
         val repository = AppRuntime.getRepository(applicationContext)
+        AppRuntime.getLocalQualityRepository(applicationContext)
         val apiKeyStore = AppRuntime.getApiKeyStore(applicationContext)
         val provider = apiKeyStore.getActiveProvider()
         val engine = AppRuntime.engineFor(provider)
@@ -144,6 +145,9 @@ class TranslationForegroundService : Service() {
             return
         }
 
+        if (provider == AiProvider.LOCAL) {
+            AppRuntime.resetLocalStats()
+        }
         AppRuntime.updateSnapshot {
             it.copy(
                 isRunning = true,
@@ -569,10 +573,18 @@ class TranslationForegroundService : Service() {
                 checkpoint = checkpoint,
                 checkpointRef = latestCheckpointRef
             )
+            val localSnap = AppRuntime.snapshot.value
+            val breakdownSuffix = if (provider == AiProvider.LOCAL &&
+                (localSnap.tmHits > 0 || localSnap.dictHits > 0 || localSnap.engineHits > 0)
+            ) {
+                " [ذاكرة: ${localSnap.tmHits} · قاموس: ${localSnap.dictHits} · محرك: ${localSnap.engineHits}]"
+            } else {
+                ""
+            }
             AppRuntime.appendLog(
                 LogLevel.INFO,
                 entity.fileName,
-                "اكتملت الترجمة (${checkpoint.translatedMap.size}/${entries.size})" +
+                "اكتملت الترجمة (${checkpoint.translatedMap.size}/${entries.size})$breakdownSuffix" +
                     if (checkpoint.warningIds.isNotEmpty()) " مع ${checkpoint.warningIds.size} تنبيه." else "."
             )
 

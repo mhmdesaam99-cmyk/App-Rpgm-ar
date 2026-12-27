@@ -196,6 +196,36 @@ class SecureApiKeyStore(context: Context) {
             .commit()
     }
 
+    fun isLocalSmartSplitEnabled(): Boolean =
+        prefs.getBoolean(KEY_LOCAL_SMART_SPLIT_ENABLED, true)
+
+    fun setLocalSmartSplitEnabled(enabled: Boolean) {
+        prefs.edit()
+            .putBoolean(KEY_LOCAL_SMART_SPLIT_ENABLED, enabled)
+            .commit()
+    }
+
+    fun isLocalArabicRefinerEnabled(): Boolean =
+        prefs.getBoolean(KEY_LOCAL_ARABIC_REFINER_ENABLED, true)
+
+    fun setLocalArabicRefinerEnabled(enabled: Boolean) {
+        prefs.edit()
+            .putBoolean(KEY_LOCAL_ARABIC_REFINER_ENABLED, enabled)
+            .commit()
+    }
+
+    fun isLocalTmEnabled(): Boolean =
+        prefs.getBoolean(KEY_LOCAL_TM_ENABLED, true)
+
+    fun setLocalTmEnabled(enabled: Boolean) {
+        prefs.edit()
+            .putBoolean(KEY_LOCAL_TM_ENABLED, enabled)
+            .commit()
+    }
+
+    fun getLocalTmScope(): String =
+        prefs.getString(KEY_LOCAL_TM_SCOPE, DEFAULT_LOCAL_TM_SCOPE).orEmpty().ifBlank { DEFAULT_LOCAL_TM_SCOPE }
+
     private fun keyPrefsFor(provider: AiProvider): Pair<String, String> = when (provider) {
         AiProvider.GEMINI -> KEY_CIPHERTEXT to KEY_IV
         AiProvider.OPENAI -> KEY_OPENAI_CIPHERTEXT to KEY_OPENAI_IV
@@ -281,6 +311,11 @@ class SecureApiKeyStore(context: Context) {
         private const val KEY_LOCAL_AUTO_MODEL_ENABLED = "local_auto_mode_enabled"
         private const val KEY_LOCAL_SOURCE_LANG = "local_source_language"
         private const val KEY_BUILTIN_RPG_GLOSSARY_ENABLED = "builtin_rpg_glossary_enabled"
+        private const val KEY_LOCAL_SMART_SPLIT_ENABLED = "local_smart_split_enabled"
+        private const val KEY_LOCAL_ARABIC_REFINER_ENABLED = "local_arabic_refiner_enabled"
+        private const val KEY_LOCAL_TM_ENABLED = "local_tm_enabled"
+        private const val KEY_LOCAL_TM_SCOPE = "local_tm_scope"
+        const val DEFAULT_LOCAL_TM_SCOPE = "global"
 
         private const val KEY_BATCH_DELAY_MS = "batch_delay_ms"
         private const val KEY_BATCH_SIZE = "batch_size"

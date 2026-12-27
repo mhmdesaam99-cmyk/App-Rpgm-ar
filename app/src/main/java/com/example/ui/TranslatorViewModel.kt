@@ -16,14 +16,20 @@ import com.example.data.ImportedFileOutcome
 import com.example.data.ImportedFilePayload
 import com.example.data.LogLevel
 import com.example.data.ParseResult
+import com.example.data.PostRuleImportPreview
+import com.example.data.ReviewEditUndoRecord
+import com.example.data.ReviewItem
 import com.example.data.SecureApiKeyStore
 import com.example.data.SessionMetaEntity
 import com.example.data.TargetLanguage
+import com.example.data.TmOrigin
 import com.example.engine.GeminiTranslatorEngine
 import com.example.engine.GlossaryTxtParser
 import com.example.engine.LocalModelState
 import com.example.engine.LocalTranslatorEngine
 import com.example.engine.PlainTextParser
+import com.example.engine.PostCorrectionRule
+import com.example.engine.PostCorrectionRules
 import com.example.engine.RpgmJsonParser
 import com.example.engine.SafZipManager
 import com.example.service.AppRuntime
@@ -84,7 +90,23 @@ data class TranslatorUiState(
     val autoGlossaryEnabled: Boolean = true,
     val showApiKeySheet: Boolean = false,
     val showResetDialog: Boolean = false,
-    val editingGlossaryEntry: GlossaryEntry? = null
+    val editingGlossaryEntry: GlossaryEntry? = null,
+    val tmHits: Int = 0,
+    val dictHits: Int = 0,
+    val engineHits: Int = 0,
+    val localWarningCount: Int = 0,
+    val localSmartSplitEnabled: Boolean = true,
+    val localArabicRefinerEnabled: Boolean = true,
+    val localTmEnabled: Boolean = true,
+    val tmCount: Int = 0,
+    val postRules: List<PostCorrectionRule> = emptyList(),
+    val postRulesImportPreview: PostRuleImportPreview? = null,
+    val pendingTmImportUri: Uri? = null,
+    val reviewFile: FileQueueEntity? = null,
+    val reviewItems: List<ReviewItem> = emptyList(),
+    val reviewLoading: Boolean = false,
+    val reviewError: String? = null,
+    val reviewUndoCount: Int = 0
 ) {
     val completedCount: Int
         get() = files.count { FileStatus.fromRaw(it.status) == FileStatus.COMPLETED }
@@ -153,8 +175,12 @@ class TranslatorViewModel(
 ) : ViewModel() {
 
     private val repository = AppRuntime.getRepository(appContext)
+    private val localQualityRepo = AppRuntime.getLocalQualityRepository(appContext)
     private val apiKeyStore = AppRuntime.getApiKeyStore(appContext)
     private val translatorEngine = AppRuntime.translatorEngine
+
+    private val reviewUndoStack = ArrayDeque<ReviewEditUndoRecord>()
+    private var reviewExpectedSha256: String? = null
 
     private val initialProvider = apiKeyStore.getActiveProvider()
 
@@ -170,6 +196,9 @@ class TranslatorViewModel(
             isModelFallback = apiKeyStore.isModelFallback(initialProvider),
             localSourceLanguage = apiKeyStore.getLocalSourceLanguage(),
             builtInRpgGlossaryEnabled = apiKeyStore.isBuiltInRpgGlossaryEnabled(),
+            localSmartSplitEnabled = apiKeyStore.isLocalSmartSplitEnabled(),
+            localArabicRefinerEnabled = apiKeyStore.isLocalArabicRefinerEnabled(),
+            localTmEnabled = apiKeyStore.isLocalTmEnabled(),
             batchDelayMs = apiKeyStore.getBatchDelayMs(),
             batchSize = apiKeyStore.getBatchSize(),
             scriptSetNameEnabled = apiKeyStore.isScriptSetNameEnabled(),
@@ -186,8 +215,22 @@ class TranslatorViewModel(
 
     init {
         observeState()
+        observeLocalQualityAssets()
         observeServiceMessages()
         refreshLocalModelStatus()
+    }
+
+    private fun observeLocalQualityAssets() {
+        viewModelScope.launch {
+            localQualityRepo.tmCountFlow.collect { count ->
+                _uiState.update { it.copy(tmCount = count) }
+            }
+        }
+        viewModelScope.launch {
+            localQualityRepo.postRulesFlow.collect { rules ->
+                _uiState.update { it.copy(postRules = rules) }
+            }
+        }
     }
 
     private fun observeServiceMessages() {
@@ -238,7 +281,11 @@ class TranslatorViewModel(
                             selectedModel = runtime.selectedModel,
                             autoModelEnabled = runtime.autoModelEnabled,
                             availableModels = runtime.availableModels,
-                            isModelFallback = runtime.isModelFallback
+                            isModelFallback = runtime.isModelFallback,
+                            tmHits = runtime.tmHits,
+                            dictHits = runtime.dictHits,
+                            engineHits = runtime.engineHits,
+                            localWarningCount = runtime.localWarningCount
                         )
                     }
                 } else {
@@ -265,7 +312,11 @@ class TranslatorViewModel(
                             selectedModel = runtime.selectedModel,
                             autoModelEnabled = runtime.autoModelEnabled,
                             availableModels = runtime.availableModels,
-                            isModelFallback = runtime.isModelFallback
+                            isModelFallback = runtime.isModelFallback,
+                            tmHits = runtime.tmHits,
+                            dictHits = runtime.dictHits,
+                            engineHits = runtime.engineHits,
+                            localWarningCount = runtime.localWarningCount
                         )
                     }
                 }
@@ -1077,6 +1128,304 @@ class TranslatorViewModel(
                 emitMessage("تعذر إنشاء ملف ZIP، يرجى المحاولة مجدداً.")
             } finally {
                 _uiState.update { it.copy(isExportingZip = false) }
+            }
+        }
+    }
+
+    // --- Gen-2 Local Quality Controls, TM Backup & Post-Correction Rules ---
+
+    fun setLocalSmartSplitEnabled(enabled: Boolean) {
+        apiKeyStore.setLocalSmartSplitEnabled(enabled)
+        _uiState.update { it.copy(localSmartSplitEnabled = enabled) }
+    }
+
+    fun setLocalArabicRefinerEnabled(enabled: Boolean) {
+        apiKeyStore.setLocalArabicRefinerEnabled(enabled)
+        _uiState.update { it.copy(localArabicRefinerEnabled = enabled) }
+    }
+
+    fun setLocalTmEnabled(enabled: Boolean) {
+        apiKeyStore.setLocalTmEnabled(enabled)
+        _uiState.update { it.copy(localTmEnabled = enabled) }
+    }
+
+    fun exportTmToUri(destUri: Uri) {
+        viewModelScope.launch {
+            try {
+                val tsv = localQualityRepo.exportTmToTsvTxt()
+                SafZipManager.writeBytesToUri(appContext, destUri, tsv.toByteArray(Charsets.UTF_8))
+                emitMessage("تم تصدير ذاكرة الترجمة بنجاح")
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed exporting TM", e)
+                emitMessage("تعذر تصدير ذاكرة الترجمة.")
+            }
+        }
+    }
+
+    fun requestTmImportFromUri(uri: Uri) {
+        _uiState.update { it.copy(pendingTmImportUri = uri) }
+    }
+
+    fun dismissTmImportDialog() {
+        _uiState.update { it.copy(pendingTmImportUri = null) }
+    }
+
+    fun confirmTmImport(replaceUserEdited: Boolean) {
+        val uri = _uiState.value.pendingTmImportUri ?: return
+        _uiState.update { it.copy(pendingTmImportUri = null) }
+        viewModelScope.launch {
+            try {
+                val raw = withContext(Dispatchers.IO) {
+                    appContext.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                        ?: throw IllegalStateException("تعذر قراءة الملف المحدد")
+                }
+                val result = localQualityRepo.importTmFromTsvTxt(
+                    rawText = raw,
+                    sourceLang = apiKeyStore.getLocalSourceLanguage(),
+                    targetLang = _uiState.value.currentLanguage.code,
+                    replaceUserEdited = replaceUserEdited
+                )
+                val skipNote = if (result.skippedUserEditedCount > 0) {
+                    " (تم الحفاظ على ${result.skippedUserEditedCount} تعديلاً يدوياً)"
+                } else {
+                    ""
+                }
+                emitMessage("تم استيراد ${result.importedCount} عبارة$skipNote")
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed importing TM", e)
+                emitMessage("تعذر استيراد ذاكرة الترجمة، تأكد أنه ملف نصي UTF-8.")
+            }
+        }
+    }
+
+    fun clearTm() {
+        viewModelScope.launch {
+            localQualityRepo.clearTm()
+            emitMessage("تم مسح ذاكرة الترجمة بالكامل")
+        }
+    }
+
+    fun preparePostRulesImport(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val raw = withContext(Dispatchers.IO) {
+                    appContext.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                        ?: throw IllegalStateException("تعذر قراءة الملف المحدد")
+                }
+                val existing = localQualityRepo.getRulesSnapshot()
+                val parseResult = withContext(Dispatchers.Default) {
+                    PostCorrectionRules.parseTxt(raw, existing)
+                }
+                if (parseResult.rules.isEmpty()) {
+                    emitMessage("لم يتم العثور على قواعد صالحة (استخدم صيغة: خطأ = صواب).")
+                    return@launch
+                }
+                // Count affected entries across currently translated checkpoints for preview
+                val previewAffected = withContext(Dispatchers.IO) {
+                    val sampleTexts = mutableListOf<String>()
+                    val allFiles = repository.getAllFiles().filter { it.checkpointFileRef != null }
+                    for (file in allFiles.take(10)) {
+                        val ckpt = repository.readCheckpoint(file.checkpointFileRef)
+                        sampleTexts.addAll(ckpt.translatedMap.values)
+                        if (sampleTexts.size >= 5_000) break
+                    }
+                    PostCorrectionRules.countAffectedEntries(sampleTexts.take(5_000), parseResult.rules)
+                }
+                _uiState.update {
+                    it.copy(
+                        postRulesImportPreview = PostRuleImportPreview(
+                            rules = parseResult.rules,
+                            skippedLines = parseResult.skippedLines,
+                            conflicts = parseResult.conflicts,
+                            affectedEntriesCount = previewAffected,
+                            previewFileName = uri.lastPathSegment
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed parsing post-correction rules", e)
+                emitMessage("تعذر قراءة ملف قواعد التصحيح.")
+            }
+        }
+    }
+
+    fun dismissPostRulesPreview() {
+        _uiState.update { it.copy(postRulesImportPreview = null) }
+    }
+
+    fun confirmApplyPostRules() {
+        val preview = _uiState.value.postRulesImportPreview ?: return
+        _uiState.update { it.copy(postRulesImportPreview = null) }
+        viewModelScope.launch {
+            val merged = PostCorrectionRules.mergeRules(localQualityRepo.getRulesSnapshot(), preview.rules)
+            localQualityRepo.savePostCorrectionRules(merged)
+            emitMessage("تم تفعيل ${preview.rules.size} قاعدة (الإجمالي: ${merged.size})")
+        }
+    }
+
+    fun togglePostRule(ruleId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            localQualityRepo.togglePostCorrectionRule(ruleId, enabled)
+        }
+    }
+
+    fun deletePostRule(ruleId: String) {
+        viewModelScope.launch {
+            localQualityRepo.deletePostCorrectionRule(ruleId)
+        }
+    }
+
+    fun clearPostRules() {
+        viewModelScope.launch {
+            localQualityRepo.clearPostCorrectionRules()
+            emitMessage("تم مسح قواعد التصحيح")
+        }
+    }
+
+    // --- Review & Edit Screen ---
+
+    fun openReviewForFile(entity: FileQueueEntity) {
+        reviewUndoStack.clear()
+        reviewExpectedSha256 = null
+        _uiState.update {
+            it.copy(
+                reviewFile = entity,
+                reviewItems = emptyList(),
+                reviewLoading = true,
+                reviewError = null,
+                reviewUndoCount = 0
+            )
+        }
+        viewModelScope.launch {
+            val result = repository.loadFileReviewItems(entity, apiKeyStore.isScriptSetNameEnabled())
+            reviewExpectedSha256 = result.originalSha256.ifBlank { null }
+            _uiState.update {
+                it.copy(
+                    reviewLoading = false,
+                    reviewItems = result.items,
+                    reviewError = result.errorMessage
+                )
+            }
+        }
+    }
+
+    fun closeReviewScreen() {
+        reviewUndoStack.clear()
+        reviewExpectedSha256 = null
+        _uiState.update {
+            it.copy(
+                reviewFile = null,
+                reviewItems = emptyList(),
+                reviewLoading = false,
+                reviewError = null,
+                reviewUndoCount = 0
+            )
+        }
+    }
+
+    fun saveReviewedEdit(entryId: Int, newText: String, restoreAutoOriginal: Boolean) {
+        val file = _uiState.value.reviewFile ?: return
+        val currentItems = _uiState.value.reviewItems
+        val existing = currentItems.firstOrNull { it.id == entryId } ?: return
+        if (existing.currentText == newText && !restoreAutoOriginal) return
+
+        viewModelScope.launch {
+            val latestEntity = repository.getFileByPath(file.filePath) ?: file
+            val saveResult = repository.saveReviewedEntryEdit(
+                entity = latestEntity,
+                entryId = entryId,
+                newText = newText,
+                includeSetName = apiKeyStore.isScriptSetNameEnabled(),
+                expectedOriginalSha256 = reviewExpectedSha256,
+                markAsUserEdited = !restoreAutoOriginal
+            )
+            saveResult.onSuccess { checkpoint ->
+                // Maintain 20-step undo history
+                if (reviewUndoStack.size >= 20) reviewUndoStack.removeFirst()
+                reviewUndoStack.addLast(
+                    ReviewEditUndoRecord(
+                        entryId = entryId,
+                        previousText = existing.currentText,
+                        previousHadWarning = existing.hasWarning,
+                        previousUserEdited = existing.isUserEdited
+                    )
+                )
+                if (!restoreAutoOriginal) {
+                    localQualityRepo.saveTmEntry(
+                        sourceLang = apiKeyStore.getLocalSourceLanguage(),
+                        targetLang = _uiState.value.currentLanguage.code,
+                        originalText = existing.sourceText,
+                        translation = newText,
+                        origin = TmOrigin.USER_EDITED,
+                        allowOverwriteUserEdited = true
+                    )
+                }
+                val updatedItems = currentItems.map { item ->
+                    if (item.id != entryId) item
+                    else item.copy(
+                        currentText = newText,
+                        hasWarning = entryId in checkpoint.warningIds,
+                        isUserEdited = !restoreAutoOriginal,
+                        isUntranslated = false,
+                        isSuspicious = PostCorrectionRules.isSuspiciousLiteral(item.sourceText, newText)
+                    )
+                }
+                val refreshedEntity = repository.getFileByPath(file.filePath) ?: latestEntity
+                _uiState.update {
+                    it.copy(
+                        reviewFile = refreshedEntity,
+                        reviewItems = updatedItems,
+                        reviewUndoCount = reviewUndoStack.size
+                    )
+                }
+                emitMessage(
+                    if (restoreAutoOriginal) "تمت استعادة الأصل المترجم آلياً وتحديث الملف"
+                    else "تم الحفظ وتحديث الملف وذاكرة الترجمة"
+                )
+            }.onFailure { err ->
+                emitMessage(err.message ?: "تعذر حفظ التعديل.")
+            }
+        }
+    }
+
+    fun undoLastReviewEdit() {
+        val file = _uiState.value.reviewFile ?: return
+        val record = reviewUndoStack.removeLastOrNull() ?: return
+        val currentItems = _uiState.value.reviewItems
+        val existing = currentItems.firstOrNull { it.id == record.entryId } ?: return
+
+        viewModelScope.launch {
+            val latestEntity = repository.getFileByPath(file.filePath) ?: file
+            val res = repository.saveReviewedEntryEdit(
+                entity = latestEntity,
+                entryId = record.entryId,
+                newText = record.previousText,
+                includeSetName = apiKeyStore.isScriptSetNameEnabled(),
+                expectedOriginalSha256 = reviewExpectedSha256,
+                markAsUserEdited = record.previousUserEdited,
+                overrideWarning = record.previousHadWarning
+            )
+            res.onSuccess {
+                val updatedItems = currentItems.map { item ->
+                    if (item.id != record.entryId) item
+                    else item.copy(
+                        currentText = record.previousText,
+                        hasWarning = record.previousHadWarning,
+                        isUserEdited = record.previousUserEdited,
+                        isSuspicious = PostCorrectionRules.isSuspiciousLiteral(item.sourceText, record.previousText)
+                    )
+                }
+                val refreshedEntity = repository.getFileByPath(file.filePath) ?: latestEntity
+                _uiState.update {
+                    it.copy(
+                        reviewFile = refreshedEntity,
+                        reviewItems = updatedItems,
+                        reviewUndoCount = reviewUndoStack.size
+                    )
+                }
+                emitMessage("تم التراجع عن آخر تعديل")
+            }.onFailure { err ->
+                emitMessage(err.message ?: "تعذر التراجع.")
             }
         }
     }

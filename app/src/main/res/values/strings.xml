@@ -202,4 +202,55 @@
     <string name="batch_delay_value_fmt">%1$s ث</string>
     <string name="content_desc_refresh_model">تحديث قائمة النماذج</string>
     <string name="rate_limit_retrying_fmt">تجاوز حد الطلبات (429)، إعادة المحاولة خلال %1$d ث…</string>
+
+    <!-- Gen-2 Local Quality Panel -->
+    <string name="local_quality_panel_title">تحسينات الجودة المحلية</string>
+    <string name="toggle_local_smart_split_title">التقسيم الذكي للحوارات الطويلة</string>
+    <string name="toggle_local_smart_split_desc">يقسّم الأسطر التي تتجاوز 120 حرفاً عند الفواصل الطبيعية مع حماية الأكواد والأرقام.</string>
+    <string name="toggle_local_arabic_refiner_title">تنقيح العربية وعلامات الترقيم</string>
+    <string name="toggle_local_arabic_refiner_desc">يحوّل , ? ; إلى ، ؟ ؛ في نص الحوار فقط (دون المساس بالأكواد أو الأرقام مثل 1,000).</string>
+    <string name="toggle_local_tm_title">ذاكرة الترجمة المحلية</string>
+    <string name="toggle_local_tm_desc">تتذكر تعديلاتك اليدوية وتستخدمها فوراً في الملفات القادمة بدون إعادة ترجمة.</string>
+    <string name="tm_section_title">ذاكرة الترجمة الدائمة</string>
+    <string name="tm_count_badge_fmt">%1$d عبارة</string>
+    <string name="tm_empty_hint">الذاكرة فارغة حالياً — ستُحفظ فيها الترجمات النظيفة وتعديلاتك اليدوية تلقائياً.</string>
+    <string name="tm_size_warning">تجاوزت ذاكرة الترجمة 100,000 عبارة — يُنصح بتصدير نسخة احتياطية وتنظيف العبارات غير المستخدمة للحفاظ على السرعة.</string>
+    <string name="tm_action_export">تصدير .txt</string>
+    <string name="tm_action_import">استيراد .txt</string>
+    <string name="tm_action_clear">مسح الذاكرة</string>
+    <string name="tm_clear_confirm_title">مسح ذاكرة الترجمة بالكامل؟</string>
+    <string name="tm_clear_confirm_body_fmt">سيؤدي هذا إلى حذف %1$d عبارة محفوظة نهائياً (بما فيها تعديلاتك اليدوية). اكتب كلمة «مسح» للتأكيد.</string>
+    <string name="tm_clear_confirm_input_label">اكتب «مسح» للتأكيد</string>
+    <string name="tm_import_conflict_title">سلوك الاستيراد عند التعارض</string>
+    <string name="tm_import_conflict_body">كيف تريد التعامل مع العبارات المعدّلة يدوياً حالياً إذا وُجدت في الملف المستورد؟</string>
+    <string name="tm_import_keep_user_btn">الإبقاء على تعديلاتي</string>
+    <string name="tm_import_replace_user_btn">استبدال الكل</string>
+
+    <!-- Post-Translation Correction Rules -->
+    <string name="post_rules_title">قواعد تصحيح ما بعد الترجمة</string>
+    <string name="post_rules_format_hint">ملف .txt بصيغة: خطأ = صواب (الأسطر التي تبدأ بـ # تعليقات)</string>
+    <string name="post_rules_import_action">استيراد قواعد (.txt)</string>
+    <string name="post_rules_empty_hint">لا توجد قواعد تصحيح حالياً. أضف ملفاً لمعالجة الترجمات الحرفية المتكررة داخل النص العربي فقط.</string>
+    <string name="post_rules_preview_title">معاينة قواعد التصحيح</string>
+    <string name="post_rules_preview_summary_fmt">تم قراءة %1$d قاعدة — ستُطبَّق على نحو %2$d موضعاً في ملفات الجلسة الحالية.</string>
+    <string name="post_rules_preview_apply_btn">تفعيل القواعد</string>
+    <string name="content_desc_delete_rule">حذف القاعدة</string>
+
+    <!-- Review & Edit Screen -->
+    <string name="action_review_edit">مراجعة وتعديل</string>
+    <string name="review_screen_title">مراجعة وتعديل سريع</string>
+    <string name="review_close_desc">إغلاق شاشة المراجعة</string>
+    <string name="review_undo_action">تراجع</string>
+    <string name="review_search_hint">ابحث في النص الإنجليزي أو العربي…</string>
+    <string name="review_clear_search">مسح البحث</string>
+    <string name="review_empty_search">لا توجد أسطر تطابق بحثك.</string>
+    <string name="review_empty_filter">لا توجد أسطر ضمن هذا التصنيف حالياً.</string>
+    <string name="review_edit_dialog_title_fmt">تعديل السطر #%1$d</string>
+    <string name="review_edit_field_label">الترجمة العربية</string>
+    <string name="review_codes_valid">رموز التحكم متطابقة وآمنة (مع تجاهل حالة الأحرف).</string>
+    <string name="review_restore_auto_action">استعادة الأصل المترجم آلياً</string>
+    <string name="review_save_update_action">حفظ وتحديث الملف</string>
+    <string name="review_unsaved_title">تجاهل التعديل غير المحفوظ؟</string>
+    <string name="review_unsaved_body">لديك تعديل لم يُحفظ بعد. هل تريد الخروج دون حفظ؟</string>
+    <string name="review_unsaved_discard">تجاهل والخروج</string>
 </resources>

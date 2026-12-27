@@ -1,0 +1,236 @@
+package com.example.engine
+
+import kotlinx.serialization.Serializable
+import java.util.UUID
+
+/**
+ * User-editable post-translation Arabic correction rule (`wrong = right`).
+ * Applied strictly AFTER ML Kit translation and Arabic refinement on unprotected dialogue text.
+ */
+@Serializable
+data class PostCorrectionRule(
+    val id: String = UUID.randomUUID().toString(),
+    val wrongText: String,
+    val rightText: String,
+    val enabled: Boolean = true
+)
+
+data class ParseRulesResult(
+    val rules: List<PostCorrectionRule>,
+    val skippedLines: Int,
+    val conflicts: List<String>
+)
+
+/**
+ * Safe single-pass post-translation rule engine:
+ * - Format: `wrong = right` (lines starting with `#` or `//` are comments)
+ * - Longest-first matching so shorter rules never break longer phrases
+ * - Whole-word / whole-phrase boundary check safe for Arabic & Latin scripts
+ * - Single-pass execution prevents chaining (`A = B` followed by `B = C` won't double-replace)
+ * - Never modifies RPG Maker control codes, `\{...\}` blocks, metadata tags, URLs, or filenames
+ */
+object PostCorrectionRules {
+
+    private val PROTECTED_SPAN_REGEX = Regex(
+        "\\\\\\{[^\\}]*\\\\\\}" +
+            "|" + EscapeCodeMasker.SEGMENT_CONTROL_CODE_PATTERN +
+            "|<[^>\\n]{1,120}>" +
+            "|https?://\\S+" +
+            "|\\b[a-zA-Z0-9_-]+\\.(?:png|jpe?g|ogg|m4a|wav|json|txt|js)\\b",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val LATIN_LETTER_REGEX = Regex("[A-Za-z]")
+    private val ARABIC_LETTER_REGEX = Regex("[\\u0600-\\u06FF]")
+
+    fun parseTxt(
+        rawText: String,
+        existingRules: List<PostCorrectionRule> = emptyList()
+    ): ParseRulesResult {
+        val parsed = mutableListOf<PostCorrectionRule>()
+        val seenWrong = linkedMapOf<String, String>()
+        val conflicts = mutableListOf<String>()
+        var skipped = 0
+
+        for (existing in existingRules) {
+            seenWrong[existing.wrongText.trim()] = existing.rightText.trim()
+        }
+
+        for (rawLine in rawText.lines()) {
+            val line = rawLine.trim().removePrefix("\uFEFF")
+            if (line.isEmpty() || line.startsWith("#") || line.startsWith("//")) continue
+
+            val eqIdx = line.indexOf('=')
+            if (eqIdx <= 0) {
+                skipped++
+                continue
+            }
+
+            val wrong = line.substring(0, eqIdx).trim()
+            val right = line.substring(eqIdx + 1).trim()
+            if (wrong.isEmpty() || right.isEmpty() || wrong == right) {
+                skipped++
+                continue
+            }
+
+            val prev = seenWrong[wrong]
+            if (prev != null && prev != right) {
+                conflicts.add("تعارض لنفس العبارة «$wrong»: ($prev) مقابل ($right)")
+            }
+
+            // Detect chaining conflicts where another rule transforms this rule's output
+            if (seenWrong.containsKey(right)) {
+                conflicts.add("تعارض متسلسل: «$wrong = $right» ثم «$right = ${seenWrong[right]}» (سيُطبَّق مرة واحدة فقط)")
+            }
+            for ((otherWrong, otherRight) in seenWrong) {
+                if (otherRight == wrong && otherWrong != wrong) {
+                    conflicts.add("تعارض متسلسل: «$otherWrong = $otherRight» ثم «$wrong = $right» (سيُطبَّق مرة واحدة فقط)")
+                }
+            }
+
+            seenWrong[wrong] = right
+            parsed.add(
+                PostCorrectionRule(
+                    id = "rule_${wrong.hashCode()}_${right.hashCode()}_${parsed.size}",
+                    wrongText = wrong,
+                    rightText = right,
+                    enabled = true
+                )
+            )
+        }
+
+        // Deduplicate by wrongText keeping latest definition
+        val deduped = linkedMapOf<String, PostCorrectionRule>()
+        for (rule in parsed) {
+            deduped[rule.wrongText] = rule
+        }
+
+        return ParseRulesResult(
+            rules = deduped.values.toList(),
+            skippedLines = skipped,
+            conflicts = conflicts.distinct().take(12)
+        )
+    }
+
+    /**
+     * Merges newly imported rules with existing ones; matching `wrongText` is updated
+     * while preserving distinct rules.
+     */
+    fun mergeRules(
+        existing: List<PostCorrectionRule>,
+        incoming: List<PostCorrectionRule>
+    ): List<PostCorrectionRule> {
+        val merged = linkedMapOf<String, PostCorrectionRule>()
+        for (r in existing) merged[r.wrongText.trim()] = r
+        for (r in incoming) merged[r.wrongText.trim()] = r
+        return merged.values.toList()
+    }
+
+    /**
+     * Applies enabled rules in a single longest-first pass outside protected spans.
+     */
+    fun apply(text: String, rules: List<PostCorrectionRule>): String {
+        if (text.isBlank() || rules.isEmpty() || PlainTextParser.isMetadataTagLine(text.trim())) {
+            return text
+        }
+        val activeRules = rules
+            .filter { it.enabled && it.wrongText.isNotBlank() && it.wrongText != it.rightText }
+            .sortedByDescending { it.wrongText.length }
+        if (activeRules.isEmpty()) return text
+
+        val replacementByExact = HashMap<String, String>(activeRules.size)
+        val patterns = ArrayList<String>(activeRules.size)
+        for (rule in activeRules) {
+            val key = rule.wrongText.trim()
+            if (replacementByExact.putIfAbsent(key, rule.rightText.trim()) == null) {
+                patterns.add(buildBoundaryPattern(key))
+            }
+        }
+        if (patterns.isEmpty()) return text
+
+        val combinedRegex = Regex(patterns.joinToString("|"))
+
+        val sb = StringBuilder(text.length + 8)
+        var cursor = 0
+        for (protected in PROTECTED_SPAN_REGEX.findAll(text)) {
+            if (protected.range.first > cursor) {
+                val seg = text.substring(cursor, protected.range.first)
+                sb.append(replaceInSegment(seg, combinedRegex, replacementByExact))
+            }
+            sb.append(protected.value)
+            cursor = protected.range.last + 1
+        }
+        if (cursor < text.length) {
+            sb.append(replaceInSegment(text.substring(cursor), combinedRegex, replacementByExact))
+        }
+        return sb.toString()
+    }
+
+    /**
+     * Counts how many entries in [entries] would change if [rules] were applied.
+     */
+    fun countAffectedEntries(entries: List<String>, rules: List<PostCorrectionRule>): Int {
+        if (entries.isEmpty() || rules.isEmpty()) return 0
+        var count = 0
+        for (entry in entries) {
+            if (apply(entry, rules) != entry) count++
+        }
+        return count
+    }
+
+    /**
+     * Heuristic used by the Review & Edit "مشكوك فيه" filter chip to surface lines
+     * that look untouched/literal or suspiciously distorted in length.
+     */
+    fun isSuspiciousLiteral(source: String, translation: String): Boolean {
+        val src = source.trim()
+        val dst = translation.trim()
+        if (src.isEmpty() || dst.isEmpty()) return false
+        if (PlainTextParser.isMetadataTagLine(src)) return false
+
+        val srcWithoutCodes = EscapeCodeMasker.splitAroundControlCodes(src)
+            .filterIsInstance<EscapeCodeMasker.Segment.Text>()
+            .joinToString(" ") { it.value }
+            .trim()
+        val srcLatinCount = LATIN_LETTER_REGEX.findAll(srcWithoutCodes).count()
+        if (srcLatinCount < 4) return false
+
+        val dstWithoutCodes = EscapeCodeMasker.splitAroundControlCodes(dst)
+            .filterIsInstance<EscapeCodeMasker.Segment.Text>()
+            .joinToString(" ") { it.value }
+            .trim()
+        val dstLatinCount = LATIN_LETTER_REGEX.findAll(dstWithoutCodes).count()
+        val dstArabicCount = ARABIC_LETTER_REGEX.findAll(dstWithoutCodes).count()
+
+        // Mostly untranslated Latin letters still remaining
+        if (dstArabicCount == 0 && dstLatinCount >= 4) return true
+        if (dstLatinCount > dstArabicCount && dstLatinCount >= 6) return true
+
+        // Extreme length drift for longer dialogue lines
+        if (srcWithoutCodes.length >= 25) {
+            val ratio = dstWithoutCodes.length.toFloat() / srcWithoutCodes.length.toFloat()
+            if (ratio < 0.25f || ratio > 3.2f) return true
+        }
+        return false
+    }
+
+    private fun replaceInSegment(
+        segment: String,
+        combinedRegex: Regex,
+        replacementByExact: Map<String, String>
+    ): String {
+        return combinedRegex.replace(segment) { match ->
+            replacementByExact[match.value] ?: match.value
+        }
+    }
+
+    /**
+     * Builds a word-boundary regex safe for both Arabic and Latin text.
+     * Prevents matching inside a larger Arabic word (e.g., matching "قال" inside "مقالة").
+     */
+    private fun buildBoundaryPattern(phrase: String): String {
+        val wordChar = "[\\p{L}\\p{N}_\\u064B-\\u065F]"
+        val escaped = Regex.escape(phrase)
+        return "(?<!$wordChar)$escaped(?!$wordChar)"
+    }
+}

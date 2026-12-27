@@ -158,6 +158,30 @@ fun MainScreen(viewModel: TranslatorViewModel) {
         }
     }
 
+    val tmExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportTmToUri(uri)
+        }
+    }
+
+    val tmImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.requestTmImportFromUri(uri)
+        }
+    }
+
+    val postRulesImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.preparePostRulesImport(uri)
+        }
+    }
+
     LaunchedEffect(Unit) {
         viewModel.messages.collect { message ->
             snackbarHostState.showSnackbar(message)
@@ -382,6 +406,35 @@ fun MainScreen(viewModel: TranslatorViewModel) {
                                     )
                                 }
 
+                                item(key = "local_quality_panel") {
+                                    CollapsibleLocalQualityPanel(
+                                        smartSplitEnabled = uiState.localSmartSplitEnabled,
+                                        arabicRefinerEnabled = uiState.localArabicRefinerEnabled,
+                                        tmEnabled = uiState.localTmEnabled,
+                                        tmCount = uiState.tmCount,
+                                        postRules = uiState.postRules,
+                                        isRunning = uiState.isRunning,
+                                        onSmartSplitToggled = viewModel::setLocalSmartSplitEnabled,
+                                        onArabicRefinerToggled = viewModel::setLocalArabicRefinerEnabled,
+                                        onTmEnabledToggled = viewModel::setLocalTmEnabled,
+                                        onExportTmTxt = { tmExportLauncher.launch("translation_memory.txt") },
+                                        onImportTmTxt = {
+                                            tmImportLauncher.launch(
+                                                arrayOf("text/plain", "text/*", "application/octet-stream")
+                                            )
+                                        },
+                                        onClearTmConfirmed = viewModel::clearTm,
+                                        onImportPostRulesTxt = {
+                                            postRulesImportLauncher.launch(
+                                                arrayOf("text/plain", "text/*", "application/octet-stream")
+                                            )
+                                        },
+                                        onTogglePostRule = viewModel::togglePostRule,
+                                        onDeletePostRule = viewModel::deletePostRule,
+                                        onClearPostRules = viewModel::clearPostRules
+                                    )
+                                }
+
                                 item(key = "logs_panel") {
                                     CollapsibleLogsPanel(
                                         logs = uiState.logs,
@@ -445,6 +498,9 @@ fun MainScreen(viewModel: TranslatorViewModel) {
                                         },
                                         onRescan = {
                                             viewModel.rescanFile(entity)
+                                        },
+                                        onReviewEdit = {
+                                            viewModel.openReviewForFile(entity)
                                         }
                                     )
                                 }
@@ -508,6 +564,35 @@ fun MainScreen(viewModel: TranslatorViewModel) {
             entry = entry,
             onSave = viewModel::saveGlossaryEntry,
             onDismiss = viewModel::dismissEditGlossaryEntry
+        )
+    }
+
+    if (uiState.pendingTmImportUri != null) {
+        TmImportConflictDialog(
+            onKeepUserEdited = { viewModel.confirmTmImport(replaceUserEdited = false) },
+            onReplaceUserEdited = { viewModel.confirmTmImport(replaceUserEdited = true) },
+            onDismiss = viewModel::dismissTmImportDialog
+        )
+    }
+
+    uiState.postRulesImportPreview?.let { preview ->
+        PostRulesImportPreviewDialog(
+            preview = preview,
+            onApply = viewModel::confirmApplyPostRules,
+            onDismiss = viewModel::dismissPostRulesPreview
+        )
+    }
+
+    uiState.reviewFile?.let { file ->
+        ReviewEditDialogScreen(
+            file = file,
+            items = uiState.reviewItems,
+            isLoading = uiState.reviewLoading,
+            errorMessage = uiState.reviewError,
+            undoCount = uiState.reviewUndoCount,
+            onSaveEdit = viewModel::saveReviewedEdit,
+            onUndo = viewModel::undoLastReviewEdit,
+            onClose = viewModel::closeReviewScreen
         )
     }
 }

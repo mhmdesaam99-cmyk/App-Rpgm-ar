@@ -6,6 +6,7 @@ import com.example.data.ExtractedEntry
 import com.example.data.GlossaryEntry
 import com.example.data.LogLevel
 import com.example.data.TargetLanguage
+import com.example.data.TmOrigin
 import com.google.android.gms.tasks.Task
 import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.common.model.RemoteModelManager
@@ -18,6 +19,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -30,16 +32,21 @@ sealed interface LocalModelState {
 }
 
 /**
- * Fully independent on-device translator engine built inside the app.
+ * Fully independent on-device translator engine built inside the app (Gen-2 pipeline):
  *
- * - Primary mode (`local_mlkit`): Google ML Kit On-Device Translation (~30 MB model downloaded once).
- *   Runs 100% locally after download with zero API keys, zero credits, and zero rate limits.
- * - Instant fallback mode (`local_dict_only`): Zero-download offline dictionary translator combining
- *   the user's imported `.txt` glossary (highest priority) with the built-in RPG Maker glossary.
+ * `TM -> Glossary (user + 420+ built-in exact) -> Smart Sentence Split -> ML Kit (QX safe + fallback)`
+ * `-> Arabic Refiner -> Post-Correction Rules -> Escape Validation -> Save (never overwrites USER_EDITED)`
  */
 class LocalTranslatorEngine(
     private val sourceLangProvider: () -> String = { "en" },
-    private val builtInGlossaryEnabledProvider: () -> Boolean = { true }
+    private val builtInGlossaryEnabledProvider: () -> Boolean = { true },
+    private val smartSplitEnabledProvider: () -> Boolean = { true },
+    private val arabicRefinerEnabledProvider: () -> Boolean = { true },
+    private val tmEnabledProvider: () -> Boolean = { true },
+    private val tmLookupProvider: suspend (sourceLang: String, targetLang: String, original: String) -> String? = { _, _, _ -> null },
+    private val tmSaveProvider: suspend (sourceLang: String, targetLang: String, original: String, translation: String, origin: TmOrigin) -> Unit = { _, _, _, _, _ -> },
+    private val postCorrectionRulesProvider: () -> List<PostCorrectionRule> = { emptyList() },
+    private val onLocalStatsDelta: (tmDelta: Int, dictDelta: Int, engineDelta: Int, warningDelta: Int) -> Unit = { _, _, _, _ -> }
 ) : TranslatorApiEngine {
 
     override val provider: AiProvider = AiProvider.LOCAL
@@ -102,7 +109,6 @@ class LocalTranslatorEngine(
         if (src == dst) return Result.success(Unit)
         return try {
             val translator = getOrCreateTranslator(src, dst)
-            // No Wi-Fi-only restriction so mobile-data users can download seamlessly
             val conditions = DownloadConditions.Builder().build()
             awaitTask(translator.downloadModelIfNeeded(conditions))
             Result.success(Unit)
@@ -169,6 +175,40 @@ class LocalTranslatorEngine(
         }
     }
 
+    /**
+     * Resilient ML Kit invocation with per-call timeout, single retry, and automatic
+     * client re-initialization if the underlying translator closed or faulted.
+     */
+    private suspend fun callMlKitWithResilience(
+        srcMlKit: String,
+        dstMlKit: String,
+        text: String
+    ): String {
+        var lastError: Exception? = null
+        for (attempt in 0..1) {
+            try {
+                val client = getOrCreateTranslator(srcMlKit, dstMlKit)
+                val result = withTimeoutOrNull(MLKIT_CALL_TIMEOUT_MS) {
+                    awaitTask(client.translate(text))
+                }
+                if (result != null) return result
+                lastError = IllegalStateException("انتهت مهلة استجابة المحرك المحلي")
+                if (attempt == 0) {
+                    closeTranslator()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                if (attempt == 0) {
+                    Log.w(TAG, "ML Kit call failed on attempt 1; reinitializing translator", e)
+                    closeTranslator()
+                }
+            }
+        }
+        throw lastError ?: IllegalStateException("تعذرت الترجمة عبر المحرك المحلي")
+    }
+
     override suspend fun translateBatchWithFallback(
         apiKey: String,
         targetLanguage: TargetLanguage,
@@ -186,6 +226,10 @@ class LocalTranslatorEngine(
 
         val sourceCode = sourceLangProvider()
         val includeBuiltIn = builtInGlossaryEnabledProvider()
+        val smartSplitEnabled = smartSplitEnabledProvider()
+        val arabicRefinerEnabled = arabicRefinerEnabledProvider()
+        val tmEnabled = tmEnabledProvider()
+        val postRules = postCorrectionRulesProvider()
 
         val normalizedMode = modelId.trim().lowercase()
         if (normalizedMode == MODE_DICT_ONLY) {
@@ -246,7 +290,23 @@ class LocalTranslatorEngine(
                     userGlossary = glossary,
                     includeBuiltInExact = includeBuiltIn,
                     validateEscapeCodes = validateEscapeCodes,
-                    translateFn = { text -> awaitTask(translator.translate(text)) }
+                    smartSplitEnabled = smartSplitEnabled,
+                    localizePunctuation = arabicRefinerEnabled,
+                    postRules = postRules,
+                    tmLookup = if (tmEnabled) {
+                        { line -> tmLookupProvider(sourceCode, targetLanguage.code, line) }
+                    } else {
+                        null
+                    },
+                    tmSave = if (tmEnabled) {
+                        { line, resultText, origin ->
+                            tmSaveProvider(sourceCode, targetLanguage.code, line, resultText, origin)
+                        }
+                    } else {
+                        null
+                    },
+                    onStats = onLocalStatsDelta,
+                    translateFn = { text -> callMlKitWithResilience(srcMlKit, dstMlKit, text) }
                 )
                 when (outcome) {
                     is NeuralLineOutcome.Translated -> translated[entry.id] = outcome.text
@@ -270,6 +330,7 @@ class LocalTranslatorEngine(
                     LogLevel.WARN,
                     "تعذر ترجمة السطر #${entry.id} محلياً: ${e.localizedMessage ?: "خطأ"} — تم الاحتفاظ بالأصل."
                 )
+                onLocalStatsDelta(0, 0, 0, 1)
                 translated[entry.id] = original
                 keptOriginal.add(entry.id)
             }
@@ -283,19 +344,37 @@ class LocalTranslatorEngine(
         )
     }
 
+    internal enum class LineHitSource {
+        SKIPPED,
+        MEMORY,
+        GLOSSARY,
+        ENGINE
+    }
+
     internal sealed interface NeuralLineOutcome {
-        data class Translated(val text: String) : NeuralLineOutcome
+        data class Translated(
+            val text: String,
+            val hitSource: LineHitSource = LineHitSource.ENGINE
+        ) : NeuralLineOutcome
+
         data class Skipped(val text: String) : NeuralLineOutcome
-        data class MismatchFallback(val summary: String, val isEscapeMismatch: Boolean) : NeuralLineOutcome
+
+        data class MismatchFallback(
+            val summary: String,
+            val isEscapeMismatch: Boolean
+        ) : NeuralLineOutcome
     }
 
     /**
-     * Core ML Kit line pipeline (extracted as internal helper for fast JVM unit tests):
-     * - Skips blank lines and pure RPG Maker metadata tags byte-for-byte.
-     * - Uses BuiltInRpgGlossary strictly for exact whole-line UI matches (never mid-sentence masking).
-     * - Sends clean raw text directly when no control codes or user `.txt` glossary hits exist.
-     * - Uses alphanumeric `QXnXQ` safe tokens (never `@@n@@`) with strict zero-leakage verification.
-     * - Falls back to zero-placeholder control-code segment splitting if ML Kit drops/mangles any token.
+     * Core Gen-2 ML Kit line pipeline (extracted as internal helper for fast JVM unit tests):
+     * 1. Skips blank lines and pure RPG Maker metadata tags byte-for-byte.
+     * 2. Checks persistent Translation Memory (`USER_EDITED` > `GLOSSARY` > `AUTO_MLKIT`).
+     * 3. Exact whole-line glossary shortcut (user glossary first, then 420+ built-in UI terms).
+     * 4. Smart sentence splitting when line > 120 chars (with part integrity verification & fallback).
+     * 5. `QXnXQ` safe-token masking + zero-placeholder control-code segment fallback.
+     * 6. Dialogue-safe Arabic punctuation/whitespace refiner (`،` `؟` `؛`).
+     * 7. Single-pass longest-first post-translation correction rules.
+     * 8. Escape-code validation; warnings are NEVER auto-written to Translation Memory.
      */
     internal suspend fun translateSingleLineForMlKit(
         original: String,
@@ -303,6 +382,12 @@ class LocalTranslatorEngine(
         userGlossary: List<GlossaryEntry>,
         includeBuiltInExact: Boolean,
         validateEscapeCodes: Boolean,
+        smartSplitEnabled: Boolean = false,
+        localizePunctuation: Boolean = true,
+        postRules: List<PostCorrectionRule> = emptyList(),
+        tmLookup: (suspend (String) -> String?)? = null,
+        tmSave: (suspend (original: String, translation: String, origin: TmOrigin) -> Unit)? = null,
+        onStats: (tmDelta: Int, dictDelta: Int, engineDelta: Int, warningDelta: Int) -> Unit = { _, _, _, _ -> },
         translateFn: suspend (String) -> String
     ): NeuralLineOutcome {
         if (original.isBlank()) return NeuralLineOutcome.Skipped(original)
@@ -310,27 +395,126 @@ class LocalTranslatorEngine(
             return NeuralLineOutcome.Skipped(original)
         }
 
-        // Exact whole-line shortcut: user glossary first, then built-in UI terms ONLY as full-line match
-        if (targetLanguage == TargetLanguage.ARABIC) {
-            val exactUser = BuiltInRpgGlossary.translateExactPhrase(original, userGlossary)
-            val exactHit = exactUser ?: if (includeBuiltInExact) {
-                BuiltInRpgGlossary.translateExactPhrase(original, BuiltInRpgGlossary.entries)
-            } else {
-                null
-            }
-            if (exactHit != null) {
-                val polished = polishArabicText(exactHit)
-                if (!validateEscapeCodes || EscapeCodeValidator.validate(original, polished).isValid) {
-                    return NeuralLineOutcome.Translated(polished)
+        // Step 2: Translation Memory lookup (highest priority)
+        if (tmLookup != null) {
+            val tmHit = tmLookup(original)
+            if (!tmHit.isNullOrBlank()) {
+                val leadingWs = original.takeWhile { it.isWhitespace() }
+                val trailingWs = original.takeLastWhile { it.isWhitespace() }
+                val restored = if (leadingWs.isNotEmpty() || trailingWs.isNotEmpty()) {
+                    "$leadingWs${tmHit.trim()}$trailingWs"
+                } else {
+                    tmHit
+                }
+                val escapeOk = !validateEscapeCodes || EscapeCodeValidator.validate(original, restored).isValid
+                if (escapeOk && !EscapeCodeMasker.hasUnrestoredSafeTokens(restored)) {
+                    onStats(1, 0, 0, 0)
+                    return NeuralLineOutcome.Translated(restored, LineHitSource.MEMORY)
                 }
             }
         }
 
-        // Never pass BuiltInRpgGlossary into mid-sentence masking!
+        // Step 3: Exact whole-line glossary shortcut (never mid-sentence built-in masking)
+        if (targetLanguage == TargetLanguage.ARABIC) {
+            val exactUser = BuiltInRpgGlossary.translateExactPhrase(original, userGlossary, localizePunctuation)
+            val exactHit = exactUser ?: if (includeBuiltInExact) {
+                BuiltInRpgGlossary.translateExactPhrase(original, BuiltInRpgGlossary.entries, localizePunctuation)
+            } else {
+                null
+            }
+            if (exactHit != null) {
+                val refined = applyPostPipeline(exactHit, targetLanguage, localizePunctuation, postRules)
+                if (!validateEscapeCodes || EscapeCodeValidator.validate(original, refined).isValid) {
+                    tmSave?.invoke(original, refined, TmOrigin.GLOSSARY)
+                    onStats(0, 1, 0, 0)
+                    return NeuralLineOutcome.Translated(refined, LineHitSource.GLOSSARY)
+                }
+            }
+        }
+
+        // Step 4 & 5: Optional smart sentence splitting for long lines (> 120 chars)
         val safeGlossary = if (targetLanguage == TargetLanguage.ARABIC) userGlossary else emptyList()
+        var candidateText: String? = null
+        if (smartSplitEnabled && original.trim().length > LocalSentenceSplitter.DEFAULT_MAX_CHARS) {
+            val plan = LocalSentenceSplitter.splitIfLong(original, LocalSentenceSplitter.DEFAULT_MAX_CHARS)
+            if (plan.wasSplit) {
+                val translatedChunks = ArrayList<String>(plan.chunks.size)
+                var allClean = true
+                for (chunk in plan.chunks) {
+                    when (val partOutcome = translateChunkWithSafeMasking(chunk.text, targetLanguage, safeGlossary, validateEscapeCodes, translateFn)) {
+                        is NeuralLineOutcome.Translated -> translatedChunks.add(partOutcome.text)
+                        is NeuralLineOutcome.Skipped -> translatedChunks.add(partOutcome.text)
+                        is NeuralLineOutcome.MismatchFallback -> {
+                            allClean = false
+                            break
+                        }
+                    }
+                }
+                if (allClean) {
+                    val reassembled = LocalSentenceSplitter.reassemble(translatedChunks, plan)
+                    if (reassembled.integrityOk) {
+                        candidateText = reassembled.text
+                    }
+                }
+            }
+        }
+
+        // Fallback or non-split standard path: translate full line with QX safe masking
+        val rawTranslated = candidateText ?: when (
+            val singleOutcome = translateChunkWithSafeMasking(original, targetLanguage, safeGlossary, validateEscapeCodes, translateFn)
+        ) {
+            is NeuralLineOutcome.Translated -> singleOutcome.text
+            is NeuralLineOutcome.Skipped -> return singleOutcome
+            is NeuralLineOutcome.MismatchFallback -> {
+                onStats(0, 0, 0, 1)
+                return singleOutcome
+            }
+        }
+
+        // Step 6 & 7: Arabic refiner + single-pass post-correction rules
+        val finalCandidate = applyPostPipeline(rawTranslated, targetLanguage, localizePunctuation, postRules)
+
+        // Step 8: Final strict validation — never auto-save warnings into Translation Memory
+        if (EscapeCodeMasker.hasUnrestoredSafeTokens(finalCandidate)) {
+            onStats(0, 0, 0, 1)
+            return NeuralLineOutcome.MismatchFallback("بقايا مؤقتات غير متوقعة", isEscapeMismatch = false)
+        }
+        if (validateEscapeCodes) {
+            val check = EscapeCodeValidator.validate(original, finalCandidate)
+            if (!check.isValid) {
+                onStats(0, 0, 0, 1)
+                return NeuralLineOutcome.MismatchFallback(check.formatMismatchSummary(), isEscapeMismatch = true)
+            }
+        }
+
+        tmSave?.invoke(original, finalCandidate, TmOrigin.AUTO_MLKIT)
+        onStats(0, 0, 1, 0)
+        return NeuralLineOutcome.Translated(finalCandidate, LineHitSource.ENGINE)
+    }
+
+    private fun applyPostPipeline(
+        text: String,
+        targetLanguage: TargetLanguage,
+        localizePunctuation: Boolean,
+        postRules: List<PostCorrectionRule>
+    ): String {
+        if (targetLanguage != TargetLanguage.ARABIC) return text
+        val refined = LocalArabicRefiner.refine(text, localizePunctuation)
+        val ruled = if (postRules.isNotEmpty()) PostCorrectionRules.apply(refined, postRules) else refined
+        return polishArabicText(ruled)
+    }
+
+    private suspend fun translateChunkWithSafeMasking(
+        original: String,
+        targetLanguage: TargetLanguage,
+        safeGlossary: List<GlossaryEntry>,
+        validateEscapeCodes: Boolean,
+        translateFn: suspend (String) -> String
+    ): NeuralLineOutcome {
+        if (original.isBlank()) return NeuralLineOutcome.Skipped(original)
         val masked = EscapeCodeMasker.maskWithSafeTokens(original, safeGlossary)
 
-        // Case A: Common case — zero control codes and zero user glossary matches → send raw clean text
+        // Case A: zero control codes and zero user glossary matches → send raw clean text
         if (masked.tokens.isEmpty()) {
             val raw = translateFn(original)
             val candidate = if (targetLanguage == TargetLanguage.ARABIC) polishArabicText(raw) else raw
@@ -343,10 +527,10 @@ class LocalTranslatorEngine(
                     return NeuralLineOutcome.MismatchFallback(check.formatMismatchSummary(), isEscapeMismatch = true)
                 }
             }
-            return NeuralLineOutcome.Translated(candidate)
+            return NeuralLineOutcome.Translated(candidate, LineHitSource.ENGINE)
         }
 
-        // Case B: Has control codes and/or user glossary matches → use safe alphanumeric sentinels
+        // Case B: control codes and/or user glossary matches → safe alphanumeric QXnXQ tokens
         val rawMasked = translateFn(masked.text)
         val unmasked = EscapeCodeMasker.unmaskSafeTokensChecked(rawMasked, masked.tokens)
         val candidate = if (targetLanguage == TargetLanguage.ARABIC) {
@@ -356,7 +540,7 @@ class LocalTranslatorEngine(
         }
         val escapeValid = !validateEscapeCodes || EscapeCodeValidator.validate(original, candidate).isValid
         if (unmasked.isClean && escapeValid) {
-            return NeuralLineOutcome.Translated(candidate)
+            return NeuralLineOutcome.Translated(candidate, LineHitSource.ENGINE)
         }
 
         // Fallback #1: Translate cleanly with ZERO placeholders by splitting around control codes
@@ -376,7 +560,7 @@ class LocalTranslatorEngine(
                 return NeuralLineOutcome.MismatchFallback(check.formatMismatchSummary(), isEscapeMismatch = true)
             }
         }
-        return NeuralLineOutcome.Translated(fallbackCandidate)
+        return NeuralLineOutcome.Translated(fallbackCandidate, LineHitSource.ENGINE)
     }
 
     private suspend fun translateSegmentsWithoutPlaceholders(
@@ -491,6 +675,7 @@ class LocalTranslatorEngine(
 
     companion object {
         private const val TAG = "LocalTranslatorEngine"
+        private const val MLKIT_CALL_TIMEOUT_MS = 12_000L
 
         const val MODE_MLKIT = "local_mlkit"
         const val MODE_DICT_ONLY = "local_dict_only"

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FindInPage
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Key
@@ -839,6 +840,7 @@ fun ControlsBarCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CurrentProgressCard(uiState: TranslatorUiState) {
     val active = uiState.activeFile
@@ -1018,7 +1020,38 @@ fun CurrentProgressCard(uiState: TranslatorUiState) {
                     bgColor = StatusWarningBg
                 )
             }
+            if (uiState.tmHits > 0 || uiState.dictHits > 0 || uiState.engineHits > 0 || uiState.localWarningCount > 0) {
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("local_stats_row"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    LocalStatChip(label = "ذاكرة: ${uiState.tmHits}", color = StatusCompleted, bg = StatusCompletedBg)
+                    LocalStatChip(label = "قاموس: ${uiState.dictHits}", color = StatusTranslating, bg = StatusTranslatingBg)
+                    LocalStatChip(label = "محرك: ${uiState.engineHits}", color = MaterialTheme.colorScheme.primary, bg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f))
+                    if (uiState.localWarningCount > 0) {
+                        LocalStatChip(label = "تنبيهات: ${uiState.localWarningCount}", color = StatusWarning, bg = StatusWarningBg)
+                    }
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun LocalStatChip(label: String, color: Color, bg: Color) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = bg
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+        )
     }
 }
 
@@ -1062,7 +1095,8 @@ fun FileQueueItemCard(
     onToggleSelected: (Boolean) -> Unit,
     onDownloadJson: () -> Unit,
     onRetry: () -> Unit,
-    onRescan: () -> Unit
+    onRescan: () -> Unit,
+    onReviewEdit: () -> Unit = {}
 ) {
     val status = FileStatus.fromRaw(entity.status)
     val (badgeText, badgeColor, badgeBg, badgeIcon) = when (status) {
@@ -1234,7 +1268,7 @@ fun FileQueueItemCard(
                 }
             }
 
-            if (entity.warningCount > 0 || status == FileStatus.COMPLETED || status == FileStatus.ERROR || status == FileStatus.SKIPPED) {
+            if (entity.warningCount > 0 || status == FileStatus.COMPLETED || status == FileStatus.ERROR || status == FileStatus.SKIPPED || (entity.isSupported && entity.totalEntries > 0)) {
                 FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1266,6 +1300,31 @@ fun FileQueueItemCard(
                                     color = StatusWarning
                                 )
                             }
+                        }
+                    }
+
+                    if (entity.isSupported && entity.totalEntries > 0) {
+                        OutlinedButton(
+                            onClick = onReviewEdit,
+                            enabled = !isBusy,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("review_edit_file_${entity.fileName}"),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Edit,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.action_review_edit),
+                                color = MaterialTheme.colorScheme.primary
+                            )
                         }
                     }
 

@@ -3,6 +3,7 @@ package com.example.service
 import android.content.Context
 import com.example.data.AiProvider
 import com.example.data.DiagnosticLogEntry
+import com.example.data.LocalQualityRepository
 import com.example.data.LogLevel
 import com.example.data.SecureApiKeyStore
 import com.example.data.SessionRepository
@@ -32,7 +33,11 @@ data class RuntimeTranslationSnapshot(
     val selectedModel: String = SecureApiKeyStore.DEFAULT_LOCAL_MODEL,
     val isModelFallback: Boolean = false,
     val autoModelEnabled: Boolean = true,
-    val availableModels: List<String> = LocalTranslatorEngine.DEFAULT_MODE_CHAIN
+    val availableModels: List<String> = LocalTranslatorEngine.DEFAULT_MODE_CHAIN,
+    val tmHits: Int = 0,
+    val dictHits: Int = 0,
+    val engineHits: Int = 0,
+    val localWarningCount: Int = 0
 )
 
 /**
@@ -51,6 +56,9 @@ object AppRuntime {
     @Volatile
     private var apiKeyStore: SecureApiKeyStore? = null
 
+    @Volatile
+    private var localQualityRepository: LocalQualityRepository? = null
+
     val translatorEngine: GeminiTranslatorEngine by lazy { GeminiTranslatorEngine() }
     val openAiEngine: OpenAiTranslatorEngine by lazy { OpenAiTranslatorEngine() }
     val standardEngine: StandardTranslatorEngine by lazy { StandardTranslatorEngine() }
@@ -61,6 +69,34 @@ object AppRuntime {
             },
             builtInGlossaryEnabledProvider = {
                 apiKeyStore?.isBuiltInRpgGlossaryEnabled() ?: true
+            },
+            smartSplitEnabledProvider = {
+                apiKeyStore?.isLocalSmartSplitEnabled() ?: true
+            },
+            arabicRefinerEnabledProvider = {
+                apiKeyStore?.isLocalArabicRefinerEnabled() ?: true
+            },
+            tmEnabledProvider = {
+                apiKeyStore?.isLocalTmEnabled() ?: true
+            },
+            tmLookupProvider = { src, dst, orig ->
+                localQualityRepository?.lookupTm(src, dst, orig)?.translation
+            },
+            tmSaveProvider = { src, dst, orig, trans, origin ->
+                localQualityRepository?.saveTmEntry(src, dst, orig, trans, origin)
+            },
+            postCorrectionRulesProvider = {
+                localQualityRepository?.getRulesSnapshot().orEmpty()
+            },
+            onLocalStatsDelta = { tmD, dictD, engD, warnD ->
+                _snapshot.update { cur ->
+                    cur.copy(
+                        tmHits = cur.tmHits + tmD,
+                        dictHits = cur.dictHits + dictD,
+                        engineHits = cur.engineHits + engD,
+                        localWarningCount = cur.localWarningCount + warnD
+                    )
+                }
             }
         )
     }
@@ -92,7 +128,31 @@ object AppRuntime {
         return repository ?: synchronized(this) {
             val appCtx = context.applicationContext
             val db = database ?: TranslatorDatabase.getInstance(appCtx).also { database = it }
+            if (localQualityRepository == null) {
+                localQualityRepository = LocalQualityRepository(appCtx, db.translationMemoryDao())
+            }
             repository ?: SessionRepository(appCtx, db.translatorDao()).also { repository = it }
+        }
+    }
+
+    fun getLocalQualityRepository(context: Context): LocalQualityRepository {
+        return localQualityRepository ?: synchronized(this) {
+            val appCtx = context.applicationContext
+            val db = database ?: TranslatorDatabase.getInstance(appCtx).also { database = it }
+            localQualityRepository ?: LocalQualityRepository(appCtx, db.translationMemoryDao()).also {
+                localQualityRepository = it
+            }
+        }
+    }
+
+    fun resetLocalStats() {
+        _snapshot.update {
+            it.copy(
+                tmHits = 0,
+                dictHits = 0,
+                engineHits = 0,
+                localWarningCount = 0
+            )
         }
     }
 

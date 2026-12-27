@@ -14,7 +14,9 @@ import java.security.MessageDigest
 
 data class FileCheckpoint(
     val translatedMap: MutableMap<Int, String> = mutableMapOf(),
-    val warningIds: MutableSet<Int> = mutableSetOf()
+    val warningIds: MutableSet<Int> = mutableSetOf(),
+    val userEditedIds: MutableSet<Int> = mutableSetOf(),
+    val autoOriginalMap: MutableMap<Int, String> = mutableMapOf()
 )
 
 data class ImportedFileOutcome(
@@ -276,7 +278,25 @@ class SessionRepository(
                 for (i in 0 until warnArray.length()) {
                     warnings.add(warnArray.getInt(i))
                 }
-                FileCheckpoint(translatedMap = map, warningIds = warnings)
+                val userEditedArray = root.optJSONArray("userEdited") ?: JSONArray()
+                val userEdited = mutableSetOf<Int>()
+                for (i in 0 until userEditedArray.length()) {
+                    userEdited.add(userEditedArray.getInt(i))
+                }
+                val autoOrigObj = root.optJSONObject("autoOriginals") ?: JSONObject()
+                val autoOrigMap = mutableMapOf<Int, String>()
+                val autoKeys = autoOrigObj.keys()
+                while (autoKeys.hasNext()) {
+                    val key = autoKeys.next()
+                    val id = key.toIntOrNull() ?: continue
+                    autoOrigMap[id] = autoOrigObj.getString(key)
+                }
+                FileCheckpoint(
+                    translatedMap = map,
+                    warningIds = warnings,
+                    userEditedIds = userEdited,
+                    autoOriginalMap = autoOrigMap
+                )
             } catch (_: Exception) {
                 FileCheckpoint()
             }
@@ -297,9 +317,19 @@ class SessionRepository(
         for (id in checkpoint.warningIds) {
             warnArray.put(id)
         }
+        val userEditedArray = JSONArray()
+        for (id in checkpoint.userEditedIds) {
+            userEditedArray.put(id)
+        }
+        val autoOrigObj = JSONObject()
+        for ((id, text) in checkpoint.autoOriginalMap) {
+            autoOrigObj.put(id.toString(), text)
+        }
         val root = JSONObject()
             .put("translated", mapObj)
             .put("warnings", warnArray)
+            .put("userEdited", userEditedArray)
+            .put("autoOriginals", autoOrigObj)
 
         writeBytesAtomic(confinedFile(checkpointsDir, ref), root.toString().toByteArray(Charsets.UTF_8))
 
@@ -317,6 +347,159 @@ class SessionRepository(
             dao.touchSessionUpdatedAt()
         }
         ref
+    }
+
+    suspend fun loadFileReviewItems(
+        entity: FileQueueEntity,
+        includeSetName: Boolean
+    ): FileReviewLoadResult = withContext(Dispatchers.IO) {
+        val rawBytes = readOriginalBytes(entity.originalFileRef)
+        if (rawBytes.isEmpty()) {
+            return@withContext FileReviewLoadResult(
+                file = entity,
+                items = emptyList(),
+                originalSizeBytes = 0L,
+                originalSha256 = "",
+                errorMessage = "الملف الأصلي غير موجود في الجلسة."
+            )
+        }
+        val originalHash = sha256Full(rawBytes)
+        val rawText = stripUtf8Bom(rawBytes.toString(Charsets.UTF_8))
+        val parseResult = if (entity.isTxt) {
+            com.example.engine.PlainTextParser.parseEntries(entity.fileName, rawText)
+        } else {
+            com.example.engine.RpgmJsonParser.parseEntries(entity.fileName, rawText, includeSetName)
+        }
+        val entries = when (parseResult) {
+            is ParseResult.Success -> parseResult.entries
+            is ParseResult.NoText -> return@withContext FileReviewLoadResult(
+                file = entity,
+                items = emptyList(),
+                originalSizeBytes = rawBytes.size.toLong(),
+                originalSha256 = originalHash,
+                errorMessage = "لا توجد نصوص قابلة للمراجعة في هذا الملف."
+            )
+            is ParseResult.Error -> return@withContext FileReviewLoadResult(
+                file = entity,
+                items = emptyList(),
+                originalSizeBytes = rawBytes.size.toLong(),
+                originalSha256 = originalHash,
+                errorMessage = "تعذر تحليل الملف: ${parseResult.reason}"
+            )
+        }
+
+        val checkpoint = readCheckpoint(entity.checkpointFileRef)
+        val items = entries.map { entry ->
+            val currentText = checkpoint.translatedMap[entry.id] ?: entry.text
+            val isUntranslated = !checkpoint.translatedMap.containsKey(entry.id)
+            val autoOriginal = checkpoint.autoOriginalMap[entry.id] ?: currentText
+            val isUserEdited = entry.id in checkpoint.userEditedIds
+            val hasWarning = entry.id in checkpoint.warningIds
+            val isSuspicious = !isUntranslated &&
+                com.example.engine.PostCorrectionRules.isSuspiciousLiteral(entry.text, currentText)
+            ReviewItem(
+                id = entry.id,
+                sourceText = entry.text,
+                currentText = currentText,
+                autoOriginalText = autoOriginal,
+                hasWarning = hasWarning,
+                isUserEdited = isUserEdited,
+                isSuspicious = isSuspicious,
+                isUntranslated = isUntranslated,
+                contextTag = entry.contextTag
+            )
+        }
+        FileReviewLoadResult(
+            file = entity,
+            items = items,
+            originalSizeBytes = rawBytes.size.toLong(),
+            originalSha256 = originalHash
+        )
+    }
+
+    suspend fun saveReviewedEntryEdit(
+        entity: FileQueueEntity,
+        entryId: Int,
+        newText: String,
+        includeSetName: Boolean,
+        expectedOriginalSha256: String?,
+        markAsUserEdited: Boolean,
+        overrideWarning: Boolean? = null
+    ): Result<FileCheckpoint> = withContext(Dispatchers.IO) {
+        try {
+            val rawBytes = readOriginalBytes(entity.originalFileRef)
+            if (rawBytes.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("الملف الأصلي مفقود."))
+            }
+            if (!expectedOriginalSha256.isNullOrBlank() && sha256Full(rawBytes) != expectedOriginalSha256) {
+                return@withContext Result.failure(
+                    IllegalStateException("تغير محتوى الملف الأصلي خارجياً — أعد فتح شاشة المراجعة للتأكيد قبل الكتابة.")
+                )
+            }
+            val rawText = stripUtf8Bom(rawBytes.toString(Charsets.UTF_8))
+            val parseResult = if (entity.isTxt) {
+                com.example.engine.PlainTextParser.parseEntries(entity.fileName, rawText)
+            } else {
+                com.example.engine.RpgmJsonParser.parseEntries(entity.fileName, rawText, includeSetName)
+            }
+            val entries = (parseResult as? ParseResult.Success)?.entries
+                ?: return@withContext Result.failure(IllegalStateException("تعذر تحليل الملف الأصلي لإعادة الحقن."))
+            val targetEntry = entries.firstOrNull { it.id == entryId }
+                ?: return@withContext Result.failure(IllegalStateException("السطر المطلوب غير موجود."))
+
+            val checkpoint = readCheckpoint(entity.checkpointFileRef)
+            if (!checkpoint.autoOriginalMap.containsKey(entryId)) {
+                checkpoint.autoOriginalMap[entryId] = checkpoint.translatedMap[entryId] ?: targetEntry.text
+            }
+            checkpoint.translatedMap[entryId] = newText
+
+            val check = com.example.engine.EscapeCodeValidator.validate(targetEntry.text, newText, ignoreCase = true)
+            val shouldWarn = overrideWarning ?: !check.isValid
+            if (shouldWarn) {
+                checkpoint.warningIds.add(entryId)
+            } else {
+                checkpoint.warningIds.remove(entryId)
+            }
+            if (markAsUserEdited) {
+                checkpoint.userEditedIds.add(entryId)
+            } else {
+                checkpoint.userEditedIds.remove(entryId)
+            }
+
+            val currentStatus = FileStatus.fromRaw(entity.status)
+            val nextStatus = if (currentStatus == FileStatus.COMPLETED || checkpoint.translatedMap.size >= entries.size) {
+                FileStatus.COMPLETED
+            } else {
+                currentStatus
+            }
+            val ref = persistBatchCheckpoint(entity.filePath, checkpoint, nextStatus)
+
+            // Re-inject output file atomically so exported/saved output always matches edits
+            val injected = if (entity.isTxt) {
+                com.example.engine.PlainTextParser.injectTranslations(rawText, entries, checkpoint.translatedMap)
+            } else {
+                com.example.engine.RpgmJsonParser.injectTranslations(rawText, entries, checkpoint.translatedMap)
+            }
+            val ext = if (entity.isTxt) "txt" else "json"
+            val translatedRef = "${sha256Short(entity.filePath)}.$ext"
+            writeBytesAtomic(
+                confinedFile(translatedDir, translatedRef),
+                injected.toByteArray(Charsets.UTF_8)
+            )
+            dao.updateFileState(
+                filePath = entity.filePath,
+                status = nextStatus.rawValue,
+                errorMessage = null,
+                completedEntries = checkpoint.translatedMap.size,
+                warningCount = checkpoint.warningIds.size,
+                translatedFileRef = translatedRef,
+                checkpointFileRef = ref
+            )
+            dao.touchSessionUpdatedAt()
+            Result.success(checkpoint)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     suspend fun markFileCompleted(
@@ -409,6 +592,11 @@ class SessionRepository(
     private fun sha256Short(input: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
         return digest.take(16).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun sha256Full(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02x".format(it) }
     }
 
     private fun filePriorityOrder(fileName: String): Int {
