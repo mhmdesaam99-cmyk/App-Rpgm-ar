@@ -4,8 +4,8 @@
 
 **أداة أندرويد عربية لتعريب ألعاب RPG Maker MV / MZ (ملفات `data/*.json` وملفات `.txt`) بمحرك محلي مستقل داخل الجهاز دون الحاجة لمفتاح API أو إنترنت بعد تحميل حزمة اللغة.**
 
-[![تحميل APK](https://img.shields.io/badge/تحميل_التطبيق_مباشرة-APK_لأندرويد-14B8A6?style=for-the-badge&logo=android&logoColor=white)](https://github.com/OWNER/REPO/releases/latest/download/RPGM-Translator-latest.apk)
-[![صفحة الإصدارات](https://img.shields.io/badge/جميع_الإصدارات-Releases-1E293B?style=for-the-badge&logo=github&logoColor=white)](https://github.com/OWNER/REPO/releases/latest)
+[![تحميل APK](https://img.shields.io/badge/تحميل_التطبيق_مباشرة-APK_لأندرويد-14B8A6?style=for-the-badge&logo=android&logoColor=white)](https://github.com/mhmdesaam99-cmyk/App-Rpgm-ar/releases/latest/download/RPGM-Translator-latest.apk)
+[![صفحة الإصدارات](https://img.shields.io/badge/جميع_الإصدارات-Releases-1E293B?style=for-the-badge&logo=github&logoColor=white)](https://github.com/mhmdesaam99-cmyk/App-Rpgm-ar/releases/latest)
 
 </div>
 
@@ -15,7 +15,7 @@
 
 ## التحميل المباشر (بدون حساب GitHub)
 
-اضغط على زر **«تحميل التطبيق مباشرة (APK)»** بالأعلى، أو انتقل إلى [صفحة أحدث إصدار](https://github.com/OWNER/REPO/releases/latest) واختر الملف:
+اضغط على زر **«تحميل التطبيق مباشرة (APK)»** بالأعلى، أو انتقل إلى [صفحة أحدث إصدار](https://github.com/mhmdesaam99-cmyk/App-Rpgm-ar/releases/latest) واختر الملف:
 
 - `RPGM-Translator-latest.apk` — أحدث نسخة مبنية تلقائياً.
 - متطلبات التشغيل: **Android 7.0 (API 24)** أو أحدث.
