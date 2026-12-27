@@ -1,15 +1,19 @@
-name: Build Android APK
+name: Build & Publish Android APK
 
 on:
   push:
     branches: [main, master]
+    tags: ["v*"]
   pull_request:
     branches: [main, master]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
-  build-debug:
-    name: Build Debug APK & Run Tests
+  build-and-publish:
+    name: Build APK, Run Tests & Publish Release
     runs-on: ubuntu-latest
 
     steps:
@@ -65,9 +69,100 @@ jobs:
       - name: Run unit tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
 
+      - name: Prepare APK release assets
+        id: meta
+        shell: bash
+        run: |
+          VERSION_NAME=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/' || true)
+          VERSION_CODE=$(grep -m1 'versionCode' app/build.gradle.kts | sed -E 's/[^0-9]//g' || true)
+          VERSION_NAME="${VERSION_NAME:-1.2}"
+          VERSION_CODE="${VERSION_CODE:-1}"
+
+          mkdir -p release-assets
+          cp app/build/outputs/apk/debug/app-debug.apk release-assets/RPGM-Translator-latest.apk
+          cp app/build/outputs/apk/debug/app-debug.apk "release-assets/RPGM-Translator-v${VERSION_NAME}.apk"
+
+          APK_SIZE=$(du -h release-assets/RPGM-Translator-latest.apk | cut -f1)
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "apk_size=${APK_SIZE}" >> "$GITHUB_OUTPUT"
+
+          cat > release-notes.md <<EOF
+          ## مترجم RPG Maker — الإصدار v${VERSION_NAME} (بناء #${VERSION_CODE})
+
+          - **التحميل المباشر للأندرويد:** اضغط على \`RPGM-Translator-latest.apk\` أو \`RPGM-Translator-v${VERSION_NAME}.apk\` بالأسفل.
+          - **حجم الملف:** ~${APK_SIZE}
+          - **المتطلبات:** Android 7.0 (API 24) أو أحدث.
+          - **الميزات الرئيسية:** مترجم محلي مستقل داخل الجهاز بدون API، ذاكرة ترجمة دائمة، تقسيم ذكي للحوارات الطويلة، منقّح عربي، قواعد تصحيح، وشاشة مراجعة وتعديل مع التراجع وفحص رموز التحكم.
+          EOF
+
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: rpgm-translator-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Publish public GitHub Release (latest)
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ github.sha }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+        shell: bash
+        run: |
+          # Keep a stable "latest" release so the README direct-download link always works without login
+          if gh release view latest >/dev/null 2>&1; then
+            gh release edit latest \
+              --title "مترجم RPG Maker - أحدث إصدار (v${VERSION_NAME})" \
+              --notes-file release-notes.md \
+              --target "$TARGET_SHA" \
+              --latest
+            gh release upload latest \
+              release-assets/RPGM-Translator-latest.apk \
+              "release-assets/RPGM-Translator-v${VERSION_NAME}.apk" \
+              --clobber
+          else
+            gh release create latest \
+              release-assets/RPGM-Translator-latest.apk \
+              "release-assets/RPGM-Translator-v${VERSION_NAME}.apk" \
+              --title "مترجم RPG Maker - أحدث إصدار (v${VERSION_NAME})" \
+              --notes-file release-notes.md \
+              --target "$TARGET_SHA" \
+              --latest
+          fi
+
+      - name: Publish versioned GitHub Release (on v* tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+        shell: bash
+        run: |
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" \
+              "release-assets/RPGM-Translator-v${VERSION_NAME}.apk" \
+              --clobber
+          else
+            gh release create "$TAG_NAME" \
+              "release-assets/RPGM-Translator-v${VERSION_NAME}.apk" \
+              --title "مترجم RPG Maker ${TAG_NAME}" \
+              --notes-file release-notes.md \
+              --latest
+          fi
+
+      - name: Auto-link README download button to this repository
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        continue-on-error: true
+        env:
+          REPO_SLUG: ${{ github.repository }}
+        shell: bash
+        run: |
+          if [ -f README.md ] && grep -q "OWNER/REPO" README.md; then
+            sed -i "s|OWNER/REPO|${REPO_SLUG}|g" README.md
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add README.md
+            git diff --cached --quiet || (git commit -m "chore: link README download button to latest release [skip ci]" && git push)
+          fi
