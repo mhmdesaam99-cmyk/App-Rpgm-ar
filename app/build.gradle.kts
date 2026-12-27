@@ -16,8 +16,14 @@ android {
     applicationId = "com.aistudio.rpgmtranslator.vkrtxz"
     minSdk = 24
     targetSdk = 37
-    versionCode = 2
-    versionName = "1.1"
+    versionCode = 3
+    versionName = "1.2"
+
+    ndk {
+      // Keep real ARM phones (64-bit & 32-bit) and 64-bit emulator while dropping unused 32-bit x86
+      // so the APK stays comfortably under 50 MB for reliable downloads and installation.
+      abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+    }
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
