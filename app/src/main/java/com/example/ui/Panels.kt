@@ -53,6 +53,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -123,11 +124,13 @@ fun CollapsibleAdvancedOptionsPanel(
     batchDelayMs: Long,
     scriptSetNameEnabled: Boolean,
     proofreadingEnabled: Boolean,
+    autoGlossaryEnabled: Boolean,
     isRunning: Boolean,
     onBatchSizeSelected: (Int) -> Unit,
     onBatchDelaySelected: (Long) -> Unit,
     onScriptSetNameToggled: (Boolean) -> Unit,
-    onProofreadingToggled: (Boolean) -> Unit
+    onProofreadingToggled: (Boolean) -> Unit,
+    onAutoGlossaryToggled: (Boolean) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
 
@@ -335,6 +338,48 @@ fun CollapsibleAdvancedOptionsPanel(
                             onCheckedChange = onProofreadingToggled,
                             colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary),
                             modifier = Modifier.testTag("toggle_proofreading")
+                        )
+                    }
+
+                    // Optional Auto-Glossary toggle (skipped automatically for TXT-only and non-AI)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(enabled = !isRunning) { onAutoGlossaryToggled(!autoGlossaryEnabled) }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Book,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.toggle_auto_glossary_title),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            Text(
+                                text = stringResource(R.string.toggle_auto_glossary_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = autoGlossaryEnabled,
+                            enabled = !isRunning,
+                            onCheckedChange = onAutoGlossaryToggled,
+                            colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary),
+                            modifier = Modifier.testTag("toggle_auto_glossary")
                         )
                     }
                 }
@@ -647,10 +692,16 @@ fun CollapsibleLogsPanel(
                                         LogLevel.INFO -> MaterialTheme.colorScheme.onSurfaceVariant
                                     }
                                     val ts = timeFmt.format(Date(log.timestampMs))
+                                    val isolatedMsg = remember(log.message) {
+                                        log.message.replace(
+                                            Regex("""https?://\S+|[a-zA-Z0-9._-]+/[a-zA-Z0-9._/\-]+""")
+                                        ) { "\u2066${it.value}\u2069" }
+                                    }
                                     Text(
-                                        text = "[$ts] ${log.source}: ${log.message}",
+                                        text = "\u2066[$ts]\u2069 \u2066${log.source}\u2069: $isolatedMsg",
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            fontFamily = MonoCodeFamily
+                                            fontFamily = MonoCodeFamily,
+                                            textDirection = TextDirection.Rtl
                                         ),
                                         color = color
                                     )

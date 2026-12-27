@@ -263,10 +263,13 @@ Return ONLY structured JSON matching the schema with the exact same numeric id v
         }
     }
 
+    const val MAX_AUXILIARY_MODELS = 3
+    const val MAX_TRANSLATION_MODELS = 5
+
     fun extractApiErrorMessage(bodyText: String): String {
         return try {
             val root = JSONObject(bodyText)
-            root.optJSONObject("error")?.optString("message").orEmpty().take(220)
+            root.optJSONObject("error")?.optString("message").orEmpty().take(260)
         } catch (_: Exception) {
             ""
         }
@@ -275,10 +278,57 @@ Return ONLY structured JSON matching the schema with the exact same numeric id v
     fun extractApiErrorCode(bodyText: String): String {
         return try {
             val root = JSONObject(bodyText)
-            root.optJSONObject("error")?.optString("code").orEmpty()
+            val err = root.optJSONObject("error") ?: return ""
+            err.optString("code").ifBlank { err.optString("type") }
         } catch (_: Exception) {
             ""
         }
+    }
+
+    fun extractApiErrorStatus(bodyText: String): String {
+        return try {
+            val root = JSONObject(bodyText)
+            root.optJSONObject("error")?.optString("status").orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    fun isOpenAiBillingExhausted(errCode: String, detail: String): Boolean {
+        val code = errCode.lowercase()
+        val msg = detail.lowercase()
+        if (code == "insufficient_quota" ||
+            code == "billing_hard_limit_reached" ||
+            code == "credit_balance_exhausted" ||
+            code == "account_deactivated"
+        ) {
+            return true
+        }
+        return "exceeded your current quota" in msg ||
+            "no credits remaining" in msg ||
+            "no credits" in msg ||
+            "add credits" in msg ||
+            "credit balance" in msg ||
+            "billing details" in msg ||
+            "check your plan and billing" in msg
+    }
+
+    fun isGeminiQuotaExhausted(status: String, detail: String): Boolean {
+        val st = status.lowercase()
+        val msg = detail.lowercase()
+        // Never misclassify transient per-minute rate limits as exhausted billing/daily quota
+        if ("perminute" in msg || "per minute" in msg || "per_minute" in msg) {
+            return false
+        }
+        val mentionsBillingOrZero = "limit: 0" in msg ||
+            "limit:0" in msg ||
+            "billing" in msg ||
+            "check your plan" in msg ||
+            "perday" in msg ||
+            "per day" in msg ||
+            "requests per day" in msg ||
+            "daily quota" in msg
+        return mentionsBillingOrZero && (st.isEmpty() || st == "resource_exhausted" || "quota" in msg || "exceeded" in msg)
     }
 
     data class HttpTriple(

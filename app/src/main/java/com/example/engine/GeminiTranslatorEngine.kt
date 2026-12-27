@@ -195,6 +195,7 @@ class GeminiTranslatorEngine(
             .filter { it.isNotEmpty() }
             .distinct()
             .ifEmpty { DEFAULT_MODEL_CHAIN }
+            .take(TranslationPromptHelper.MAX_AUXILIARY_MODELS)
 
         val payloadJson = buildGlossaryRequestPayload(targetLanguage, scanPayload)
         for ((idx, modelId) in safeChain.withIndex()) {
@@ -209,10 +210,19 @@ class GeminiTranslatorEngine(
                     .build()
                 val (code, body, _) = awaitCall(httpClient.newCall(request))
                 if (code !in 200..299) {
+                    val status = TranslationPromptHelper.extractApiErrorStatus(body)
                     val detail = extractApiErrorMessage(body)
-                    onLog(LogLevel.WARN, "فشل بناء القاموس عبر $modelId (HTTP $code): $detail")
                     if (code in 401..403) {
-                        throw FatalTranslationException("مفتاح Gemini API غير صالح (HTTP $code): $detail")
+                        throw FatalTranslationException("مفتاح Gemini API غير صالح أو لا يملك صلاحية الوصول (HTTP $code): $detail")
+                    }
+                    if (code == 429 && TranslationPromptHelper.isGeminiQuotaExhausted(status, detail)) {
+                        throw FatalTranslationException(
+                            "تم استنفاد حصة Gemini API لهذا النموذج/الحساب (HTTP 429). تحقق من الحصة أو الفوترة في Google AI Studio، أو اختر نموذجاً آخر."
+                        )
+                    }
+                    onLog(LogLevel.WARN, "فشل بناء القاموس عبر $modelId (HTTP $code): $detail")
+                    if (code == 429) {
+                        return@withContext emptyList()
                     }
                     if (hasNext) continue
                     return@withContext emptyList()
@@ -253,6 +263,7 @@ class GeminiTranslatorEngine(
             .filter { it.isNotEmpty() }
             .distinct()
             .ifEmpty { DEFAULT_MODEL_CHAIN }
+            .take(TranslationPromptHelper.MAX_AUXILIARY_MODELS)
 
         val payloadJson = buildProofreadPayload(items, draftTranslations, glossary)
         for (modelId in safeChain) {
@@ -266,6 +277,12 @@ class GeminiTranslatorEngine(
                     .build()
                 val (code, body, _) = awaitCall(httpClient.newCall(request))
                 if (code !in 200..299) {
+                    val status = TranslationPromptHelper.extractApiErrorStatus(body)
+                    val detail = extractApiErrorMessage(body)
+                    if (code in 401..403 || (code == 429 && TranslationPromptHelper.isGeminiQuotaExhausted(status, detail))) {
+                        onLog(LogLevel.WARN, "توقف التدقيق اللغوي عبر Gemini بسبب المفتاح أو استنفاد الحصة (HTTP $code).")
+                        return@withContext draftTranslations
+                    }
                     onLog(LogLevel.WARN, "تعذر التدقيق اللغوي عبر $modelId (HTTP $code)؛ الإبقاء على المسودة.")
                     continue
                 }
@@ -320,6 +337,7 @@ class GeminiTranslatorEngine(
             .filter { it.isNotEmpty() }
             .distinct()
             .ifEmpty { DEFAULT_MODEL_CHAIN }
+            .take(TranslationPromptHelper.MAX_TRANSLATION_MODELS)
 
         var currentModelIndex = 0
         val translated = linkedMapOf<Int, String>()
@@ -584,7 +602,13 @@ class GeminiTranslatorEngine(
         val (code, bodyText, retryAfterHeader) = awaitCall(httpClient.newCall(request))
 
         if (code == 429) {
+            val status = TranslationPromptHelper.extractApiErrorStatus(bodyText)
             val detail = extractApiErrorMessage(bodyText)
+            if (TranslationPromptHelper.isGeminiQuotaExhausted(status, detail)) {
+                throw FatalTranslationException(
+                    "تم استنفاد حصة Gemini API لهذا النموذج/الحساب (HTTP 429). تحقق من الحصة أو الفوترة في Google AI Studio، أو اختر نموذجاً آخر."
+                )
+            }
             throw RateLimitHttpException(
                 message = "تجاوز حد الطلبات (HTTP 429)${if (detail.isNotBlank()) "\n$detail" else ""}",
                 retryAfterMs = parseRetryAfterMs(retryAfterHeader)

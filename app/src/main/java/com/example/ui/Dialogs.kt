@@ -22,6 +22,7 @@ import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -64,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.GlossaryEntry
 import com.example.data.GlossaryGender
+import com.example.engine.StandardTranslatorEngine
 import com.example.ui.theme.MonoCodeFamily
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -106,6 +108,7 @@ fun ApiKeyBottomSheet(
     val hasStoredForActive = when (activeProvider) {
         com.example.data.AiProvider.GEMINI -> hasGeminiKey
         com.example.data.AiProvider.OPENAI -> hasOpenAiKey
+        com.example.data.AiProvider.STANDARD -> false
     }
 
     ModalBottomSheet(
@@ -128,7 +131,7 @@ fun ApiKeyBottomSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Key,
+                    imageVector = if (activeProvider.requiresApiKey) Icons.Outlined.Key else Icons.Outlined.Translate,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(24.dp)
@@ -145,7 +148,7 @@ fun ApiKeyBottomSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            // Provider Switcher (Google Gemini | OpenAI Platform)
+            // Provider Switcher (Google Gemini | OpenAI Platform | Standard Non-AI Free)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     text = stringResource(R.string.api_provider_label),
@@ -154,14 +157,14 @@ fun ApiKeyBottomSheet(
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     com.example.data.AiProvider.entries.forEach { provider ->
                         val isSelected = activeProvider == provider
-                        val hasKeyForProvider = if (provider == com.example.data.AiProvider.GEMINI) {
-                            hasGeminiKey
-                        } else {
-                            hasOpenAiKey
+                        val hasReadyForProvider = when (provider) {
+                            com.example.data.AiProvider.GEMINI -> hasGeminiKey
+                            com.example.data.AiProvider.OPENAI -> hasOpenAiKey
+                            com.example.data.AiProvider.STANDARD -> true
                         }
                         Surface(
                             onClick = { onProviderSelected(provider) },
@@ -179,26 +182,29 @@ fun ApiKeyBottomSheet(
                                 .testTag("provider_option_${provider.rawValue}")
                         ) {
                             Column(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                                    Text(
-                                        text = provider.displayName,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
-                                        else MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
+                                Text(
+                                    text = if (!provider.requiresApiKey) "بدون AI" else provider.shortBadge,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                                    else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1
+                                )
                                 Text(
                                     text = stringResource(
-                                        if (hasKeyForProvider) R.string.api_provider_status_saved
-                                        else R.string.api_provider_status_empty
+                                        when {
+                                            !provider.requiresApiKey -> R.string.api_provider_status_free
+                                            hasReadyForProvider -> R.string.api_provider_status_saved
+                                            else -> R.string.api_provider_status_empty
+                                        }
                                     ),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (hasKeyForProvider) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (hasReadyForProvider) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -206,67 +212,92 @@ fun ApiKeyBottomSheet(
                 }
             }
 
-            OutlinedTextField(
-                value = keyInput,
-                onValueChange = { keyInput = it },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("api_key_input"),
-                label = {
-                    Text(
-                        stringResource(
-                            if (activeProvider == com.example.data.AiProvider.GEMINI) {
-                                R.string.api_key_input_label_gemini
-                            } else {
-                                R.string.api_key_input_label_openai
-                            }
-                        )
-                    )
-                },
-                placeholder = {
-                    Text(
-                        stringResource(
-                            if (activeProvider == com.example.data.AiProvider.GEMINI) {
-                                R.string.api_key_input_placeholder_gemini
-                            } else {
-                                R.string.api_key_input_placeholder_openai
-                            }
-                        )
-                    )
-                },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = MonoCodeFamily),
-                trailingIcon = {
-                    IconButton(
-                        onClick = { visible = !visible },
-                        modifier = Modifier.testTag("api_key_visibility_toggle")
+            if (!activeProvider.requiresApiKey) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(
-                            imageVector = if (visible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                            contentDescription = stringResource(
-                                if (visible) R.string.api_key_hide else R.string.api_key_show
-                            )
+                        Text(
+                            text = stringResource(R.string.standard_mode_card_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = stringResource(R.string.standard_mode_card_body),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
-                },
-                shape = RoundedCornerShape(14.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                }
+            } else {
+                OutlinedTextField(
+                    value = keyInput,
+                    onValueChange = { keyInput = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("api_key_input"),
+                    label = {
+                        Text(
+                            stringResource(
+                                if (activeProvider == com.example.data.AiProvider.GEMINI) {
+                                    R.string.api_key_input_label_gemini
+                                } else {
+                                    R.string.api_key_input_label_openai
+                                }
+                            )
+                        )
+                    },
+                    placeholder = {
+                        Text(
+                            stringResource(
+                                if (activeProvider == com.example.data.AiProvider.GEMINI) {
+                                    R.string.api_key_input_placeholder_gemini
+                                } else {
+                                    R.string.api_key_input_placeholder_openai
+                                }
+                            )
+                        )
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = MonoCodeFamily),
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { visible = !visible },
+                            modifier = Modifier.testTag("api_key_visibility_toggle")
+                        ) {
+                            Icon(
+                                imageVector = if (visible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = stringResource(
+                                    if (visible) R.string.api_key_hide else R.string.api_key_show
+                                )
+                            )
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                    )
                 )
-            )
 
-            if (prefixMismatchHint != null) {
-                Text(
-                    text = prefixMismatchHint,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.tertiary
-                )
+                if (prefixMismatchHint != null) {
+                    Text(
+                        text = prefixMismatchHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.tertiary
+                    )
+                }
             }
 
-            // Model Selector Dropdown (Auto-select + Manual Model Selection) with FULL non-truncated model name
+            // Model / Engine Selector Dropdown
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant,
@@ -285,30 +316,36 @@ fun ApiKeyBottomSheet(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = stringResource(R.string.model_mode_label_fmt, activeProvider.shortBadge),
+                            text = if (!activeProvider.requiresApiKey) {
+                                stringResource(R.string.standard_engine_selector_label)
+                            } else {
+                                stringResource(R.string.model_mode_label_fmt, activeProvider.shortBadge)
+                            },
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        TextButton(
-                            onClick = { onRefreshModel(activeProvider, keyInput) },
-                            enabled = !isRefreshingModel && keyInput.isNotBlank(),
-                            modifier = Modifier.testTag("refresh_model_button")
-                        ) {
-                            if (isRefreshingModel) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(stringResource(R.string.model_refreshing))
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Outlined.Refresh,
-                                    contentDescription = stringResource(R.string.content_desc_refresh_model),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(stringResource(R.string.model_refresh_action))
+                        if (activeProvider.requiresApiKey) {
+                            TextButton(
+                                onClick = { onRefreshModel(activeProvider, keyInput) },
+                                enabled = !isRefreshingModel && keyInput.isNotBlank(),
+                                modifier = Modifier.testTag("refresh_model_button")
+                            ) {
+                                if (isRefreshingModel) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(stringResource(R.string.model_refreshing))
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Refresh,
+                                        contentDescription = stringResource(R.string.content_desc_refresh_model),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(stringResource(R.string.model_refresh_action))
+                                }
                             }
                         }
                     }
@@ -334,7 +371,11 @@ fun ApiKeyBottomSheet(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = if (autoModelEnabled) {
-                                            stringResource(R.string.model_auto_option)
+                                            if (!activeProvider.requiresApiKey) {
+                                                stringResource(R.string.standard_engine_auto_option)
+                                            } else {
+                                                stringResource(R.string.model_auto_option)
+                                            }
                                         } else {
                                             stringResource(R.string.model_manual_label)
                                         },
@@ -343,7 +384,11 @@ fun ApiKeyBottomSheet(
                                     )
                                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                         Text(
-                                            text = selectedModel,
+                                            text = if (!activeProvider.requiresApiKey) {
+                                                StandardTranslatorEngine.displayLabelFor(selectedModel)
+                                            } else {
+                                                selectedModel
+                                            },
                                             style = MaterialTheme.typography.bodyMedium.copy(
                                                 fontFamily = MonoCodeFamily
                                             ),
@@ -367,7 +412,11 @@ fun ApiKeyBottomSheet(
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = stringResource(R.string.model_auto_option),
+                                        text = if (!activeProvider.requiresApiKey) {
+                                            stringResource(R.string.standard_engine_auto_option)
+                                        } else {
+                                            stringResource(R.string.model_auto_option)
+                                        },
                                         color = if (autoModelEnabled) MaterialTheme.colorScheme.primary
                                         else MaterialTheme.colorScheme.onSurface
                                     )
@@ -383,7 +432,11 @@ fun ApiKeyBottomSheet(
                                     text = {
                                         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                             Text(
-                                                text = modelId,
+                                                text = if (!activeProvider.requiresApiKey) {
+                                                    StandardTranslatorEngine.displayLabelFor(modelId)
+                                                } else {
+                                                    modelId
+                                                },
                                                 style = MaterialTheme.typography.bodySmall.copy(
                                                     fontFamily = MonoCodeFamily
                                                 ),
@@ -401,7 +454,7 @@ fun ApiKeyBottomSheet(
                         }
                     }
 
-                    if (isModelFallback && autoModelEnabled) {
+                    if (activeProvider.requiresApiKey && isModelFallback && autoModelEnabled) {
                         Text(
                             text = stringResource(R.string.model_fallback_hint),
                             style = MaterialTheme.typography.bodySmall,
@@ -425,7 +478,12 @@ fun ApiKeyBottomSheet(
                         .testTag("save_api_key_button"),
                     shape = RoundedCornerShape(14.dp)
                 ) {
-                    Text(stringResource(R.string.api_key_save))
+                    Text(
+                        stringResource(
+                            if (!activeProvider.requiresApiKey) R.string.standard_activate_button
+                            else R.string.api_key_save
+                        )
+                    )
                 }
 
                 if (hasStoredForActive) {

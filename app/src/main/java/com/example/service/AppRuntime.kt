@@ -9,6 +9,7 @@ import com.example.data.SessionRepository
 import com.example.data.TranslatorDatabase
 import com.example.engine.GeminiTranslatorEngine
 import com.example.engine.OpenAiTranslatorEngine
+import com.example.engine.StandardTranslatorEngine
 import com.example.engine.TranslatorApiEngine
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,15 +52,18 @@ object AppRuntime {
 
     val translatorEngine: GeminiTranslatorEngine by lazy { GeminiTranslatorEngine() }
     val openAiEngine: OpenAiTranslatorEngine by lazy { OpenAiTranslatorEngine() }
+    val standardEngine: StandardTranslatorEngine by lazy { StandardTranslatorEngine() }
 
     fun engineFor(provider: AiProvider): TranslatorApiEngine = when (provider) {
         AiProvider.GEMINI -> translatorEngine
         AiProvider.OPENAI -> openAiEngine
+        AiProvider.STANDARD -> standardEngine
     }
 
     fun defaultModelsFor(provider: AiProvider): List<String> = when (provider) {
         AiProvider.GEMINI -> GeminiTranslatorEngine.DEFAULT_MODEL_CHAIN
         AiProvider.OPENAI -> OpenAiTranslatorEngine.DEFAULT_MODEL_CHAIN
+        AiProvider.STANDARD -> StandardTranslatorEngine.DEFAULT_ENGINE_CHAIN
     }
 
     private val _snapshot = MutableStateFlow(RuntimeTranslationSnapshot())

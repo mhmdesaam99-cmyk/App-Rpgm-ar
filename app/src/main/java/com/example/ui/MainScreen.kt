@@ -350,11 +350,13 @@ fun MainScreen(viewModel: TranslatorViewModel) {
                                         batchDelayMs = uiState.batchDelayMs,
                                         scriptSetNameEnabled = uiState.scriptSetNameEnabled,
                                         proofreadingEnabled = uiState.proofreadingEnabled,
+                                        autoGlossaryEnabled = uiState.autoGlossaryEnabled,
                                         isRunning = uiState.isRunning,
                                         onBatchSizeSelected = viewModel::setBatchSize,
                                         onBatchDelaySelected = viewModel::setBatchDelayMs,
                                         onScriptSetNameToggled = viewModel::setScriptSetNameEnabled,
-                                        onProofreadingToggled = viewModel::setProofreadingEnabled
+                                        onProofreadingToggled = viewModel::setProofreadingEnabled,
+                                        onAutoGlossaryToggled = viewModel::setAutoGlossaryEnabled
                                     )
                                 }
 

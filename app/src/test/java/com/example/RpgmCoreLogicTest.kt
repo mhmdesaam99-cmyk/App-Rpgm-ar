@@ -6,12 +6,17 @@ import com.example.data.GlossaryEntry
 import com.example.data.GlossaryGender
 import com.example.data.ParseResult
 import com.example.data.TargetLanguage
+import com.example.engine.EscapeCodeMasker
 import com.example.engine.EscapeCodeValidator
+import com.example.engine.FatalTranslationException
 import com.example.engine.GeminiTranslatorEngine
+import com.example.engine.GlossaryScanPayload
 import com.example.engine.OpenAiTranslatorEngine
 import com.example.engine.PlainTextParser
 import com.example.engine.RpgmJsonParser
 import com.example.engine.SafZipManager
+import com.example.engine.StandardTranslatorEngine
+import com.example.engine.TranslationPromptHelper
 import com.example.ui.formatArabicEntriesCount
 import com.example.ui.formatArabicFileProgress
 import com.example.ui.formatArabicFilesCount
@@ -1415,6 +1420,221 @@ class RpgmCoreLogicTest {
         assertEquals("العمدة", parsed[1].arabicName)
         assertEquals(GlossaryGender.MALE, parsed[1].gender)
         assertTrue(parsed[1].hasAl)
+    }
+
+    @Test
+    fun quotaExhaustionHelpers_detectBillingAndZeroLimitWithoutFlaggingPerMinute() {
+        assertTrue(
+            TranslationPromptHelper.isOpenAiBillingExhausted(
+                errCode = "",
+                detail = "You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing"
+            )
+        )
+        assertTrue(
+            TranslationPromptHelper.isOpenAiBillingExhausted(
+                errCode = "insufficient_quota",
+                detail = "You exceeded your current quota"
+            )
+        )
+        assertFalse(
+            TranslationPromptHelper.isOpenAiBillingExhausted(
+                errCode = "rate_limit_exceeded",
+                detail = "Rate limit reached for requests per min."
+            )
+        )
+        assertTrue(
+            TranslationPromptHelper.isGeminiQuotaExhausted(
+                status = "RESOURCE_EXHAUSTED",
+                detail = "Quota exceeded for metric: generate_content_free_tier_requests, limit: 0"
+            )
+        )
+        assertFalse(
+            TranslationPromptHelper.isGeminiQuotaExhausted(
+                status = "RESOURCE_EXHAUSTED",
+                detail = "Quota exceeded for metric: generate_content_requests_per_minute"
+            )
+        )
+    }
+
+    @Test
+    fun openAiGenerateAutoGlossary_failsFastInOneRequestWhenNoCreditsRemaining() = runTest {
+        val calls = AtomicInteger(0)
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                calls.incrementAndGet()
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(429)
+                    .message("Too Many Requests")
+                    .body(
+                        """{"error":{"message":"You have no credits remaining. Add credits to continue using the API at https://platform.openai.com/settings/organization/billing","type":"insufficient_quota"}}"""
+                            .toResponseBody("application/json".toMediaType())
+                    )
+                    .build()
+            }
+            .build()
+
+        val engine = OpenAiTranslatorEngine(mockClient)
+        var caughtFatal: FatalTranslationException? = null
+        try {
+            engine.generateAutoGlossary(
+                apiKey = "sk-test",
+                targetLanguage = TargetLanguage.ARABIC,
+                scanPayload = GlossaryScanPayload(
+                    actorHints = emptyList(),
+                    placeNames = listOf("Town"),
+                    speakerTags = listOf("Hero"),
+                    contextSnippets = listOf("Hello!")
+                ),
+                modelChain = listOf("gpt-4.1-mini", "gpt-4o-mini", "gpt-4o")
+            )
+        } catch (e: FatalTranslationException) {
+            caughtFatal = e
+        }
+
+        assertEquals(1, calls.get())
+        assertTrue(caughtFatal != null)
+        assertTrue(caughtFatal!!.message.orEmpty().contains("OpenAI"))
+    }
+
+    @Test
+    fun escapeCodeMasker_masksAndRestoresRpgmCodesEvenWhenSpacesAdded() {
+        val original = "\\n<Mercenary>\\c[18]Hello \\n[3]!\\i[120] Gain %1 XP.\\fi"
+        val masked = EscapeCodeMasker.mask(original)
+        assertFalse(masked.text.contains("\\n[3]"))
+        assertFalse(masked.text.contains("\\c[18]"))
+        assertFalse(masked.text.contains("\\n<Mercenary>"))
+        assertEquals(6, masked.tokens.size)
+
+        // Simulate translator adding Arabic text and whitespace inside placeholder markers
+        val simulatedMt = "@@ 0 @@ @@ 1 @@ مرحباً @ @ 2 @ @! @@3@@ اكسب @@4@@ خبرة. @@5@@"
+        val restored = EscapeCodeMasker.unmask(simulatedMt, masked.tokens)
+        assertEquals("\\n<Mercenary> \\c[18] مرحباً \\n[3]! \\i[120] اكسب %1 خبرة. \\fi", restored)
+        assertTrue(EscapeCodeValidator.validate(original, restored).isValid)
+    }
+
+    @Test
+    fun aiProvider_standard_requiresNoApiKeyAndParses() {
+        assertEquals(AiProvider.STANDARD, AiProvider.fromRaw("standard"))
+        assertFalse(AiProvider.STANDARD.requiresApiKey)
+        assertTrue(AiProvider.GEMINI.requiresApiKey)
+        assertTrue(AiProvider.OPENAI.requiresApiKey)
+    }
+
+    @Test
+    fun standardEngine_googleBatchAndEscapeMaskingWorkEndToEnd() = runTest {
+        val googleCalls = AtomicInteger(0)
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                googleCalls.incrementAndGet()
+                val body = JSONArray().put(
+                    JSONArray()
+                        .put(JSONArray().put("مرحباً @@0@@\n~~~RG1~~~\nوداعاً"))
+                ).toString()
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val engine = StandardTranslatorEngine(mockClient)
+        val batch = listOf(
+            ExtractedEntry(0, "Hello \\n[1]", emptyList()),
+            ExtractedEntry(1, "Goodbye", emptyList())
+        )
+        val result = engine.translateBatchWithFallback(
+            apiKey = "",
+            targetLanguage = TargetLanguage.ARABIC,
+            batch = batch,
+            modelId = StandardTranslatorEngine.ENGINE_GOOGLE,
+            fallbackModels = emptyList()
+        )
+        assertEquals(1, googleCalls.get())
+        assertEquals("مرحباً \\n[1]", result.translated[0])
+        assertEquals("وداعاً", result.translated[1])
+        assertTrue(result.keptOriginalIds.isEmpty())
+    }
+
+    @Test
+    fun standardEngine_failsOverFromGoogle429ToBingSuccessfully() = runTest {
+        val switchedTo = mutableListOf<String>()
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                when {
+                    url.contains("translate.googleapis.com") -> Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(429)
+                        .message("Too Many Requests")
+                        .body("".toResponseBody("text/plain".toMediaType()))
+                        .build()
+
+                    url.contains("edge.microsoft.com/translate/auth") -> Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("mock-bing-jwt".toResponseBody("text/plain".toMediaType()))
+                        .build()
+
+                    url.contains("api-edge.cognitive.microsofttranslator.com") -> {
+                        val json = """[{"translations":[{"text":"أهلاً @@0@@"}]},{"translations":[{"text":"انطلق"}]}]"""
+                        Response.Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(json.toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+
+                    else -> error("Unexpected URL: $url")
+                }
+            }
+            .build()
+
+        val engine = StandardTranslatorEngine(mockClient)
+        val result = engine.translateBatchWithFallback(
+            apiKey = "",
+            targetLanguage = TargetLanguage.ARABIC,
+            batch = listOf(
+                ExtractedEntry(0, "Hi \\n[2]", emptyList()),
+                ExtractedEntry(1, "Go", emptyList())
+            ),
+            modelId = StandardTranslatorEngine.ENGINE_GOOGLE,
+            fallbackModels = listOf(StandardTranslatorEngine.ENGINE_BING),
+            onModelSwitched = { switchedTo.add(it) }
+        )
+
+        assertEquals(listOf(StandardTranslatorEngine.ENGINE_BING), switchedTo)
+        assertEquals("أهلاً \\n[2]", result.translated[0])
+        assertEquals("انطلق", result.translated[1])
+    }
+
+    @Test
+    fun standardEngine_parsesMyMemoryAndLingvaResponses() {
+        val engine = StandardTranslatorEngine()
+        assertEquals(
+            "مرحباً بالعالم",
+            engine.parseMyMemoryResponse("""{"responseStatus":200,"responseData":{"translatedText":"مرحباً بالعالم"}}""")
+        )
+        assertNull(
+            engine.parseMyMemoryResponse("""{"responseStatus":429,"responseData":{"translatedText":"MYMEMORY WARNING"}}""")
+        )
+        assertEquals(
+            "ابدأ اللعبة",
+            engine.parseLingvaResponse("""{"translation":"ابدأ اللعبة"}""")
+        )
+        assertEquals(
+            listOf("السطر الأول", "السطر الثاني"),
+            engine.splitDelimitedBatch("السطر الأول\n~~~ RG 1 ~~~\nالسطر الثاني", 2)?.map { it.trim() }
+        )
     }
 }
 

@@ -34,6 +34,7 @@ class SecureApiKeyStore(context: Context) {
     fun saveApiKey(rawKey: String) = saveApiKey(getActiveProvider(), rawKey)
 
     fun saveApiKey(provider: AiProvider, rawKey: String) {
+        if (!provider.requiresApiKey) return
         val trimmed = rawKey.trim()
         if (trimmed.isEmpty()) {
             clearApiKey(provider)
@@ -58,6 +59,7 @@ class SecureApiKeyStore(context: Context) {
     fun getApiKey(): String = getApiKey(getActiveProvider())
 
     fun getApiKey(provider: AiProvider): String {
+        if (!provider.requiresApiKey) return ""
         val (cipherKey, ivKey) = keyPrefsFor(provider)
         val ciphertextB64 = prefs.getString(cipherKey, null) ?: return ""
         val ivB64 = prefs.getString(ivKey, null) ?: return ""
@@ -77,11 +79,13 @@ class SecureApiKeyStore(context: Context) {
 
     fun hasApiKey(): Boolean = hasApiKey(getActiveProvider())
 
-    fun hasApiKey(provider: AiProvider): Boolean = getApiKey(provider).isNotBlank()
+    fun hasApiKey(provider: AiProvider): Boolean =
+        if (!provider.requiresApiKey) true else getApiKey(provider).isNotBlank()
 
     fun clearApiKey() = clearApiKey(getActiveProvider())
 
     fun clearApiKey(provider: AiProvider) {
+        if (!provider.requiresApiKey) return
         val (cipherKey, ivKey) = keyPrefsFor(provider)
         prefs.edit()
             .remove(cipherKey)
@@ -164,24 +168,37 @@ class SecureApiKeyStore(context: Context) {
             .commit()
     }
 
+    fun isAutoGlossaryEnabled(): Boolean =
+        prefs.getBoolean(KEY_AUTO_GLOSSARY_ENABLED, true)
+
+    fun setAutoGlossaryEnabled(enabled: Boolean) {
+        prefs.edit()
+            .putBoolean(KEY_AUTO_GLOSSARY_ENABLED, enabled)
+            .commit()
+    }
+
     private fun keyPrefsFor(provider: AiProvider): Pair<String, String> = when (provider) {
         AiProvider.GEMINI -> KEY_CIPHERTEXT to KEY_IV
         AiProvider.OPENAI -> KEY_OPENAI_CIPHERTEXT to KEY_OPENAI_IV
+        AiProvider.STANDARD -> error("Standard non-AI provider does not store an API key")
     }
 
     private fun modelPrefFor(provider: AiProvider): String = when (provider) {
         AiProvider.GEMINI -> KEY_SELECTED_MODEL
         AiProvider.OPENAI -> KEY_OPENAI_SELECTED_MODEL
+        AiProvider.STANDARD -> KEY_STANDARD_SELECTED_MODEL
     }
 
     private fun modelFallbackPrefFor(provider: AiProvider): String = when (provider) {
         AiProvider.GEMINI -> KEY_MODEL_IS_FALLBACK
         AiProvider.OPENAI -> KEY_OPENAI_MODEL_IS_FALLBACK
+        AiProvider.STANDARD -> KEY_STANDARD_MODEL_IS_FALLBACK
     }
 
     private fun autoModelPrefFor(provider: AiProvider): String = when (provider) {
         AiProvider.GEMINI -> KEY_AUTO_MODEL_ENABLED
         AiProvider.OPENAI -> KEY_OPENAI_AUTO_MODEL_ENABLED
+        AiProvider.STANDARD -> KEY_STANDARD_AUTO_MODEL_ENABLED
     }
 
     private fun getOrCreateSecretKey(): SecretKey {
@@ -214,6 +231,7 @@ class SecureApiKeyStore(context: Context) {
         const val PREFS_NAME = "secure_rpgm_prefs"
         const val DEFAULT_MODEL = "gemini-2.5-flash"
         const val DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
+        const val DEFAULT_STANDARD_MODEL = "google_translate"
         const val DEFAULT_BATCH_DELAY_MS = 1_000L
         const val DEFAULT_BATCH_SIZE = 20
 
@@ -230,14 +248,20 @@ class SecureApiKeyStore(context: Context) {
         private const val KEY_OPENAI_MODEL_IS_FALLBACK = "selected_openai_model_fallback"
         private const val KEY_OPENAI_AUTO_MODEL_ENABLED = "openai_auto_model_enabled"
 
+        private const val KEY_STANDARD_SELECTED_MODEL = "selected_standard_engine"
+        private const val KEY_STANDARD_MODEL_IS_FALLBACK = "selected_standard_engine_fallback"
+        private const val KEY_STANDARD_AUTO_MODEL_ENABLED = "standard_auto_engine_enabled"
+
         private const val KEY_BATCH_DELAY_MS = "batch_delay_ms"
         private const val KEY_BATCH_SIZE = "batch_size"
         private const val KEY_SCRIPT_SETNAME_ENABLED = "script_setname_enabled"
         private const val KEY_PROOFREADING_ENABLED = "proofreading_enabled"
+        private const val KEY_AUTO_GLOSSARY_ENABLED = "auto_glossary_enabled"
 
         fun defaultModelFor(provider: AiProvider): String = when (provider) {
             AiProvider.GEMINI -> DEFAULT_MODEL
             AiProvider.OPENAI -> DEFAULT_OPENAI_MODEL
+            AiProvider.STANDARD -> DEFAULT_STANDARD_MODEL
         }
     }
 }

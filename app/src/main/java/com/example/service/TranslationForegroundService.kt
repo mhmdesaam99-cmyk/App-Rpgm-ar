@@ -137,7 +137,7 @@ class TranslationForegroundService : Service() {
         val engine = AppRuntime.engineFor(provider)
 
         val apiKey = apiKeyStore.getApiKey(provider)
-        if (apiKey.isBlank()) {
+        if (provider.requiresApiKey && apiKey.isBlank()) {
             AppRuntime.emitMessage(getString(R.string.api_key_required_error_fmt, provider.displayName))
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -190,62 +190,73 @@ class TranslationForegroundService : Service() {
                 val targetLanguage = TargetLanguage.fromCode(meta?.targetLanguage ?: TargetLanguage.ARABIC.code)
                 val queue = repository.getAllFiles()
 
-                // 2. Zero-input automatic Pre-Pass Auto-Glossary before translating maps
+                // 2. Build active queue first so Auto-Glossary only runs when actually needed
+                val orderedQueue = if (!retryTargetPath.isNullOrBlank()) {
+                    val target = queue.firstOrNull { it.filePath == retryTargetPath }
+                    listOfNotNull(target)
+                } else {
+                    queue.filter { it.isSelected }
+                }
+                val hasJsonInQueue = orderedQueue.any { it.isJson && FileStatus.fromRaw(it.status) != FileStatus.ERROR }
+                val shouldBuildGlossary = provider.requiresApiKey &&
+                    apiKeyStore.isAutoGlossaryEnabled() &&
+                    hasJsonInQueue &&
+                    targetLanguage == TargetLanguage.ARABIC
+
+                // Optional automatic Pre-Pass Auto-Glossary (AI + RPG Maker JSON only; never blocks .txt or non-AI!)
                 var glossary: List<GlossaryEntry> = repository.readGlossary()
-                if (glossary.isEmpty() && targetLanguage == TargetLanguage.ARABIC) {
+                if (glossary.isEmpty() && shouldBuildGlossary) {
                     val jsonCandidates = queue.filter { it.isJson && FileStatus.fromRaw(it.status) != FileStatus.ERROR }
                         .filter {
                             val base = RpgmJsonParser.normalizeBaseName(it.fileName)
                             base == "actors" || base == "mapinfos" || base == "map"
                         }
                         .take(16)
-                    val txtCandidates = if (jsonCandidates.isEmpty()) {
-                        queue.filter { it.isTxt && FileStatus.fromRaw(it.status) != FileStatus.ERROR }
-                            .take(10)
-                    } else {
-                        emptyList()
-                    }
-                    val sampleCandidates = jsonCandidates + txtCandidates
-                    if (sampleCandidates.isNotEmpty()) {
+                    if (jsonCandidates.isNotEmpty()) {
                         AppRuntime.updateSnapshot { it.copy(isBuildingGlossary = true) }
                         AppRuntime.appendLog(
                             LogLevel.INFO,
                             "القاموس التلقائي",
-                            "جاري فحص ${sampleCandidates.size} ملفات لاستخراج الشخصيات والأماكن والنوع الاجتماعي تلقائياً…"
+                            "جاري فحص ${jsonCandidates.size} ملفات لاستخراج الشخصيات والأماكن والنوع الاجتماعي تلقائياً…"
                         )
-                        val filePairs = sampleCandidates.map { entity ->
+                        val filePairs = jsonCandidates.map { entity ->
                             entity.fileName to repository.readOriginalText(entity.originalFileRef)
                         }
                         val scanPayload = withContext(Dispatchers.Default) {
-                            if (jsonCandidates.isNotEmpty()) {
-                                RpgmJsonParser.collectGlossarySamples(filePairs)
-                            } else {
-                                PlainTextParser.collectGlossarySamples(filePairs)
-                            }
+                            RpgmJsonParser.collectGlossarySamples(filePairs)
                         }
                         if (!scanPayload.isEmpty()) {
-                            glossary = engine.generateAutoGlossary(
-                                apiKey = apiKey,
-                                targetLanguage = targetLanguage,
-                                scanPayload = scanPayload,
-                                modelChain = listOf(activeModelId) + fallbackModels,
-                                onLog = { lvl, msg -> AppRuntime.appendLog(lvl, "القاموس التلقائي", msg) }
-                            )
-                            if (glossary.isNotEmpty()) {
-                                repository.saveGlossary(glossary)
-                                AppRuntime.emitMessage(getString(R.string.glossary_built_toast_fmt, glossary.size))
+                            try {
+                                glossary = engine.generateAutoGlossary(
+                                    apiKey = apiKey,
+                                    targetLanguage = targetLanguage,
+                                    scanPayload = scanPayload,
+                                    modelChain = listOf(activeModelId) + fallbackModels,
+                                    onLog = { lvl, msg -> AppRuntime.appendLog(lvl, "القاموس التلقائي", msg) }
+                                )
+                                if (glossary.isNotEmpty()) {
+                                    repository.saveGlossary(glossary)
+                                    AppRuntime.emitMessage(getString(R.string.glossary_built_toast_fmt, glossary.size))
+                                }
+                            } catch (e: FatalTranslationException) {
+                                val msg = e.message ?: "توقف بناء القاموس التلقائي بسبب خطأ في المفتاح أو الرصيد."
+                                AppRuntime.appendLog(LogLevel.ERROR, provider.shortBadge, msg)
+                                AppRuntime.emitMessage(msg)
+                                return@launch
                             }
                         }
                         AppRuntime.updateSnapshot { it.copy(isBuildingGlossary = false) }
                     }
-                }
-
-                // 3. Build queue respecting user file checkboxes
-                val orderedQueue = if (!retryTargetPath.isNullOrBlank()) {
-                    val target = queue.firstOrNull { it.filePath == retryTargetPath }
-                    listOfNotNull(target)
-                } else {
-                    queue.filter { it.isSelected }
+                } else if (glossary.isEmpty() && orderedQueue.isNotEmpty()) {
+                    val skipReason = when {
+                        !provider.requiresApiKey -> "تخطي القاموس التلقائي (المترجم القياسي يعمل مباشرة بدون قاموس)."
+                        !hasJsonInQueue -> "تخطي القاموس التلقائي لترجمة ملفات TXT مباشرة."
+                        !apiKeyStore.isAutoGlossaryEnabled() -> "تم تعطيل بناء القاموس التلقائي من الإعدادات المتقدمة."
+                        else -> null
+                    }
+                    if (skipReason != null) {
+                        AppRuntime.appendLog(LogLevel.INFO, "النظام", skipReason)
+                    }
                 }
 
                 val translatableTotal = orderedQueue.count {
@@ -338,7 +349,7 @@ class TranslationForegroundService : Service() {
         val meta = repository.getSessionMeta()
         val targetLanguage = TargetLanguage.fromCode(meta?.targetLanguage ?: TargetLanguage.ARABIC.code)
         val includeScriptSetNames = apiKeyStore.isScriptSetNameEnabled()
-        val enableProofreading = apiKeyStore.isProofreadingEnabled()
+        val enableProofreading = provider.requiresApiKey && apiKeyStore.isProofreadingEnabled()
         val batchSize = apiKeyStore.getBatchSize()
 
         val entity = repository.getFileByPath(filePath) ?: return true

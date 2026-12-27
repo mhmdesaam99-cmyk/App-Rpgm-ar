@@ -145,6 +145,7 @@ class OpenAiTranslatorEngine(
             .filter { it.isNotEmpty() }
             .distinct()
             .ifEmpty { DEFAULT_MODEL_CHAIN }
+            .take(TranslationPromptHelper.MAX_AUXILIARY_MODELS)
 
         for ((idx, modelId) in safeChain.withIndex()) {
             val hasNext = idx < safeChain.lastIndex
@@ -158,10 +159,21 @@ class OpenAiTranslatorEngine(
                     .build()
                 val (code, body, _) = TranslationPromptHelper.awaitCall(httpClient.newCall(request))
                 if (code !in 200..299) {
+                    val errCode = TranslationPromptHelper.extractApiErrorCode(body)
                     val detail = TranslationPromptHelper.extractApiErrorMessage(body)
-                    onLog(LogLevel.WARN, "فشل بناء القاموس عبر OpenAI ($modelId, HTTP $code): $detail")
                     if (code in 401..403) {
-                        throw FatalTranslationException("مفتاح OpenAI API غير صالح أو لا يملك صلاحية الوصول (HTTP $code): $detail")
+                        throw FatalTranslationException(
+                            "مفتاح OpenAI API غير صالح أو لا يملك صلاحية الوصول (HTTP $code): $detail"
+                        )
+                    }
+                    if (code == 429 && TranslationPromptHelper.isOpenAiBillingExhausted(errCode, detail)) {
+                        throw FatalTranslationException(
+                            "رصيد حساب OpenAI Platform غير كافٍ (لا يوجد رصيد متبقٍ في API). اشحن الرصيد في platform.openai.com/settings/organization/billing أو بدّل إلى مفتاح آخر."
+                        )
+                    }
+                    onLog(LogLevel.WARN, "فشل بناء القاموس عبر OpenAI ($modelId, HTTP $code): $detail")
+                    if (code == 429) {
+                        return@withContext emptyList()
                     }
                     if (hasNext) continue
                     return@withContext emptyList()
@@ -198,6 +210,7 @@ class OpenAiTranslatorEngine(
             .filter { it.isNotEmpty() }
             .distinct()
             .ifEmpty { DEFAULT_MODEL_CHAIN }
+            .take(TranslationPromptHelper.MAX_AUXILIARY_MODELS)
 
         for (modelId in safeChain) {
             try {
@@ -210,6 +223,12 @@ class OpenAiTranslatorEngine(
                     .build()
                 val (code, body, _) = TranslationPromptHelper.awaitCall(httpClient.newCall(request))
                 if (code !in 200..299) {
+                    val errCode = TranslationPromptHelper.extractApiErrorCode(body)
+                    val detail = TranslationPromptHelper.extractApiErrorMessage(body)
+                    if (code in 401..403 || (code == 429 && TranslationPromptHelper.isOpenAiBillingExhausted(errCode, detail))) {
+                        onLog(LogLevel.WARN, "توقف التدقيق اللغوي عبر OpenAI بسبب المفتاح أو نفاد الرصيد (HTTP $code).")
+                        return@withContext draftTranslations
+                    }
                     onLog(LogLevel.WARN, "تعذر التدقيق اللغوي عبر $modelId (HTTP $code) — الإبقاء على المسودة الحالية.")
                     continue
                 }
@@ -252,6 +271,7 @@ class OpenAiTranslatorEngine(
             .filter { it.isNotEmpty() }
             .distinct()
             .ifEmpty { DEFAULT_MODEL_CHAIN }
+            .take(TranslationPromptHelper.MAX_TRANSLATION_MODELS)
 
         var currentModelIndex = 0
         val translated = linkedMapOf<Int, String>()
@@ -510,11 +530,11 @@ class OpenAiTranslatorEngine(
         val (code, bodyText, retryAfterHeader) = TranslationPromptHelper.awaitCall(httpClient.newCall(request))
 
         if (code == 429) {
-            val errCode = TranslationPromptHelper.extractApiErrorCode(bodyText).lowercase()
+            val errCode = TranslationPromptHelper.extractApiErrorCode(bodyText)
             val detail = TranslationPromptHelper.extractApiErrorMessage(bodyText)
-            if (errCode == "insufficient_quota" || detail.contains("exceeded your current quota", ignoreCase = true)) {
+            if (TranslationPromptHelper.isOpenAiBillingExhausted(errCode, detail)) {
                 throw FatalTranslationException(
-                    "رصيد حساب OpenAI Platform غير كافٍ (insufficient_quota).\nتحقق من خطة الفوترة أو الرصيد في platform.openai.com."
+                    "رصيد حساب OpenAI Platform غير كافٍ (لا يوجد رصيد متبقٍ في API). اشحن الرصيد في platform.openai.com/settings/organization/billing أو بدّل إلى مفتاح آخر."
                 )
             }
             throw RateLimitHttpException(

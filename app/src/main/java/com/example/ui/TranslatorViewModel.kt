@@ -73,6 +73,7 @@ data class TranslatorUiState(
     val batchSize: Int = SecureApiKeyStore.DEFAULT_BATCH_SIZE,
     val scriptSetNameEnabled: Boolean = false,
     val proofreadingEnabled: Boolean = false,
+    val autoGlossaryEnabled: Boolean = true,
     val showApiKeySheet: Boolean = false,
     val showResetDialog: Boolean = false,
     val editingGlossaryEntry: GlossaryEntry? = null
@@ -162,7 +163,8 @@ class TranslatorViewModel(
             batchDelayMs = apiKeyStore.getBatchDelayMs(),
             batchSize = apiKeyStore.getBatchSize(),
             scriptSetNameEnabled = apiKeyStore.isScriptSetNameEnabled(),
-            proofreadingEnabled = apiKeyStore.isProofreadingEnabled()
+            proofreadingEnabled = apiKeyStore.isProofreadingEnabled(),
+            autoGlossaryEnabled = apiKeyStore.isAutoGlossaryEnabled()
         )
     )
     val uiState: StateFlow<TranslatorUiState> = _uiState.asStateFlow()
@@ -316,7 +318,11 @@ class TranslatorViewModel(
         apiKeyStore.saveActiveProvider(provider)
         val hasGemini = apiKeyStore.hasApiKey(AiProvider.GEMINI)
         val hasOpenAi = apiKeyStore.hasApiKey(AiProvider.OPENAI)
-        val hasSelected = if (provider == AiProvider.GEMINI) hasGemini else hasOpenAi
+        val hasSelected = when (provider) {
+            AiProvider.GEMINI -> hasGemini
+            AiProvider.OPENAI -> hasOpenAi
+            AiProvider.STANDARD -> true
+        }
         val selectedModel = apiKeyStore.getSelectedModel(provider)
         val autoMode = apiKeyStore.isAutoModelEnabled(provider)
         val isFallback = apiKeyStore.isModelFallback(provider)
@@ -349,10 +355,16 @@ class TranslatorViewModel(
     fun saveApiKey(provider: AiProvider, rawKey: String) {
         try {
             apiKeyStore.saveActiveProvider(provider)
-            apiKeyStore.saveApiKey(provider, rawKey)
+            if (provider.requiresApiKey) {
+                apiKeyStore.saveApiKey(provider, rawKey)
+            }
             val hasGemini = apiKeyStore.hasApiKey(AiProvider.GEMINI)
             val hasOpenAi = apiKeyStore.hasApiKey(AiProvider.OPENAI)
-            val saved = if (provider == AiProvider.GEMINI) hasGemini else hasOpenAi
+            val saved = when (provider) {
+                AiProvider.GEMINI -> hasGemini
+                AiProvider.OPENAI -> hasOpenAi
+                AiProvider.STANDARD -> true
+            }
             val selectedModel = apiKeyStore.getSelectedModel(provider)
             val autoMode = apiKeyStore.isAutoModelEnabled(provider)
             val isFallback = apiKeyStore.isModelFallback(provider)
@@ -380,7 +392,9 @@ class TranslatorViewModel(
                     showApiKeySheet = false
                 )
             }
-            if (saved) {
+            if (!provider.requiresApiKey) {
+                emitMessage("تم تفعيل المترجم القياسي المجاني (بدون AI)")
+            } else if (saved) {
                 emitMessage("تم حفظ مفتاح ${provider.shortBadge} بنجاح")
                 if (autoMode) {
                     refreshModelFromApi(provider, rawKey.trim())
@@ -399,7 +413,11 @@ class TranslatorViewModel(
         val hasGemini = apiKeyStore.hasApiKey(AiProvider.GEMINI)
         val hasOpenAi = apiKeyStore.hasApiKey(AiProvider.OPENAI)
         val active = _uiState.value.activeProvider
-        val activeHasKey = if (active == AiProvider.GEMINI) hasGemini else hasOpenAi
+        val activeHasKey = when (active) {
+            AiProvider.GEMINI -> hasGemini
+            AiProvider.OPENAI -> hasOpenAi
+            AiProvider.STANDARD -> true
+        }
         _uiState.update {
             it.copy(
                 hasGeminiKey = hasGemini,
@@ -443,6 +461,9 @@ class TranslatorViewModel(
         provider: AiProvider = _uiState.value.activeProvider,
         overrideKey: String? = null
     ) {
+        if (!provider.requiresApiKey) {
+            return
+        }
         val key = (overrideKey ?: apiKeyStore.getApiKey(provider)).trim()
         if (key.isEmpty()) {
             emitMessage("يرجى إدخال مفتاح ${provider.displayName} API أولاً.")
@@ -512,6 +533,17 @@ class TranslatorViewModel(
     fun setProofreadingEnabled(enabled: Boolean) {
         apiKeyStore.setProofreadingEnabled(enabled)
         _uiState.update { it.copy(proofreadingEnabled = enabled) }
+    }
+
+    fun setAutoGlossaryEnabled(enabled: Boolean) {
+        apiKeyStore.setAutoGlossaryEnabled(enabled)
+        _uiState.update { it.copy(autoGlossaryEnabled = enabled) }
+        AppRuntime.appendLog(
+            LogLevel.INFO,
+            "النظام",
+            if (enabled) "تم تفعيل بناء القاموس التلقائي لملفات ألعاب RPG Maker (JSON)."
+            else "تم تعطيل بناء القاموس التلقائي — ستبدأ الترجمة مباشرة."
+        )
     }
 
     fun toggleFileSelection(filePath: String, isSelected: Boolean) {
@@ -745,9 +777,10 @@ class TranslatorViewModel(
     }
 
     fun startOrResumeTranslation() {
-        if (!apiKeyStore.hasApiKey()) {
+        val provider = apiKeyStore.getActiveProvider()
+        if (provider.requiresApiKey && !apiKeyStore.hasApiKey(provider)) {
             _uiState.update { it.copy(showApiKeySheet = true) }
-            emitMessage("يرجى إدخال مفتاح ${_uiState.value.activeProvider.displayName} API أولاً لبدء التعريب.")
+            emitMessage("يرجى إدخال مفتاح ${provider.displayName} API أولاً لبدء التعريب.")
             return
         }
         if (_uiState.value.selectedFilesCount == 0) {
@@ -762,9 +795,10 @@ class TranslatorViewModel(
     }
 
     fun retrySingleFile(filePath: String) {
-        if (!apiKeyStore.hasApiKey()) {
+        val provider = apiKeyStore.getActiveProvider()
+        if (provider.requiresApiKey && !apiKeyStore.hasApiKey(provider)) {
             _uiState.update { it.copy(showApiKeySheet = true) }
-            emitMessage("يرجى إدخال مفتاح ${_uiState.value.activeProvider.displayName} API أولاً.")
+            emitMessage("يرجى إدخال مفتاح ${provider.displayName} API أولاً.")
             return
         }
         TranslationForegroundService.retryFile(appContext, filePath)

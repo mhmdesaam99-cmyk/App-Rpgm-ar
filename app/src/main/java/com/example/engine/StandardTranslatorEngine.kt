@@ -1,0 +1,480 @@
+package com.example.engine
+
+import android.util.Log
+import com.example.data.AiProvider
+import com.example.data.ExtractedEntry
+import com.example.data.GlossaryEntry
+import com.example.data.LogLevel
+import com.example.data.TargetLanguage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import okhttp3.FormBody
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.URLEncoder
+
+/**
+ * Free, zero-API-key, non-AI machine translation engine supporting:
+ * - Google Translate (free public gtx endpoint)
+ * - Microsoft / Bing Translate (Edge neural translator endpoint)
+ * - MyMemory Translated API (free public REST API)
+ * - Lingva Translate (open-source public proxy)
+ *
+ * Automatically masks RPG Maker escape codes before translation and restores them afterwards,
+ * with automatic failover across engines when one endpoint rate-limits or fails.
+ */
+class StandardTranslatorEngine(
+    private val httpClient: OkHttpClient = TranslationPromptHelper.defaultHttpClient()
+) : TranslatorApiEngine {
+
+    override val provider: AiProvider = AiProvider.STANDARD
+    override val defaultModelChain: List<String> = DEFAULT_ENGINE_CHAIN
+
+    @Volatile
+    private var cachedBingToken: String? = null
+
+    @Volatile
+    private var cachedBingTokenExpiryMs: Long = 0L
+
+    override suspend fun fetchRankedModels(apiKey: String): RankedModelsResult =
+        RankedModelsResult(DEFAULT_ENGINE_CHAIN, isFallback = false)
+
+    override suspend fun generateAutoGlossary(
+        apiKey: String,
+        targetLanguage: TargetLanguage,
+        scanPayload: GlossaryScanPayload,
+        modelChain: List<String>,
+        onLog: (LogLevel, String) -> Unit
+    ): List<GlossaryEntry> = emptyList()
+
+    override suspend fun proofreadBatch(
+        apiKey: String,
+        targetLanguage: TargetLanguage,
+        items: List<ExtractedEntry>,
+        draftTranslations: Map<Int, String>,
+        glossary: List<GlossaryEntry>,
+        modelChain: List<String>,
+        onLog: (LogLevel, String) -> Unit
+    ): Map<Int, String> = draftTranslations
+
+    override suspend fun translateBatchWithFallback(
+        apiKey: String,
+        targetLanguage: TargetLanguage,
+        batch: List<ExtractedEntry>,
+        modelId: String,
+        fallbackModels: List<String>,
+        glossary: List<GlossaryEntry>,
+        validateEscapeCodes: Boolean,
+        onSplittingStatus: (Boolean) -> Unit,
+        onRateLimitWaitSeconds: (Long) -> Unit,
+        onModelSwitched: (String) -> Unit,
+        onLog: (LogLevel, String) -> Unit
+    ): BatchTranslationResult {
+        if (batch.isEmpty()) return BatchTranslationResult(emptyMap(), emptySet())
+
+        val engineChain = (listOf(modelId) + fallbackModels + DEFAULT_ENGINE_CHAIN)
+            .map { it.trim().lowercase() }
+            .filter { it in DEFAULT_ENGINE_CHAIN }
+            .distinct()
+            .ifEmpty { DEFAULT_ENGINE_CHAIN }
+
+        val maskedItems = batch.map { it to EscapeCodeMasker.mask(it.text) }
+        val translated = linkedMapOf<Int, String>()
+        val keptOriginal = linkedSetOf<Int>()
+        val escapeMismatchIds = linkedSetOf<Int>()
+        var lastError: Exception? = null
+
+        for ((idx, engineId) in engineChain.withIndex()) {
+            if (idx > 0) {
+                val label = displayLabelFor(engineId)
+                onLog(LogLevel.WARN, "التبديل تلقائياً إلى محرك الترجمة البديل: $label")
+                onModelSwitched(engineId)
+            }
+            try {
+                val rawMap = when (engineId) {
+                    ENGINE_GOOGLE -> translateViaGoogle(targetLanguage, maskedItems, onLog)
+                    ENGINE_BING -> translateViaBing(targetLanguage, maskedItems)
+                    ENGINE_MYMEMORY -> translateViaMyMemory(targetLanguage, maskedItems)
+                    ENGINE_LINGVA -> translateViaLingva(targetLanguage, maskedItems)
+                    else -> continue
+                }
+
+                for ((entry, masked) in maskedItems) {
+                    val rawTranslated = rawMap[entry.id]
+                    if (rawTranslated.isNullOrBlank()) {
+                        translated[entry.id] = entry.text
+                        keptOriginal.add(entry.id)
+                        continue
+                    }
+                    val restored = EscapeCodeMasker.unmask(rawTranslated, masked.tokens)
+                    if (validateEscapeCodes && !EscapeCodeValidator.validate(entry.text, restored).isValid) {
+                        val check = EscapeCodeValidator.validate(entry.text, restored)
+                        onLog(
+                            LogLevel.WARN,
+                            "تغيّر رمز تحكم في السطر #${entry.id} عبر ${displayLabelFor(engineId)} (${check.formatMismatchSummary()}) — أُبقي النص الأصلي لحماية اللعبة."
+                        )
+                        translated[entry.id] = entry.text
+                        keptOriginal.add(entry.id)
+                        escapeMismatchIds.add(entry.id)
+                    } else {
+                        translated[entry.id] = restored
+                    }
+                }
+
+                return BatchTranslationResult(
+                    translated = translated,
+                    keptOriginalIds = keptOriginal,
+                    hadSplitFallback = false,
+                    escapeMismatchIds = escapeMismatchIds
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                Log.w(TAG, "Non-AI engine $engineId failed: ${e.message}")
+                onLog(
+                    LogLevel.WARN,
+                    "تعذر الاتصال بمحرك ${displayLabelFor(engineId)}: ${e.message?.take(160) ?: "خطأ غير معروف"}"
+                )
+                if (idx < engineChain.lastIndex) {
+                    delay(350L)
+                }
+            }
+        }
+
+        throw FatalTranslationException(
+            message = "تعذر الاتصال بجميع محركات الترجمة المجانية (Google / Bing / MyMemory / Lingva). تحقق من اتصال الإنترنت وحاول مجدداً." +
+                (lastError?.message?.takeIf { it.isNotBlank() }?.let { "\n$it" } ?: ""),
+            cause = lastError
+        )
+    }
+
+    internal suspend fun translateViaGoogle(
+        targetLanguage: TargetLanguage,
+        items: List<Pair<ExtractedEntry, EscapeCodeMasker.MaskedText>>,
+        onLog: (LogLevel, String) -> Unit
+    ): Map<Int, String> = withContext(Dispatchers.IO) {
+        if (items.size == 1) {
+            val (entry, masked) = items.first()
+            return@withContext mapOf(entry.id to googleSingleRequest(targetLanguage.code, masked.text))
+        }
+
+        // Safe batch join with unique numeric markers to avoid per-line HTTP spam
+        val totalChars = items.sumOf { it.second.text.length + 18 }
+        if (totalChars <= GOOGLE_BATCH_MAX_CHARS) {
+            val combined = buildString {
+                items.forEachIndexed { idx, (_, masked) ->
+                    if (idx > 0) append('\n').append(BATCH_DELIMITER_PREFIX).append(idx).append(BATCH_DELIMITER_SUFFIX).append('\n')
+                    append(masked.text)
+                }
+            }
+            val combinedOut = googleSingleRequest(targetLanguage.code, combined)
+            val splitResult = splitDelimitedBatch(combinedOut, items.size)
+            if (splitResult != null) {
+                return@withContext items.mapIndexed { idx, (entry, _) ->
+                    entry.id to splitResult[idx].trim()
+                }.toMap()
+            }
+            onLog(LogLevel.INFO, "Google Translate: إعادة ترجمة هذه الدفعة سطراً بسطر للحفاظ على تطابق الأسطر.")
+        }
+
+        val map = linkedMapOf<Int, String>()
+        for ((entry, masked) in items) {
+            map[entry.id] = googleSingleRequest(targetLanguage.code, masked.text)
+        }
+        map
+    }
+
+    private suspend fun googleSingleRequest(targetCode: String, text: String): String {
+        val url = GOOGLE_TRANSLATE_ENDPOINT.toHttpUrlOrNull()!!
+            .newBuilder()
+            .addQueryParameter("client", "gtx")
+            .addQueryParameter("sl", "auto")
+            .addQueryParameter("tl", mapGoogleTargetCode(targetCode))
+            .addQueryParameter("dt", "t")
+            .build()
+        val formBody = FormBody.Builder()
+            .add("q", text)
+            .build()
+        val request = Request.Builder()
+            .url(url)
+            .addHeader("User-Agent", DEFAULT_USER_AGENT)
+            .post(formBody)
+            .build()
+
+        val (code, body, _) = TranslationPromptHelper.awaitCall(httpClient.newCall(request))
+        if (code == 429) {
+            throw IOException("Google Translate: تجاوز مؤقت للطلبات (HTTP 429)")
+        }
+        if (code !in 200..299) {
+            throw IOException("Google Translate HTTP $code")
+        }
+        return parseGoogleGtxResponse(body)
+            ?: throw IOException("Google Translate: استجابة غير متوقعة")
+    }
+
+    internal suspend fun translateViaBing(
+        targetLanguage: TargetLanguage,
+        items: List<Pair<ExtractedEntry, EscapeCodeMasker.MaskedText>>
+    ): Map<Int, String> = withContext(Dispatchers.IO) {
+        val token = getOrFetchBingAuthToken()
+        val bingLang = mapBingTargetCode(targetLanguage.code)
+        val url = BING_TRANSLATE_ENDPOINT.toHttpUrlOrNull()!!
+            .newBuilder()
+            .addQueryParameter("from", "")
+            .addQueryParameter("to", bingLang)
+            .addQueryParameter("api-version", "3.0")
+            .build()
+
+        val arr = JSONArray()
+        for ((_, masked) in items) {
+            arr.put(JSONObject().put("Text", masked.text))
+        }
+        val request = Request.Builder()
+            .url(url)
+            .addHeader("Authorization", "Bearer $token")
+            .addHeader("Content-Type", "application/json; charset=utf-8")
+            .addHeader("User-Agent", DEFAULT_USER_AGENT)
+            .post(arr.toString().toRequestBody(TranslationPromptHelper.JSON_MEDIA_TYPE))
+            .build()
+
+        var (code, body, _) = TranslationPromptHelper.awaitCall(httpClient.newCall(request))
+        if (code == 401) {
+            // Token expired; refresh once
+            cachedBingToken = null
+            cachedBingTokenExpiryMs = 0L
+            val freshToken = getOrFetchBingAuthToken()
+            val retryReq = request.newBuilder()
+                .header("Authorization", "Bearer $freshToken")
+                .build()
+            val retryTriple = TranslationPromptHelper.awaitCall(httpClient.newCall(retryReq))
+            code = retryTriple.code
+            body = retryTriple.body
+        }
+        if (code !in 200..299) {
+            throw IOException("Microsoft/Bing HTTP $code")
+        }
+        val parsed = parseBingResponse(body)
+            ?: throw IOException("Microsoft/Bing: استجابة غير متوقعة")
+        if (parsed.size != items.size) {
+            throw IOException("Microsoft/Bing: عدد النصوص المُرجعة غير مطابق (${parsed.size}/${items.size})")
+        }
+        items.mapIndexed { idx, (entry, _) -> entry.id to parsed[idx] }.toMap()
+    }
+
+    private suspend fun getOrFetchBingAuthToken(): String {
+        val existing = cachedBingToken
+        if (!existing.isNullOrBlank() && System.currentTimeMillis() < cachedBingTokenExpiryMs) {
+            return existing
+        }
+        val request = Request.Builder()
+            .url(BING_AUTH_ENDPOINT)
+            .addHeader("User-Agent", DEFAULT_USER_AGENT)
+            .get()
+            .build()
+        val (code, body, _) = TranslationPromptHelper.awaitCall(httpClient.newCall(request))
+        if (code !in 200..299 || body.isBlank()) {
+            throw IOException("تعذر الحصول على رمز Bing المؤقت (HTTP $code)")
+        }
+        val token = body.trim()
+        cachedBingToken = token
+        cachedBingTokenExpiryMs = System.currentTimeMillis() + BING_TOKEN_TTL_MS
+        return token
+    }
+
+    internal suspend fun translateViaMyMemory(
+        targetLanguage: TargetLanguage,
+        items: List<Pair<ExtractedEntry, EscapeCodeMasker.MaskedText>>
+    ): Map<Int, String> = withContext(Dispatchers.IO) {
+        val map = linkedMapOf<Int, String>()
+        for ((entry, masked) in items) {
+            val sourceLang = if (looksMostlyLatin(masked.text)) "en" else "autodetect"
+            val url = MYMEMORY_ENDPOINT.toHttpUrlOrNull()!!
+                .newBuilder()
+                .addQueryParameter("q", masked.text)
+                .addQueryParameter("langpair", "$sourceLang|${mapMyMemoryTargetCode(targetLanguage.code)}")
+                .build()
+            val request = Request.Builder()
+                .url(url)
+                .addHeader("User-Agent", DEFAULT_USER_AGENT)
+                .get()
+                .build()
+            val (code, body, _) = TranslationPromptHelper.awaitCall(httpClient.newCall(request))
+            if (code !in 200..299) {
+                throw IOException("MyMemory HTTP $code")
+            }
+            val text = parseMyMemoryResponse(body)
+                ?: throw IOException("MyMemory: تجاوز الحصة اليومية أو استجابة فارغة")
+            map[entry.id] = text
+        }
+        map
+    }
+
+    internal suspend fun translateViaLingva(
+        targetLanguage: TargetLanguage,
+        items: List<Pair<ExtractedEntry, EscapeCodeMasker.MaskedText>>
+    ): Map<Int, String> = withContext(Dispatchers.IO) {
+        val map = linkedMapOf<Int, String>()
+        val targetCode = mapGoogleTargetCode(targetLanguage.code)
+        for ((entry, masked) in items) {
+            val encoded = URLEncoder.encode(masked.text, "UTF-8").replace("+", "%20")
+            val url = "$LINGVA_ENDPOINT/auto/$targetCode/$encoded"
+            val request = Request.Builder()
+                .url(url)
+                .addHeader("User-Agent", DEFAULT_USER_AGENT)
+                .get()
+                .build()
+            val (code, body, _) = TranslationPromptHelper.awaitCall(httpClient.newCall(request))
+            if (code !in 200..299) {
+                throw IOException("Lingva HTTP $code")
+            }
+            val text = parseLingvaResponse(body)
+                ?: throw IOException("Lingva: استجابة غير متوقعة")
+            map[entry.id] = text
+        }
+        map
+    }
+
+    internal fun parseGoogleGtxResponse(body: String): String? {
+        return try {
+            val root = JSONArray(body)
+            val sentences = root.optJSONArray(0) ?: return null
+            val sb = StringBuilder()
+            for (i in 0 until sentences.length()) {
+                val seg = sentences.optJSONArray(i) ?: continue
+                val chunk = seg.optString(0)
+                if (chunk.isNotEmpty() && chunk != "null") {
+                    sb.append(chunk)
+                }
+            }
+            sb.toString().takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal fun parseBingResponse(body: String): List<String>? {
+        return try {
+            val arr = JSONArray(body)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: return null
+                    val translations = obj.optJSONArray("translations") ?: return null
+                    val first = translations.optJSONObject(0) ?: return null
+                    add(first.optString("text"))
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal fun parseMyMemoryResponse(body: String): String? {
+        return try {
+            val root = JSONObject(body)
+            val status = root.optInt("responseStatus", 200)
+            if (status == 429 || status >= 400) return null
+            val data = root.optJSONObject("responseData") ?: return null
+            val translated = data.optString("translatedText").trim()
+            if (translated.isEmpty() || translated.contains("MYMEMORY WARNING", ignoreCase = true)) {
+                null
+            } else {
+                translated
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal fun parseLingvaResponse(body: String): String? {
+        return try {
+            JSONObject(body).optString("translation").takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal fun splitDelimitedBatch(combinedText: String, expectedCount: Int): List<String>? {
+        if (expectedCount <= 1) return listOf(combinedText)
+        val parts = mutableListOf<String>()
+        var cursor = 0
+        for (i in 1 until expectedCount) {
+            val markerRegex = Regex("""\s*~\s*~\s*~\s*RG\s*$i\s*~\s*~\s*~\s*""", RegexOption.IGNORE_CASE)
+            val match = markerRegex.find(combinedText, startIndex = cursor) ?: return null
+            parts.add(combinedText.substring(cursor, match.range.first))
+            cursor = match.range.last + 1
+        }
+        parts.add(combinedText.substring(cursor))
+        return if (parts.size == expectedCount) parts else null
+    }
+
+    private fun looksMostlyLatin(text: String): Boolean {
+        var latin = 0
+        var letters = 0
+        for (ch in text) {
+            if (ch.isLetter()) {
+                letters++
+                if (ch in 'A'..'Z' || ch in 'a'..'z') latin++
+            }
+        }
+        return letters > 0 && latin * 10 >= letters * 6
+    }
+
+    private fun mapGoogleTargetCode(code: String): String = when (code) {
+        "zh" -> "zh-CN"
+        else -> code
+    }
+
+    private fun mapBingTargetCode(code: String): String = when (code) {
+        "zh" -> "zh-Hans"
+        else -> code
+    }
+
+    private fun mapMyMemoryTargetCode(code: String): String = when (code) {
+        "zh" -> "zh-CN"
+        else -> code
+    }
+
+    companion object {
+        private const val TAG = "StandardTranslator"
+        const val ENGINE_GOOGLE = "google_translate"
+        const val ENGINE_BING = "bing_translate"
+        const val ENGINE_MYMEMORY = "mymemory"
+        const val ENGINE_LINGVA = "lingva"
+
+        val DEFAULT_ENGINE_CHAIN = listOf(
+            ENGINE_GOOGLE,
+            ENGINE_BING,
+            ENGINE_MYMEMORY,
+            ENGINE_LINGVA
+        )
+
+        private const val GOOGLE_TRANSLATE_ENDPOINT = "https://translate.googleapis.com/translate_a/single"
+        private const val BING_AUTH_ENDPOINT = "https://edge.microsoft.com/translate/auth"
+        private const val BING_TRANSLATE_ENDPOINT = "https://api-edge.cognitive.microsofttranslator.com/translate"
+        private const val MYMEMORY_ENDPOINT = "https://api.mymemory.translated.net/get"
+        private const val LINGVA_ENDPOINT = "https://lingva.ml/api/v1"
+
+        private const val GOOGLE_BATCH_MAX_CHARS = 3_800
+        private const val BING_TOKEN_TTL_MS = 8 * 60 * 1000L
+        private const val BATCH_DELIMITER_PREFIX = "~~~RG"
+        private const val BATCH_DELIMITER_SUFFIX = "~~~"
+        private const val DEFAULT_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+        fun displayLabelFor(engineId: String): String = when (engineId.lowercase()) {
+            ENGINE_GOOGLE -> "Google Translate"
+            ENGINE_BING -> "Microsoft Bing"
+            ENGINE_MYMEMORY -> "MyMemory"
+            ENGINE_LINGVA -> "Lingva"
+            else -> engineId
+        }
+    }
+}

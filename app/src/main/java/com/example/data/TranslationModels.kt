@@ -16,10 +16,12 @@ enum class FileStatus(val rawValue: String) {
 enum class AiProvider(
     val rawValue: String,
     val displayName: String,
-    val shortBadge: String
+    val shortBadge: String,
+    val requiresApiKey: Boolean = true
 ) {
-    GEMINI("gemini", "Google Gemini", "Gemini"),
-    OPENAI("openai", "OpenAI Platform", "OpenAI");
+    GEMINI("gemini", "Google Gemini", "Gemini", requiresApiKey = true),
+    OPENAI("openai", "OpenAI Platform", "OpenAI", requiresApiKey = true),
+    STANDARD("standard", "بدون AI (مجاني)", "مجاني", requiresApiKey = false);
 
     companion object {
         fun fromRaw(value: String?): AiProvider =

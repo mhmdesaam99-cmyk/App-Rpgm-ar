@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -91,6 +92,7 @@ import com.example.R
 import com.example.data.FileQueueEntity
 import com.example.data.FileStatus
 import com.example.data.TargetLanguage
+import com.example.engine.StandardTranslatorEngine
 import com.example.ui.theme.MonoCodeFamily
 import com.example.ui.theme.StatusCompleted
 import com.example.ui.theme.StatusCompletedBg
@@ -146,10 +148,15 @@ fun AppHeader(
                     color = MaterialTheme.colorScheme.onBackground,
                     maxLines = 1
                 )
-                // Full active model name shown without truncation
+                // Full active model/engine name shown without truncation
+                val displayModelLabel = if (!activeProvider.requiresApiKey) {
+                    StandardTranslatorEngine.displayLabelFor(selectedModel)
+                } else {
+                    selectedModel
+                }
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     Text(
-                        text = selectedModel,
+                        text = displayModelLabel,
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoCodeFamily),
                         color = MaterialTheme.colorScheme.primary,
                         maxLines = 2
@@ -158,14 +165,15 @@ fun AppHeader(
             }
         }
 
+        val isReady = !activeProvider.requiresApiKey || hasApiKey
         Surface(
             onClick = onApiKeyClick,
             shape = RoundedCornerShape(999.dp),
-            color = if (hasApiKey) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            color = if (isReady) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
             else StatusWarningBg,
             border = BorderStroke(
                 1.dp,
-                if (hasApiKey) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                if (isReady) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
                 else StatusWarning.copy(alpha = 0.6f)
             ),
             modifier = Modifier
@@ -178,16 +186,19 @@ fun AppHeader(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.Key,
+                    imageVector = if (!activeProvider.requiresApiKey) Icons.Outlined.Translate else Icons.Outlined.Key,
                     contentDescription = stringResource(R.string.content_desc_api_settings),
-                    tint = if (hasApiKey) MaterialTheme.colorScheme.primary else StatusWarning,
+                    tint = if (isReady) MaterialTheme.colorScheme.primary else StatusWarning,
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
-                    text = if (hasApiKey) stringResource(R.string.api_key_badge_set_fmt, activeProvider.shortBadge)
-                    else stringResource(R.string.api_key_badge_missing),
+                    text = when {
+                        !activeProvider.requiresApiKey -> stringResource(R.string.api_key_badge_free)
+                        hasApiKey -> stringResource(R.string.api_key_badge_set_fmt, activeProvider.shortBadge)
+                        else -> stringResource(R.string.api_key_badge_missing)
+                    },
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (hasApiKey) MaterialTheme.colorScheme.onPrimaryContainer else StatusWarning,
+                    color = if (isReady) MaterialTheme.colorScheme.onPrimaryContainer else StatusWarning,
                     maxLines = 1
                 )
             }
