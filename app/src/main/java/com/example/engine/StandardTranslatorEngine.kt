@@ -85,7 +85,7 @@ class StandardTranslatorEngine(
             .distinct()
             .ifEmpty { DEFAULT_ENGINE_CHAIN }
 
-        val maskedItems = batch.map { it to EscapeCodeMasker.mask(it.text) }
+        val maskedItems = batch.map { it to EscapeCodeMasker.maskWithGlossary(it.text, glossary) }
         val translated = linkedMapOf<Int, String>()
         val keptOriginal = linkedSetOf<Int>()
         val escapeMismatchIds = linkedSetOf<Int>()

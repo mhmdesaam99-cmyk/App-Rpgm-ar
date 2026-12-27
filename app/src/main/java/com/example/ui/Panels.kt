@@ -30,6 +30,8 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.UploadFile
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -391,6 +393,7 @@ fun CollapsibleAdvancedOptionsPanel(
 @Composable
 fun CollapsibleGlossaryPanel(
     glossary: List<GlossaryEntry>,
+    onImportTxt: () -> Unit,
     onEditEntry: (GlossaryEntry) -> Unit,
     onDeleteEntry: (String) -> Unit,
     onClearGlossary: () -> Unit
@@ -458,24 +461,38 @@ fun CollapsibleGlossaryPanel(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    if (glossary.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.glossary_empty_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 8.dp)
-                        )
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = onImportTxt,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("import_glossary_txt_button")
                         ) {
+                            Icon(
+                                imageVector = Icons.Outlined.UploadFile,
+                                contentDescription = stringResource(R.string.content_desc_import_glossary_txt),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.glossary_action_import_txt))
+                        }
+
+                        if (glossary.isNotEmpty()) {
                             TextButton(
                                 onClick = onClearGlossary,
-                                modifier = Modifier.testTag("clear_glossary_button")
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("clear_glossary_button")
                             ) {
                                 Text(
                                     text = stringResource(R.string.glossary_action_clear),
@@ -483,6 +500,22 @@ fun CollapsibleGlossaryPanel(
                                 )
                             }
                         }
+                    }
+
+                    Text(
+                        text = stringResource(R.string.glossary_import_format_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    if (glossary.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.glossary_empty_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        )
+                    } else {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()

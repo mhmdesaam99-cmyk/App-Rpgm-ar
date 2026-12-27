@@ -257,6 +257,12 @@ class TranslationForegroundService : Service() {
                     if (skipReason != null) {
                         AppRuntime.appendLog(LogLevel.INFO, "النظام", skipReason)
                     }
+                } else if (glossary.isNotEmpty()) {
+                    AppRuntime.appendLog(
+                        LogLevel.INFO,
+                        "قاموس المصطلحات",
+                        "سيتم تطبيق ${glossary.size} مصطلحاً من القاموس المحفوظ أثناء الترجمة."
+                    )
                 }
 
                 val translatableTotal = orderedQueue.count {

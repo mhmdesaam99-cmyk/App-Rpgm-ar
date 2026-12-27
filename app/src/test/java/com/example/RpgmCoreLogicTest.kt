@@ -11,6 +11,7 @@ import com.example.engine.EscapeCodeValidator
 import com.example.engine.FatalTranslationException
 import com.example.engine.GeminiTranslatorEngine
 import com.example.engine.GlossaryScanPayload
+import com.example.engine.GlossaryTxtParser
 import com.example.engine.OpenAiTranslatorEngine
 import com.example.engine.PlainTextParser
 import com.example.engine.RpgmJsonParser
@@ -1636,5 +1637,114 @@ class RpgmCoreLogicTest {
             engine.splitDelimitedBatch("السطر الأول\n~~~ RG 1 ~~~\nالسطر الثاني", 2)?.map { it.trim() }
         )
     }
-}
 
+    @Test
+    fun glossaryTxtParser_parsesMultipleFormatsStripsBomAndMergesOverrides() {
+        val raw = "\uFEFF" + """
+            # Comment line
+            // Another comment
+
+            Knight = فارس
+            Fire Sword => سيف النار
+            Healing Potion -> جرعة شفاء
+            Alden : ألدن | male
+            Castle	قلعة
+            Dragon, تنين
+            knight = محارب مدرع
+        """.trimIndent()
+
+        val parsed = GlossaryTxtParser.parse(raw)
+        assertEquals(6, parsed.size)
+        val byKey = parsed.associateBy { it.key.lowercase() }
+        assertEquals("محارب مدرع", byKey["knight"]?.arabicName)
+        assertEquals("سيف النار", byKey["fire sword"]?.arabicName)
+        assertEquals("جرعة شفاء", byKey["healing potion"]?.arabicName)
+        assertEquals(GlossaryGender.MALE, byKey["alden"]?.gender)
+        assertEquals("قلعة", byKey["castle"]?.arabicName)
+        assertEquals("تنين", byKey["dragon"]?.arabicName)
+
+        val existing = listOf(
+            GlossaryEntry("Potion", "Potion", "دواء"),
+            GlossaryEntry("Shield", "Shield", "درع")
+        )
+        val merged = GlossaryTxtParser.merge(existing, listOf(GlossaryEntry("potion", "potion", "جرعة")))
+        assertEquals(2, merged.size)
+        assertEquals("درع", merged.first { it.key == "Shield" }.arabicName)
+        assertEquals("جرعة", merged.first { it.key.equals("potion", ignoreCase = true) }.arabicName)
+    }
+
+    @Test
+    fun escapeCodeMasker_maskWithGlossary_obeysLongestMatchWordBoundariesAndEscapeCodes() {
+        val glossary = listOf(
+            GlossaryEntry("Sword", "Sword", "نصل"),
+            GlossaryEntry("Fire Sword", "Fire Sword", "سيف النار"),
+            GlossaryEntry("cat", "cat", "قط"),
+            GlossaryEntry("\\n[1]", "Hero", "البطل")
+        )
+        val input = "\\c[18]\\n[1] found a Fire Sword and education about a CAT!"
+        val masked = EscapeCodeMasker.maskWithGlossary(input, glossary)
+
+        assertFalse(masked.text.contains("Fire Sword"))
+        assertFalse(masked.text.contains("CAT"))
+        assertTrue(masked.text.contains("education")) // word-boundary safe!
+
+        val simulatedTranslation = "@@0@@@@1@@ وجد @@ 2 @@ وتعليم حول @@3@@!"
+        val restored = EscapeCodeMasker.unmask(simulatedTranslation, masked.tokens)
+        assertEquals("\\c[18]\\n[1] وجد سيف النار وتعليم حول قط!", restored)
+        assertTrue(EscapeCodeValidator.validate(input, restored).isValid)
+    }
+
+    @Test
+    fun standardEngine_usesCustomGlossaryTermsVerbatimInTranslation() = runTest {
+        var sentText = ""
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val buffer = okio.Buffer()
+                chain.request().body?.writeTo(buffer)
+                sentText = java.net.URLDecoder.decode(buffer.readUtf8(), "UTF-8")
+                val body = JSONArray().put(
+                    JSONArray().put(JSONArray().put("أخذ @@0@@ إلى @@1@@"))
+                ).toString()
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val engine = StandardTranslatorEngine(mockClient)
+        val glossary = listOf(
+            GlossaryEntry("Relic", "Relic", "الأثر المقدس"),
+            GlossaryEntry("Town", "Town", "البلدة القديمة")
+        )
+        val result = engine.translateBatchWithFallback(
+            apiKey = "",
+            targetLanguage = TargetLanguage.ARABIC,
+            batch = listOf(ExtractedEntry(0, "Take the Relic to Town", emptyList())),
+            modelId = StandardTranslatorEngine.ENGINE_GOOGLE,
+            fallbackModels = emptyList(),
+            glossary = glossary
+        )
+
+        assertFalse(sentText.contains("Relic"))
+        assertFalse(sentText.contains("Town"))
+        assertEquals("أخذ الأثر المقدس إلى البلدة القديمة", result.translated[0])
+    }
+
+    @Test
+    fun formatGlossaryPromptBlock_filtersLargeGlossariesToCurrentBatchMatches() {
+        val largeGlossary = (1..150).map { i ->
+            GlossaryEntry("Term$i", "Term$i", "مصطلح$i")
+        } + GlossaryEntry("SpecialKey", "SpecialKey", "مفتاح خاص")
+
+        val batch = listOf(ExtractedEntry(0, "Use the SpecialKey with Term140.", emptyList()))
+        val block = TranslationPromptHelper.formatGlossaryPromptBlock(largeGlossary, batch)
+
+        assertTrue(block.contains("SpecialKey => مفتاح خاص"))
+        assertTrue(block.contains("Term140 => مصطلح140"))
+        assertFalse(block.contains("Term1 => مصطلح1"))
+    }
+}

@@ -694,7 +694,7 @@ class GeminiTranslatorEngine(
             inputArray.put(obj)
         }
 
-        val glossaryBlock = formatGlossaryPromptBlock(glossary)
+        val glossaryBlock = TranslationPromptHelper.formatGlossaryPromptBlock(glossary, items)
         val userPrompt = buildString {
             if (glossaryBlock.isNotEmpty()) {
                 append(glossaryBlock)
@@ -866,7 +866,7 @@ Return ONLY a JSON array of `{id, text}` objects with exact matching IDs.
         """.trimIndent()
 
         val userPrompt = buildString {
-            val glossaryBlock = formatGlossaryPromptBlock(glossary)
+            val glossaryBlock = TranslationPromptHelper.formatGlossaryPromptBlock(glossary, items)
             if (glossaryBlock.isNotEmpty()) {
                 append(glossaryBlock)
                 append("\n\n")

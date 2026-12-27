@@ -122,9 +122,11 @@
     <string name="toggle_auto_glossary_title">بناء القاموس التلقائي للأسماء (للألعاب/AI)</string>
     <string name="toggle_auto_glossary_desc">يُتخطّى تلقائياً عند ترجمة ملفات .txt فقط أو عند استخدام المترجم القياسي المجاني</string>
 
-    <!-- Auto-Glossary Panel -->
-    <string name="glossary_panel_title">القاموس التلقائي</string>
-    <string name="glossary_empty_hint">سيتم إنشاؤه تلقائياً عند بدء التعريب دون أي إدخال يدوي.</string>
+    <!-- Auto-Glossary / Terminology Dictionary Panel -->
+    <string name="glossary_panel_title">قاموس المصطلحات والأسماء</string>
+    <string name="glossary_empty_hint">ارفع ملف قاموس .txt لاستبدال الترجمات الحرفية بدقة، ويعمل مع المترجم المجاني وGemini وOpenAI.</string>
+    <string name="glossary_action_import_txt">رفع قاموس .txt</string>
+    <string name="glossary_import_format_hint">سطر لكل مصطلح، مثل: Knight = فارس أو Fire Sword : سيف النار (يدعم = و: و=&gt; و-&gt; وTab و،)</string>
     <string name="glossary_action_rebuild">تحديث القاموس</string>
     <string name="glossary_action_clear">مسح</string>
     <string name="glossary_edit_title">تعديل مصطلح في القاموس</string>
@@ -151,6 +153,7 @@
     <string name="content_desc_expand_toggle">فتح أو طي القسم</string>
     <string name="content_desc_edit_glossary">تعديل مصطلح</string>
     <string name="content_desc_delete_glossary">حذف مصطلح</string>
+    <string name="content_desc_import_glossary_txt">رفع ملف قاموس مصطلحات بصيغة txt</string>
 
     <!-- Foreground Service Notification -->
     <string name="notif_channel_name">تقدم الترجمة في الخلفية</string>

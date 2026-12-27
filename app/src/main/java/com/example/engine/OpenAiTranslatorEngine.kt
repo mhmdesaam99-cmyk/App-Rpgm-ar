@@ -606,7 +606,7 @@ class OpenAiTranslatorEngine(
             inputArray.put(obj)
         }
 
-        val glossaryBlock = TranslationPromptHelper.formatGlossaryPromptBlock(glossary)
+        val glossaryBlock = TranslationPromptHelper.formatGlossaryPromptBlock(glossary, items)
         val userPrompt = buildString {
             if (glossaryBlock.isNotEmpty()) {
                 append(glossaryBlock)
@@ -772,7 +772,7 @@ class OpenAiTranslatorEngine(
             if (!item.speakerContext.isNullOrBlank()) obj.put("speaker", item.speakerContext)
             arr.put(obj)
         }
-        val glossaryBlock = TranslationPromptHelper.formatGlossaryPromptBlock(glossary)
+        val glossaryBlock = TranslationPromptHelper.formatGlossaryPromptBlock(glossary, items)
         val userPrompt = buildString {
             if (glossaryBlock.isNotEmpty()) {
                 append(glossaryBlock)

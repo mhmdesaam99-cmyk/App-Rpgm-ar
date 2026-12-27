@@ -20,6 +20,7 @@ import com.example.data.SecureApiKeyStore
 import com.example.data.SessionMetaEntity
 import com.example.data.TargetLanguage
 import com.example.engine.GeminiTranslatorEngine
+import com.example.engine.GlossaryTxtParser
 import com.example.engine.PlainTextParser
 import com.example.engine.RpgmJsonParser
 import com.example.engine.SafZipManager
@@ -653,8 +654,53 @@ class TranslatorViewModel(
     fun clearGlossary() {
         viewModelScope.launch {
             repository.clearGlossary()
-            AppRuntime.appendLog(LogLevel.INFO, "القاموس التلقائي", "تم مسح القاموس التلقائي — سيُعاد بناؤه تلقائياً عند البدء.")
-            emitMessage("تم مسح القاموس التلقائي")
+            AppRuntime.appendLog(LogLevel.INFO, "قاموس المصطلحات", "تم مسح قاموس المصطلحات.")
+            emitMessage("تم مسح قاموس المصطلحات")
+        }
+    }
+
+    fun importGlossaryFromTxt(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val rawText = withContext(Dispatchers.IO) {
+                    appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                        stream.bufferedReader(Charsets.UTF_8).readText()
+                    } ?: ""
+                }
+                if (rawText.isBlank()) {
+                    emitMessage("ملف القاموس فارغ أو تعذر قراءته.")
+                    return@launch
+                }
+                val parsed = withContext(Dispatchers.Default) {
+                    GlossaryTxtParser.parse(rawText)
+                }
+                if (parsed.isEmpty()) {
+                    AppRuntime.appendLog(
+                        LogLevel.WARN,
+                        "قاموس المصطلحات",
+                        "لم يُعثر على سطور صالحة داخل ملف القاموس. الصيغة المدعومة: word = الترجمة"
+                    )
+                    emitMessage("لم يُعثر على مصطلحات صالحة داخل الملف (استخدم صيغة: word = الترجمة)")
+                    return@launch
+                }
+                val existing = repository.readGlossary()
+                val merged = GlossaryTxtParser.merge(existing, parsed)
+                repository.saveGlossary(merged)
+                AppRuntime.appendLog(
+                    LogLevel.INFO,
+                    "قاموس المصطلحات",
+                    "تم استيراد ${parsed.size} مصطلحاً من ملف TXT (الإجمالي الآن: ${merged.size})."
+                )
+                emitMessage("تم استيراد ${parsed.size} مصطلحاً بنجاح (الإجمالي: ${merged.size})")
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed importing glossary txt", e)
+                AppRuntime.appendLog(
+                    LogLevel.ERROR,
+                    "قاموس المصطلحات",
+                    "فشل استيراد ملف القاموس: ${e.localizedMessage ?: "خطأ غير معروف"}"
+                )
+                emitMessage("تعذر استيراد ملف القاموس، تأكد أنه ملف نصي UTF-8.")
+            }
         }
     }
 

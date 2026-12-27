@@ -116,6 +116,14 @@ fun MainScreen(viewModel: TranslatorViewModel) {
         }
     }
 
+    val glossaryTxtPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importGlossaryFromTxt(uri)
+        }
+    }
+
     val outputFolderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
@@ -363,6 +371,11 @@ fun MainScreen(viewModel: TranslatorViewModel) {
                                 item(key = "glossary_panel") {
                                     CollapsibleGlossaryPanel(
                                         glossary = uiState.glossary,
+                                        onImportTxt = {
+                                            glossaryTxtPickerLauncher.launch(
+                                                arrayOf("text/plain", "text/*", "application/octet-stream")
+                                            )
+                                        },
                                         onEditEntry = viewModel::openEditGlossaryEntry,
                                         onDeleteEntry = viewModel::deleteGlossaryEntry,
                                         onClearGlossary = viewModel::clearGlossary

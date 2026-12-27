@@ -172,11 +172,43 @@ Return ONLY structured JSON matching the schema with the exact same numeric id v
         return sampleObj
     }
 
-    fun formatGlossaryPromptBlock(glossary: List<GlossaryEntry>): String {
+    fun formatGlossaryPromptBlock(
+        glossary: List<GlossaryEntry>,
+        batchItems: List<ExtractedEntry> = emptyList()
+    ): String {
         if (glossary.isEmpty()) return ""
+        val selected = if (glossary.size <= MAX_GLOSSARY_PROMPT_ITEMS || batchItems.isEmpty()) {
+            glossary.take(MAX_GLOSSARY_PROMPT_ITEMS)
+        } else {
+            val combinedLower = buildString {
+                for (item in batchItems) {
+                    append(item.text).append('\n')
+                    if (!item.speakerContext.isNullOrBlank()) append(item.speakerContext).append('\n')
+                }
+            }.lowercase()
+            val matched = glossary.filter { entry ->
+                val key = entry.key.trim()
+                val orig = entry.originalName.trim()
+                if (key.startsWith("\\n[") || key.startsWith("\\N[")) {
+                    combinedLower.contains(key.lowercase())
+                } else {
+                    val needle = (orig.ifBlank { key }).lowercase()
+                    if (needle.isEmpty()) return@filter false
+                    val prefix = if (needle.first().let { it.isLetterOrDigit() && it.code < 128 || it == '_' }) {
+                        """(?<![a-zA-Z0-9_])"""
+                    } else ""
+                    val suffix = if (needle.last().let { it.isLetterOrDigit() && it.code < 128 || it == '_' }) {
+                        """(?![a-zA-Z0-9_])"""
+                    } else ""
+                    Regex("$prefix${Regex.escape(needle)}$suffix").containsMatchIn(combinedLower)
+                }
+            }
+            matched.take(MAX_GLOSSARY_PROMPT_ITEMS)
+        }
+        if (selected.isEmpty()) return ""
         val sb = StringBuilder()
-        sb.append("AUTO-GLOSSARY (STRICTLY OBEY NAMES, GENDER, AND hasAl FLAGS):\n")
-        for (entry in glossary.take(100)) {
+        sb.append("AUTO-GLOSSARY / TERMINOLOGY DICTIONARY (STRICTLY OBEY THESE EXACT TRANSLATIONS, GENDER, AND hasAl FLAGS — DO NOT TRANSLATE THESE TERMS LITERALLY):\n")
+        for (entry in selected) {
             sb.append("- ")
             sb.append(entry.key)
             if (entry.originalName != entry.key) {
@@ -189,6 +221,8 @@ Return ONLY structured JSON matching the schema with the exact same numeric id v
         }
         return sb.toString().trimEnd()
     }
+
+    private const val MAX_GLOSSARY_PROMPT_ITEMS = 120
 
     fun extractJsonArrayFromRaw(rawText: String): JSONArray? {
         val cleaned = stripOptionalCodeFences(rawText)
