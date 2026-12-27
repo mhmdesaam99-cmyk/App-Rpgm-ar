@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.rpgmtranslator.vkrtxz"
     minSdk = 24
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = 2
+    versionName = "1.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -64,6 +64,13 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  packaging {
+    jniLibs {
+      // Compress large ML Kit native libraries to shrink APK download size significantly
+      // and avoid strict uncompressed ELF parser rejections on some Android devices.
+      useLegacyPackaging = true
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

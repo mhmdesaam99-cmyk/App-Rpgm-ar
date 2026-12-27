@@ -19,3 +19,12 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Keep Firebase Component Registrars used by ML Kit Translate reflection
+-keep class * implements com.google.firebase.components.ComponentRegistrar {
+    public <init>();
+}
+
+# Keep ML Kit Translate API classes intact
+-keep class com.google.mlkit.nl.translate.** { *; }
+-keep class com.google.mlkit.common.** { *; }
