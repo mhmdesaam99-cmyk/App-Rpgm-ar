@@ -36,17 +36,26 @@
     <string name="upload_importing">جاري استيراد الملفات وفحص النصوص…</string>
 
     <!-- API Key Management -->
-    <string name="api_key_badge_set">مفتاح Gemini محفوظ</string>
-    <string name="api_key_badge_missing">إعداد مفتاح Gemini API</string>
-    <string name="api_key_sheet_title">إعدادات Gemini API والنموذج</string>
-    <string name="api_key_sheet_subtitle">يُحفظ المفتاح مشفراً محلياً عبر Android Keystore (AES-256-GCM) ولا يُرسل إلا إلى خوادم Gemini عبر ترويسة آمنة.</string>
-    <string name="api_key_input_label">مفتاح API (AIza…)</string>
-    <string name="api_key_input_placeholder">أدخل مفتاح Gemini API الخاص بك</string>
-    <string name="api_key_save">حفظ الإعدادات</string>
+    <string name="api_key_badge_set">مفتاح محفوظ</string>
+    <string name="api_key_badge_set_fmt">%1$s محفوظ</string>
+    <string name="api_key_badge_missing">إعداد مفتاح API</string>
+    <string name="api_key_sheet_title">إعدادات مزوّد الذكاء الاصطناعي والنموذج</string>
+    <string name="api_key_sheet_subtitle">تُحفظ المفاتيح مشفرة محلياً عبر Android Keystore (AES-256-GCM) ولا تُرسل إلا إلى خوادم المزوّد المختار (Gemini أو OpenAI).</string>
+    <string name="api_provider_label">المزوّد النشط</string>
+    <string name="api_provider_status_saved">مفتاح محفوظ</string>
+    <string name="api_provider_status_empty">غير مُعدّ</string>
+    <string name="api_key_input_label_gemini">مفتاح Gemini API (AIza…)</string>
+    <string name="api_key_input_placeholder_gemini">أدخل مفتاح Gemini API الخاص بك</string>
+    <string name="api_key_input_label_openai">مفتاح OpenAI API (sk-…)</string>
+    <string name="api_key_input_placeholder_openai">أدخل مفتاح OpenAI Platform API الخاص بك</string>
+    <string name="api_key_mismatch_openai_on_gemini">ملاحظة: هذا المفتاح يبدأ بـ sk- (يبدو أنه مفتاح OpenAI). بدّل إلى تبويب OpenAI Platform بالأعلى.</string>
+    <string name="api_key_mismatch_gemini_on_openai">ملاحظة: هذا المفتاح يبدأ بـ AIza (يبدو أنه مفتاح Gemini). بدّل إلى تبويب Google Gemini بالأعلى.</string>
+    <string name="api_key_save">حفظ وتفعيل</string>
     <string name="api_key_clear">مسح المفتاح</string>
     <string name="api_key_show">إظهار المفتاح</string>
     <string name="api_key_hide">إخفاء المفتاح</string>
-    <string name="api_key_required_error">يرجى إدخال مفتاح Gemini API أولاً لبدء التعريب.</string>
+    <string name="api_key_required_error">يرجى إدخال مفتاح API أولاً لبدء التعريب.</string>
+    <string name="api_key_required_error_fmt">يرجى إدخال مفتاح %1$s API أولاً لبدء التعريب.</string>
     <string name="api_key_saved_toast">تم حفظ مفتاح API بنجاح</string>
     <string name="api_key_cleared_toast">تم مسح مفتاح API</string>
 
@@ -143,7 +152,8 @@
     <string name="notif_action_pause">إيقاف مؤقت</string>
 
     <!-- Model Selection & Batch Delay -->
-    <string name="model_mode_label">اختيار نموذج Gemini</string>
+    <string name="model_mode_label">اختيار النموذج</string>
+    <string name="model_mode_label_fmt">اختيار نموذج %1$s</string>
     <string name="model_auto_option">تلقائي (الأسرع المتاح)</string>
     <string name="model_auto_label">النموذج المختار تلقائياً</string>
     <string name="model_manual_label">النموذج المحدد يدوياً</string>

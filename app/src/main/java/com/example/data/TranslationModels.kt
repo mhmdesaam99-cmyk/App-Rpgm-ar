@@ -13,6 +13,20 @@ enum class FileStatus(val rawValue: String) {
     }
 }
 
+enum class AiProvider(
+    val rawValue: String,
+    val displayName: String,
+    val shortBadge: String
+) {
+    GEMINI("gemini", "Google Gemini", "Gemini"),
+    OPENAI("openai", "OpenAI Platform", "OpenAI");
+
+    companion object {
+        fun fromRaw(value: String?): AiProvider =
+            entries.firstOrNull { it.rawValue.equals(value?.trim(), ignoreCase = true) } ?: GEMINI
+    }
+}
+
 enum class TargetLanguage(
     val code: String,
     val arabicLabel: String,

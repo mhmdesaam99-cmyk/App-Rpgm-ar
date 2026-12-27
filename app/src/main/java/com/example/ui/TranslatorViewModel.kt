@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.AiProvider
 import com.example.data.DiagnosticLogEntry
 import com.example.data.FileQueueEntity
 import com.example.data.FileStatus
@@ -59,6 +60,9 @@ data class TranslatorUiState(
     val isExportingZip: Boolean = false,
     val activeFilePath: String? = null,
     val rateLimitWaitSeconds: Long? = null,
+    val activeProvider: AiProvider = AiProvider.GEMINI,
+    val hasGeminiKey: Boolean = false,
+    val hasOpenAiKey: Boolean = false,
     val hasApiKey: Boolean = false,
     val selectedModel: String = SecureApiKeyStore.DEFAULT_MODEL,
     val autoModelEnabled: Boolean = true,
@@ -143,12 +147,18 @@ class TranslatorViewModel(
     private val apiKeyStore = AppRuntime.getApiKeyStore(appContext)
     private val translatorEngine = AppRuntime.translatorEngine
 
+    private val initialProvider = apiKeyStore.getActiveProvider()
+
     private val _uiState = MutableStateFlow(
         TranslatorUiState(
-            hasApiKey = apiKeyStore.hasApiKey(),
-            selectedModel = apiKeyStore.getSelectedModel(),
-            autoModelEnabled = apiKeyStore.isAutoModelEnabled(),
-            isModelFallback = apiKeyStore.isModelFallback(),
+            activeProvider = initialProvider,
+            hasGeminiKey = apiKeyStore.hasApiKey(AiProvider.GEMINI),
+            hasOpenAiKey = apiKeyStore.hasApiKey(AiProvider.OPENAI),
+            hasApiKey = apiKeyStore.hasApiKey(initialProvider),
+            selectedModel = apiKeyStore.getSelectedModel(initialProvider),
+            autoModelEnabled = apiKeyStore.isAutoModelEnabled(initialProvider),
+            availableModels = AppRuntime.defaultModelsFor(initialProvider),
+            isModelFallback = apiKeyStore.isModelFallback(initialProvider),
             batchDelayMs = apiKeyStore.getBatchDelayMs(),
             batchSize = apiKeyStore.getBatchSize(),
             scriptSetNameEnabled = apiKeyStore.isScriptSetNameEnabled(),
@@ -211,6 +221,7 @@ class TranslatorViewModel(
                             isProofreading = runtime.isProofreading,
                             activeFilePath = runtime.activeFilePath,
                             rateLimitWaitSeconds = runtime.rateLimitWaitSeconds,
+                            activeProvider = runtime.activeProvider,
                             selectedModel = runtime.selectedModel,
                             autoModelEnabled = runtime.autoModelEnabled,
                             availableModels = runtime.availableModels,
@@ -237,6 +248,7 @@ class TranslatorViewModel(
                             isProofreading = runtime.isProofreading,
                             activeFilePath = runtime.activeFilePath,
                             rateLimitWaitSeconds = runtime.rateLimitWaitSeconds,
+                            activeProvider = runtime.activeProvider,
                             selectedModel = runtime.selectedModel,
                             autoModelEnabled = runtime.autoModelEnabled,
                             availableModels = runtime.availableModels,
@@ -297,85 +309,177 @@ class TranslatorViewModel(
         _uiState.update { it.copy(showApiKeySheet = false) }
     }
 
-    fun readStoredApiKey(): String = apiKeyStore.getApiKey()
+    fun readStoredApiKey(provider: AiProvider = apiKeyStore.getActiveProvider()): String =
+        apiKeyStore.getApiKey(provider)
 
-    fun saveApiKey(rawKey: String) {
+    fun selectProvider(provider: AiProvider) {
+        apiKeyStore.saveActiveProvider(provider)
+        val hasGemini = apiKeyStore.hasApiKey(AiProvider.GEMINI)
+        val hasOpenAi = apiKeyStore.hasApiKey(AiProvider.OPENAI)
+        val hasSelected = if (provider == AiProvider.GEMINI) hasGemini else hasOpenAi
+        val selectedModel = apiKeyStore.getSelectedModel(provider)
+        val autoMode = apiKeyStore.isAutoModelEnabled(provider)
+        val isFallback = apiKeyStore.isModelFallback(provider)
+        val defaultList = AppRuntime.defaultModelsFor(provider)
+
+        AppRuntime.updateSnapshot {
+            it.copy(
+                activeProvider = provider,
+                selectedModel = selectedModel,
+                autoModelEnabled = autoMode,
+                isModelFallback = isFallback,
+                availableModels = defaultList
+            )
+        }
+        _uiState.update {
+            it.copy(
+                activeProvider = provider,
+                hasGeminiKey = hasGemini,
+                hasOpenAiKey = hasOpenAi,
+                hasApiKey = hasSelected,
+                selectedModel = selectedModel,
+                autoModelEnabled = autoMode,
+                isModelFallback = isFallback,
+                availableModels = defaultList
+            )
+        }
+        AppRuntime.appendLog(LogLevel.INFO, "النظام", "تم تبديل المزوّد إلى: ${provider.displayName}")
+    }
+
+    fun saveApiKey(provider: AiProvider, rawKey: String) {
         try {
-            apiKeyStore.saveApiKey(rawKey)
-            val saved = apiKeyStore.hasApiKey()
-            _uiState.update { it.copy(hasApiKey = saved, showApiKeySheet = false) }
+            apiKeyStore.saveActiveProvider(provider)
+            apiKeyStore.saveApiKey(provider, rawKey)
+            val hasGemini = apiKeyStore.hasApiKey(AiProvider.GEMINI)
+            val hasOpenAi = apiKeyStore.hasApiKey(AiProvider.OPENAI)
+            val saved = if (provider == AiProvider.GEMINI) hasGemini else hasOpenAi
+            val selectedModel = apiKeyStore.getSelectedModel(provider)
+            val autoMode = apiKeyStore.isAutoModelEnabled(provider)
+            val isFallback = apiKeyStore.isModelFallback(provider)
+            val defaultList = AppRuntime.defaultModelsFor(provider)
+
+            AppRuntime.updateSnapshot {
+                it.copy(
+                    activeProvider = provider,
+                    selectedModel = selectedModel,
+                    autoModelEnabled = autoMode,
+                    isModelFallback = isFallback,
+                    availableModels = defaultList
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    activeProvider = provider,
+                    hasGeminiKey = hasGemini,
+                    hasOpenAiKey = hasOpenAi,
+                    hasApiKey = saved,
+                    selectedModel = selectedModel,
+                    autoModelEnabled = autoMode,
+                    isModelFallback = isFallback,
+                    availableModels = defaultList,
+                    showApiKeySheet = false
+                )
+            }
             if (saved) {
-                emitMessage("تم حفظ مفتاح API بنجاح")
-                if (apiKeyStore.isAutoModelEnabled()) {
-                    refreshModelFromApi(rawKey.trim())
+                emitMessage("تم حفظ مفتاح ${provider.shortBadge} بنجاح")
+                if (autoMode) {
+                    refreshModelFromApi(provider, rawKey.trim())
                 }
             } else {
-                emitMessage("تم مسح مفتاح API")
+                emitMessage("تم مسح مفتاح ${provider.shortBadge}")
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Error saving API key", e)
+            Log.e(TAG, "Error saving API key for ${provider.rawValue}", e)
             emitMessage(e.localizedMessage ?: "تعذر حفظ مفتاح API")
         }
     }
 
-    fun clearApiKey() {
-        apiKeyStore.clearApiKey()
-        _uiState.update { it.copy(hasApiKey = false, showApiKeySheet = false) }
-        emitMessage("تم مسح مفتاح API")
-    }
-
-    fun setAutoModelEnabled(enabled: Boolean) {
-        apiKeyStore.setAutoModelEnabled(enabled)
-        AppRuntime.updateSnapshot { it.copy(autoModelEnabled = enabled) }
-        if (enabled && apiKeyStore.hasApiKey()) {
-            refreshModelFromApi()
-        }
-    }
-
-    fun selectManualModel(modelId: String) {
-        val clean = modelId.trim().removePrefix("models/")
-        if (clean.isEmpty()) return
-        apiKeyStore.setAutoModelEnabled(false)
-        apiKeyStore.saveSelectedModel(clean, isFallback = false)
-        AppRuntime.updateSnapshot {
+    fun clearApiKey(provider: AiProvider) {
+        apiKeyStore.clearApiKey(provider)
+        val hasGemini = apiKeyStore.hasApiKey(AiProvider.GEMINI)
+        val hasOpenAi = apiKeyStore.hasApiKey(AiProvider.OPENAI)
+        val active = _uiState.value.activeProvider
+        val activeHasKey = if (active == AiProvider.GEMINI) hasGemini else hasOpenAi
+        _uiState.update {
             it.copy(
-                selectedModel = clean,
-                autoModelEnabled = false,
-                isModelFallback = false
+                hasGeminiKey = hasGemini,
+                hasOpenAiKey = hasOpenAi,
+                hasApiKey = activeHasKey,
+                showApiKeySheet = false
             )
         }
-        AppRuntime.appendLog(LogLevel.INFO, "النظام", "تم تحديد النموذج يدوياً: $clean")
+        emitMessage("تم مسح مفتاح ${provider.shortBadge}")
     }
 
-    fun refreshModelFromApi(overrideKey: String? = null) {
-        val key = (overrideKey ?: apiKeyStore.getApiKey()).trim()
+    fun setAutoModelEnabled(enabled: Boolean, provider: AiProvider = _uiState.value.activeProvider) {
+        apiKeyStore.setAutoModelEnabled(provider, enabled)
+        if (provider == _uiState.value.activeProvider) {
+            AppRuntime.updateSnapshot { it.copy(autoModelEnabled = enabled) }
+        }
+        if (enabled && apiKeyStore.hasApiKey(provider)) {
+            refreshModelFromApi(provider)
+        }
+    }
+
+    fun selectManualModel(modelId: String, provider: AiProvider = _uiState.value.activeProvider) {
+        val clean = modelId.trim()
+            .let { if (provider == AiProvider.GEMINI) it.removePrefix("models/") else it }
+        if (clean.isEmpty()) return
+        apiKeyStore.setAutoModelEnabled(provider, false)
+        apiKeyStore.saveSelectedModel(provider, clean, isFallback = false)
+        if (provider == _uiState.value.activeProvider) {
+            AppRuntime.updateSnapshot {
+                it.copy(
+                    selectedModel = clean,
+                    autoModelEnabled = false,
+                    isModelFallback = false
+                )
+            }
+        }
+        AppRuntime.appendLog(LogLevel.INFO, provider.shortBadge, "تم تحديد النموذج يدوياً: $clean")
+    }
+
+    fun refreshModelFromApi(
+        provider: AiProvider = _uiState.value.activeProvider,
+        overrideKey: String? = null
+    ) {
+        val key = (overrideKey ?: apiKeyStore.getApiKey(provider)).trim()
         if (key.isEmpty()) {
-            emitMessage("يرجى إدخال مفتاح Gemini API أولاً.")
+            emitMessage("يرجى إدخال مفتاح ${provider.displayName} API أولاً.")
             return
         }
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshingModel = true) }
             try {
-                val ranked = translatorEngine.fetchRankedFlashModels(key)
-                val available = (ranked.models + GeminiTranslatorEngine.DEFAULT_MODEL_CHAIN).distinct()
-                val best = ranked.models.firstOrNull() ?: SecureApiKeyStore.DEFAULT_MODEL
-                if (apiKeyStore.isAutoModelEnabled()) {
-                    apiKeyStore.saveSelectedModel(best, ranked.isFallback)
+                val engine = AppRuntime.engineFor(provider)
+                val ranked = engine.fetchRankedModels(key)
+                val available = (ranked.models + engine.defaultModelChain).distinct()
+                val best = ranked.models.firstOrNull() ?: SecureApiKeyStore.defaultModelFor(provider)
+                val autoMode = apiKeyStore.isAutoModelEnabled(provider)
+                if (autoMode) {
+                    apiKeyStore.saveSelectedModel(provider, best, ranked.isFallback)
                 }
-                AppRuntime.updateSnapshot {
-                    it.copy(
-                        selectedModel = if (it.autoModelEnabled) best else it.selectedModel,
-                        isModelFallback = if (it.autoModelEnabled) ranked.isFallback else false,
-                        availableModels = available
-                    )
+                if (provider == apiKeyStore.getActiveProvider()) {
+                    AppRuntime.updateSnapshot {
+                        it.copy(
+                            activeProvider = provider,
+                            selectedModel = if (autoMode) best else it.selectedModel,
+                            isModelFallback = if (autoMode) ranked.isFallback else false,
+                            availableModels = available
+                        )
+                    }
                 }
-                AppRuntime.appendLog(LogLevel.INFO, "النظام", "تم تحديث قائمة النماذج (${available.size} نموذج متاح).")
-                emitMessage("تم اختيار أسرع نموذج متاح: $best")
+                AppRuntime.appendLog(
+                    LogLevel.INFO,
+                    provider.shortBadge,
+                    "تم تحديث قائمة النماذج (${available.size} نموذج متاح)."
+                )
+                emitMessage("تم اختيار أسرع نموذج متاح (${provider.shortBadge}): $best")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Manual model refresh failed", e)
-                AppRuntime.appendLog(LogLevel.WARN, "النظام", "تعذر جلب قائمة النماذج: ${e.message}")
+                Log.w(TAG, "Manual model refresh failed for ${provider.rawValue}", e)
+                AppRuntime.appendLog(LogLevel.WARN, provider.shortBadge, "تعذر جلب قائمة النماذج: ${e.message}")
                 emitMessage("تعذر تحديث قائمة النماذج، سيُستخدم النموذج الافتراضي.")
             } finally {
                 _uiState.update { it.copy(isRefreshingModel = false) }
@@ -643,7 +747,7 @@ class TranslatorViewModel(
     fun startOrResumeTranslation() {
         if (!apiKeyStore.hasApiKey()) {
             _uiState.update { it.copy(showApiKeySheet = true) }
-            emitMessage("يرجى إدخال مفتاح Gemini API أولاً لبدء التعريب.")
+            emitMessage("يرجى إدخال مفتاح ${_uiState.value.activeProvider.displayName} API أولاً لبدء التعريب.")
             return
         }
         if (_uiState.value.selectedFilesCount == 0) {
@@ -660,7 +764,7 @@ class TranslatorViewModel(
     fun retrySingleFile(filePath: String) {
         if (!apiKeyStore.hasApiKey()) {
             _uiState.update { it.copy(showApiKeySheet = true) }
-            emitMessage("يرجى إدخال مفتاح Gemini API أولاً.")
+            emitMessage("يرجى إدخال مفتاح ${_uiState.value.activeProvider.displayName} API أولاً.")
             return
         }
         TranslationForegroundService.retryFile(appContext, filePath)

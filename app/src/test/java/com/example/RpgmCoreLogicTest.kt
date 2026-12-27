@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.AiProvider
 import com.example.data.ExtractedEntry
 import com.example.data.GlossaryEntry
 import com.example.data.GlossaryGender
@@ -7,6 +8,7 @@ import com.example.data.ParseResult
 import com.example.data.TargetLanguage
 import com.example.engine.EscapeCodeValidator
 import com.example.engine.GeminiTranslatorEngine
+import com.example.engine.OpenAiTranslatorEngine
 import com.example.engine.PlainTextParser
 import com.example.engine.RpgmJsonParser
 import com.example.engine.SafZipManager
@@ -1192,4 +1194,227 @@ class RpgmCoreLogicTest {
         assertTrue(scan.speakerTags.any { it.contains("Guard") })
         assertTrue(scan.contextSnippets.any { it.contains("\\n[3]") })
     }
+
+    @Test
+    fun aiProvider_fromRaw_parsesOpenAiAndDefaultsToGemini() {
+        assertEquals(AiProvider.OPENAI, AiProvider.fromRaw("openai"))
+        assertEquals(AiProvider.OPENAI, AiProvider.fromRaw("OPENAI"))
+        assertEquals(AiProvider.GEMINI, AiProvider.fromRaw("gemini"))
+        assertEquals(AiProvider.GEMINI, AiProvider.fromRaw("unknown"))
+        assertEquals(AiProvider.GEMINI, AiProvider.fromRaw(null))
+    }
+
+    @Test
+    fun openAiModelDiscovery_filtersNonChatModelsAndRanksPreferredOnesFirst() {
+        val sampleModelsJson = """
+            {
+              "data": [
+                { "id": "whisper-1" },
+                { "id": "tts-1-hd" },
+                { "id": "dall-e-3" },
+                { "id": "text-embedding-3-large" },
+                { "id": "gpt-image-1" },
+                { "id": "gpt-4o-audio-preview" },
+                { "id": "gpt-4o-realtime-preview" },
+                { "id": "gpt-3.5-turbo" },
+                { "id": "gpt-4o-mini-2024-07-18" },
+                { "id": "gpt-4o-mini" },
+                { "id": "gpt-4.1-mini" },
+                { "id": "gpt-4o" }
+              ]
+            }
+        """.trimIndent()
+
+        val ranked = OpenAiTranslatorEngine().selectRankedOpenAiModels(sampleModelsJson)
+        assertEquals(
+            listOf(
+                "gpt-4.1-mini",
+                "gpt-4o-mini",
+                "gpt-4o",
+                "gpt-4o-mini-2024-07-18",
+                "gpt-3.5-turbo"
+            ),
+            ranked
+        )
+    }
+
+    @Test
+    fun openAiBuildChatPayload_usesStrictObjectSchemaAndSkipsTemperatureOnReasoningModels() {
+        val engine = OpenAiTranslatorEngine()
+        val items = listOf(ExtractedEntry(0, "Hello \\n[1]", emptyList()))
+
+        val miniPayload = JSONObject(engine.buildChatPayload("gpt-4o-mini", TargetLanguage.ARABIC, items))
+        assertEquals(0.2, miniPayload.getDouble("temperature"), 0.001)
+        val responseFormat = miniPayload.getJSONObject("response_format")
+        assertEquals("json_schema", responseFormat.getString("type"))
+        val jsonSchema = responseFormat.getJSONObject("json_schema")
+        assertTrue(jsonSchema.getBoolean("strict"))
+        val rootSchema = jsonSchema.getJSONObject("schema")
+        assertEquals("object", rootSchema.getString("type"))
+        assertFalse(rootSchema.getBoolean("additionalProperties"))
+        assertTrue(rootSchema.getJSONObject("properties").has("items"))
+
+        val gpt5Payload = JSONObject(engine.buildChatPayload("gpt-5-mini", TargetLanguage.ARABIC, items))
+        assertFalse(gpt5Payload.has("temperature"))
+
+        val o3Payload = JSONObject(engine.buildChatPayload("o3-mini", TargetLanguage.ARABIC, items))
+        assertFalse(o3Payload.has("temperature"))
+    }
+
+    @Test
+    fun openAiParseChatResponse_handlesWrappedItemsContentFilterAndRefusal() {
+        val engine = OpenAiTranslatorEngine()
+        val items = listOf(ExtractedEntry(0, "Hi", emptyList()))
+
+        val okBody = JSONObject().put(
+            "choices",
+            JSONArray().put(
+                JSONObject()
+                    .put("finish_reason", "stop")
+                    .put(
+                        "message",
+                        JSONObject().put(
+                            "content",
+                            """{"items":[{"id":0,"text":"مرحباً"}]}"""
+                        )
+                    )
+            )
+        ).toString()
+        val okOutcome = engine.parseChatResponse(okBody, items)
+        assertTrue(okOutcome is OpenAiTranslatorEngine.ApiCallOutcome.Parsed)
+        assertEquals("مرحباً", (okOutcome as OpenAiTranslatorEngine.ApiCallOutcome.Parsed).map[0])
+
+        val filteredBody = JSONObject().put(
+            "choices",
+            JSONArray().put(
+                JSONObject()
+                    .put("finish_reason", "content_filter")
+                    .put("message", JSONObject().put("content", ""))
+            )
+        ).toString()
+        assertTrue(engine.parseChatResponse(filteredBody, items) is OpenAiTranslatorEngine.ApiCallOutcome.RetryableBatchSplit)
+
+        val refusalBody = JSONObject().put(
+            "choices",
+            JSONArray().put(
+                JSONObject()
+                    .put("finish_reason", "stop")
+                    .put("message", JSONObject().put("refusal", "Cannot comply"))
+            )
+        ).toString()
+        assertTrue(engine.parseChatResponse(refusalBody, items) is OpenAiTranslatorEngine.ApiCallOutcome.RetryableBatchSplit)
+    }
+
+    @Test
+    fun openAiTranslateBatch_sendsBearerAuthRetries429AndSplitsContentFilteredEntry() = runTest {
+        val authHeaders = mutableListOf<String?>()
+        val attemptCounter = AtomicInteger(0)
+
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                authHeaders.add(req.header("Authorization"))
+                val bodyStr = okio.Buffer().also { req.body?.writeTo(it) }.readUtf8()
+                val attempt = attemptCounter.incrementAndGet()
+
+                if (attempt == 1) {
+                    return@addInterceptor Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(429)
+                        .message("Too Many Requests")
+                        .header("Retry-After", "0")
+                        .body("""{"error":{"code":"rate_limit_exceeded","message":"Rate limit hit"}}"""
+                            .toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+
+                val hasBlocked = bodyStr.contains("BLOCKED_LINE")
+                val hasSafe = bodyStr.contains("SAFE_LINE")
+
+                val responseJson = if (hasBlocked) {
+                    JSONObject().put(
+                        "choices",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("finish_reason", "content_filter")
+                                .put("message", JSONObject().put("content", ""))
+                        )
+                    ).toString()
+                } else if (hasSafe) {
+                    JSONObject().put(
+                        "choices",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("finish_reason", "stop")
+                                .put(
+                                    "message",
+                                    JSONObject().put(
+                                        "content",
+                                        """{"items":[{"id":0,"text":"سطر آمن"}]}"""
+                                    )
+                                )
+                        )
+                    ).toString()
+                } else {
+                    error("Unexpected request body: $bodyStr")
+                }
+
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(responseJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val engine = OpenAiTranslatorEngine(mockClient)
+        val batch = listOf(
+            ExtractedEntry(0, "SAFE_LINE", emptyList()),
+            ExtractedEntry(1, "BLOCKED_LINE", emptyList())
+        )
+        val result = engine.translateBatchWithFallback(
+            apiKey = "sk-test-123",
+            targetLanguage = TargetLanguage.ARABIC,
+            batch = batch,
+            modelId = "gpt-4o-mini",
+            fallbackModels = emptyList()
+        )
+
+        assertTrue(authHeaders.all { it == "Bearer sk-test-123" })
+        assertTrue(attemptCounter.get() >= 4)
+        assertEquals("سطر آمن", result.translated[0])
+        assertEquals("BLOCKED_LINE", result.translated[1])
+        assertTrue(result.keptOriginalIds.contains(1))
+    }
+
+    @Test
+    fun openAiParseGlossaryResponse_parsesWrappedItemsArray() {
+        val body = JSONObject().put(
+            "choices",
+            JSONArray().put(
+                JSONObject()
+                    .put("finish_reason", "stop")
+                    .put(
+                        "message",
+                        JSONObject().put(
+                            "content",
+                            """{"items":[{"key":"\\n[3]","originalName":"Elena","arabicName":"إلينا","gender":"female","hasAl":false},{"key":"Mayor","originalName":"Mayor","arabicName":"العمدة","gender":"male","hasAl":true}]}"""
+                        )
+                    )
+            )
+        ).toString()
+
+        val parsed = OpenAiTranslatorEngine().parseGlossaryResponse(body)
+        assertEquals(2, parsed.size)
+        assertEquals("إلينا", parsed[0].arabicName)
+        assertEquals(GlossaryGender.FEMALE, parsed[0].gender)
+        assertFalse(parsed[0].hasAl)
+        assertEquals("العمدة", parsed[1].arabicName)
+        assertEquals(GlossaryGender.MALE, parsed[1].gender)
+        assertTrue(parsed[1].hasAl)
+    }
 }
+

@@ -17,18 +17,21 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.data.AiProvider
 import com.example.data.ExtractedEntry
 import com.example.data.FileCheckpoint
 import com.example.data.FileStatus
 import com.example.data.GlossaryEntry
 import com.example.data.LogLevel
 import com.example.data.ParseResult
+import com.example.data.SecureApiKeyStore
 import com.example.data.TargetLanguage
 import com.example.engine.FatalTranslationException
 import com.example.engine.GeminiTranslatorEngine
 import com.example.engine.PlainTextParser
 import com.example.engine.RpgmJsonParser
 import com.example.engine.SafZipManager
+import com.example.engine.TranslatorApiEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -130,11 +133,12 @@ class TranslationForegroundService : Service() {
 
         val repository = AppRuntime.getRepository(applicationContext)
         val apiKeyStore = AppRuntime.getApiKeyStore(applicationContext)
-        val engine = AppRuntime.translatorEngine
+        val provider = apiKeyStore.getActiveProvider()
+        val engine = AppRuntime.engineFor(provider)
 
-        val apiKey = apiKeyStore.getApiKey()
+        val apiKey = apiKeyStore.getApiKey(provider)
         if (apiKey.isBlank()) {
-            AppRuntime.emitMessage(getString(R.string.api_key_required_error))
+            AppRuntime.emitMessage(getString(R.string.api_key_required_error_fmt, provider.displayName))
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
             return
@@ -146,6 +150,7 @@ class TranslationForegroundService : Service() {
                 isPaused = false,
                 isBuildingGlossary = false,
                 isProofreading = false,
+                activeProvider = provider,
                 rateLimitWaitSeconds = null
             )
         }
@@ -153,20 +158,21 @@ class TranslationForegroundService : Service() {
         activeJob = serviceScope.launch {
             try {
                 // 1. Model discovery (respects manual dropdown selection when autoMode is OFF)
-                val rankedResult = engine.fetchRankedFlashModels(apiKey)
-                val discoveredChain = (rankedResult.models + GeminiTranslatorEngine.DEFAULT_MODEL_CHAIN).distinct()
-                val autoMode = apiKeyStore.isAutoModelEnabled()
+                val rankedResult = engine.fetchRankedModels(apiKey)
+                val discoveredChain = (rankedResult.models + engine.defaultModelChain).distinct()
+                val autoMode = apiKeyStore.isAutoModelEnabled(provider)
                 val primaryModel = if (autoMode) {
-                    rankedResult.models.firstOrNull() ?: com.example.data.SecureApiKeyStore.DEFAULT_MODEL
+                    rankedResult.models.firstOrNull() ?: SecureApiKeyStore.defaultModelFor(provider)
                 } else {
-                    apiKeyStore.getSelectedModel()
+                    apiKeyStore.getSelectedModel(provider)
                 }
                 val fallbackModels = discoveredChain.filter { it != primaryModel }
                 var activeModelId = primaryModel
 
-                apiKeyStore.saveSelectedModel(primaryModel, autoMode && rankedResult.isFallback)
+                apiKeyStore.saveSelectedModel(provider, primaryModel, autoMode && rankedResult.isFallback)
                 AppRuntime.updateSnapshot {
                     it.copy(
+                        activeProvider = provider,
                         selectedModel = primaryModel,
                         isModelFallback = autoMode && rankedResult.isFallback,
                         autoModelEnabled = autoMode,
@@ -175,7 +181,7 @@ class TranslationForegroundService : Service() {
                 }
                 AppRuntime.appendLog(
                     LogLevel.INFO,
-                    "النظام",
+                    provider.shortBadge,
                     if (autoMode) "النموذج المختار تلقائياً: $primaryModel"
                     else "النموذج المختار يدوياً: $primaryModel"
                 )
@@ -258,6 +264,8 @@ class TranslationForegroundService : Service() {
                     processedIndex++
                     val ok = processSingleFile(
                         filePath = entity.filePath,
+                        provider = provider,
+                        engine = engine,
                         apiKey = apiKey,
                         modelId = activeModelId,
                         fallbackModels = fallbackModels.filter { it != activeModelId },
@@ -266,8 +274,8 @@ class TranslationForegroundService : Service() {
                         overallTotal = translatableTotal,
                         onModelSwitched = { nextModel ->
                             activeModelId = nextModel
-                            if (apiKeyStore.isAutoModelEnabled()) {
-                                apiKeyStore.saveSelectedModel(nextModel, isFallback = false)
+                            if (apiKeyStore.isAutoModelEnabled(provider)) {
+                                apiKeyStore.saveSelectedModel(provider, nextModel, isFallback = false)
                             }
                             AppRuntime.updateSnapshot {
                                 it.copy(selectedModel = nextModel, isModelFallback = false)
@@ -314,6 +322,8 @@ class TranslationForegroundService : Service() {
 
     private suspend fun processSingleFile(
         filePath: String,
+        provider: AiProvider,
+        engine: TranslatorApiEngine,
         apiKey: String,
         modelId: String,
         fallbackModels: List<String>,
@@ -324,7 +334,6 @@ class TranslationForegroundService : Service() {
     ): Boolean {
         val repository = AppRuntime.getRepository(applicationContext)
         val apiKeyStore = AppRuntime.getApiKeyStore(applicationContext)
-        val engine = AppRuntime.translatorEngine
 
         val meta = repository.getSessionMeta()
         val targetLanguage = TargetLanguage.fromCode(meta?.targetLanguage ?: TargetLanguage.ARABIC.code)

@@ -226,6 +226,7 @@ fun MainScreen(viewModel: TranslatorViewModel) {
                             modifier = Modifier.fillMaxSize()
                         ) {
                             StickyOpaqueHeader(
+                                activeProvider = uiState.activeProvider,
                                 hasApiKey = uiState.hasApiKey,
                                 selectedModel = uiState.selectedModel,
                                 onApiKeyClick = viewModel::openApiKeySheet
@@ -254,6 +255,7 @@ fun MainScreen(viewModel: TranslatorViewModel) {
                             modifier = Modifier.fillMaxSize()
                         ) {
                             StickyOpaqueHeader(
+                                activeProvider = uiState.activeProvider,
                                 hasApiKey = uiState.hasApiKey,
                                 selectedModel = uiState.selectedModel,
                                 onApiKeyClick = viewModel::openApiKeySheet
@@ -296,6 +298,7 @@ fun MainScreen(viewModel: TranslatorViewModel) {
                         Column(modifier = Modifier.fillMaxSize()) {
                             StickyOpaqueHeader(
                                 hasApiKey = uiState.hasApiKey,
+                                activeProvider = uiState.activeProvider,
                                 selectedModel = uiState.selectedModel,
                                 onApiKeyClick = viewModel::openApiKeySheet
                             )
@@ -440,15 +443,19 @@ fun MainScreen(viewModel: TranslatorViewModel) {
 
     if (uiState.showApiKeySheet) {
         ApiKeyBottomSheet(
-            initialKey = viewModel.readStoredApiKey(),
+            activeProvider = uiState.activeProvider,
+            hasGeminiKey = uiState.hasGeminiKey,
+            hasOpenAiKey = uiState.hasOpenAiKey,
+            initialKeyProvider = { provider -> viewModel.readStoredApiKey(provider) },
             selectedModel = uiState.selectedModel,
             autoModelEnabled = uiState.autoModelEnabled,
             availableModels = uiState.availableModels,
             isModelFallback = uiState.isModelFallback,
             isRefreshingModel = uiState.isRefreshingModel,
-            onAutoModelSelected = { viewModel.setAutoModelEnabled(true) },
-            onManualModelSelected = { modelId -> viewModel.selectManualModel(modelId) },
-            onRefreshModel = { typedKey -> viewModel.refreshModelFromApi(typedKey) },
+            onProviderSelected = viewModel::selectProvider,
+            onAutoModelSelected = { provider -> viewModel.setAutoModelEnabled(true, provider) },
+            onManualModelSelected = { provider, modelId -> viewModel.selectManualModel(modelId, provider) },
+            onRefreshModel = { provider, typedKey -> viewModel.refreshModelFromApi(provider, typedKey) },
             onSave = viewModel::saveApiKey,
             onClear = viewModel::clearApiKey,
             onDismiss = viewModel::dismissApiKeySheet
@@ -474,6 +481,7 @@ fun MainScreen(viewModel: TranslatorViewModel) {
 @Composable
 private fun StickyOpaqueHeader(
     hasApiKey: Boolean,
+    activeProvider: com.example.data.AiProvider,
     selectedModel: String,
     onApiKeyClick: () -> Unit
 ) {
@@ -485,6 +493,7 @@ private fun StickyOpaqueHeader(
         Column(modifier = Modifier.fillMaxWidth()) {
             AppHeader(
                 hasApiKey = hasApiKey,
+                activeProvider = activeProvider,
                 selectedModel = selectedModel,
                 onApiKeyClick = onApiKeyClick,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)

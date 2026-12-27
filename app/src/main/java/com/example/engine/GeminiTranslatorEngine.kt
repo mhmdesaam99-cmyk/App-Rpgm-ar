@@ -1,6 +1,7 @@
 package com.example.engine
 
 import android.util.Log
+import com.example.data.AiProvider
 import com.example.data.ExtractedEntry
 import com.example.data.GlossaryEntry
 import com.example.data.GlossaryGender
@@ -59,7 +60,13 @@ data class BatchTranslationResult(
  */
 class GeminiTranslatorEngine(
     private val httpClient: OkHttpClient = defaultClient()
-) {
+) : TranslatorApiEngine {
+
+    override val provider: AiProvider = AiProvider.GEMINI
+    override val defaultModelChain: List<String> = DEFAULT_MODEL_CHAIN
+
+    override suspend fun fetchRankedModels(apiKey: String): RankedModelsResult =
+        fetchRankedFlashModels(apiKey)
 
     internal sealed interface ApiCallOutcome {
         data class Parsed(val map: Map<Int, String>) : ApiCallOutcome
@@ -175,12 +182,12 @@ class GeminiTranslatorEngine(
      * Runs a fast, zero-manual-input pre-pass to generate a unified glossary with
      * consistent Arabic names, inferred gender, and definite-article (hasAl) flags.
      */
-    suspend fun generateAutoGlossary(
+    override suspend fun generateAutoGlossary(
         apiKey: String,
         targetLanguage: TargetLanguage,
         scanPayload: GlossaryScanPayload,
         modelChain: List<String>,
-        onLog: (LogLevel, String) -> Unit = { _, _ -> }
+        onLog: (LogLevel, String) -> Unit
     ): List<GlossaryEntry> = withContext(Dispatchers.IO) {
         if (scanPayload.isEmpty()) return@withContext emptyList()
         val safeChain = modelChain
@@ -231,14 +238,14 @@ class GeminiTranslatorEngine(
      * Optional second-pass proofreading step refining Arabic grammar, gender agreement,
      * hasAl dynamic-variable phrasing, tanween consistency, ellipses, and time formatting.
      */
-    suspend fun proofreadBatch(
+    override suspend fun proofreadBatch(
         apiKey: String,
         targetLanguage: TargetLanguage,
         items: List<ExtractedEntry>,
         draftTranslations: Map<Int, String>,
         glossary: List<GlossaryEntry>,
         modelChain: List<String>,
-        onLog: (LogLevel, String) -> Unit = { _, _ -> }
+        onLog: (LogLevel, String) -> Unit
     ): Map<Int, String> = withContext(Dispatchers.IO) {
         if (items.isEmpty() || targetLanguage != TargetLanguage.ARABIC) return@withContext draftTranslations
         val safeChain = modelChain
@@ -294,18 +301,18 @@ class GeminiTranslatorEngine(
         draftTranslations
     }
 
-    suspend fun translateBatchWithFallback(
+    override suspend fun translateBatchWithFallback(
         apiKey: String,
         targetLanguage: TargetLanguage,
         batch: List<ExtractedEntry>,
-        modelId: String = SecureApiKeyStore.DEFAULT_MODEL,
-        fallbackModels: List<String> = emptyList(),
-        glossary: List<GlossaryEntry> = emptyList(),
-        validateEscapeCodes: Boolean = true,
-        onSplittingStatus: (Boolean) -> Unit = {},
-        onRateLimitWaitSeconds: (Long) -> Unit = {},
-        onModelSwitched: (String) -> Unit = {},
-        onLog: (LogLevel, String) -> Unit = { _, _ -> }
+        modelId: String,
+        fallbackModels: List<String>,
+        glossary: List<GlossaryEntry>,
+        validateEscapeCodes: Boolean,
+        onSplittingStatus: (Boolean) -> Unit,
+        onRateLimitWaitSeconds: (Long) -> Unit,
+        onModelSwitched: (String) -> Unit,
+        onLog: (LogLevel, String) -> Unit
     ): BatchTranslationResult {
         if (batch.isEmpty()) return BatchTranslationResult(emptyMap(), emptySet())
         val modelChain = (listOf(modelId) + fallbackModels)

@@ -114,6 +114,7 @@ fun formatArabicTimestamp(epochMs: Long): String {
 @Composable
 fun AppHeader(
     hasApiKey: Boolean,
+    activeProvider: com.example.data.AiProvider,
     selectedModel: String,
     onApiKeyClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -145,7 +146,7 @@ fun AppHeader(
                     color = MaterialTheme.colorScheme.onBackground,
                     maxLines = 1
                 )
-                // Full Gemini model name shown without truncation
+                // Full active model name shown without truncation
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     Text(
                         text = selectedModel,
@@ -183,7 +184,7 @@ fun AppHeader(
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
-                    text = if (hasApiKey) stringResource(R.string.api_key_badge_set)
+                    text = if (hasApiKey) stringResource(R.string.api_key_badge_set_fmt, activeProvider.shortBadge)
                     else stringResource(R.string.api_key_badge_missing),
                     style = MaterialTheme.typography.labelMedium,
                     color = if (hasApiKey) MaterialTheme.colorScheme.onPrimaryContainer else StatusWarning,

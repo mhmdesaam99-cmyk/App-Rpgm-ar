@@ -12,8 +12,8 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Stores the user-entered Gemini API key encrypted at rest with Android Keystore (AES-GCM).
- * The preferences file is excluded from Android cloud backup and device transfers.
+ * Stores user-entered API keys (Google Gemini & OpenAI Platform) encrypted at rest with
+ * Android Keystore (AES-256-GCM). Preferences are excluded from cloud backup/transfers.
  */
 class SecureApiKeyStore(context: Context) {
 
@@ -22,30 +22,45 @@ class SecureApiKeyStore(context: Context) {
         Context.MODE_PRIVATE
     )
 
-    fun saveApiKey(rawKey: String) {
+    fun getActiveProvider(): AiProvider =
+        AiProvider.fromRaw(prefs.getString(KEY_ACTIVE_PROVIDER, AiProvider.GEMINI.rawValue))
+
+    fun saveActiveProvider(provider: AiProvider) {
+        prefs.edit()
+            .putString(KEY_ACTIVE_PROVIDER, provider.rawValue)
+            .commit()
+    }
+
+    fun saveApiKey(rawKey: String) = saveApiKey(getActiveProvider(), rawKey)
+
+    fun saveApiKey(provider: AiProvider, rawKey: String) {
         val trimmed = rawKey.trim()
         if (trimmed.isEmpty()) {
-            clearApiKey()
+            clearApiKey(provider)
             return
         }
+        val (cipherKey, ivKey) = keyPrefsFor(provider)
         try {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
             val encrypted = cipher.doFinal(trimmed.toByteArray(Charsets.UTF_8))
             val iv = cipher.iv
             prefs.edit()
-                .putString(KEY_CIPHERTEXT, Base64.encodeToString(encrypted, Base64.NO_WRAP))
-                .putString(KEY_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
+                .putString(cipherKey, Base64.encodeToString(encrypted, Base64.NO_WRAP))
+                .putString(ivKey, Base64.encodeToString(iv, Base64.NO_WRAP))
                 .commit()
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to encrypt API key", e)
+            Log.e(TAG, "Failed to encrypt API key for ${provider.rawValue}", e)
             throw IllegalStateException("تعذر تشفير وحفظ مفتاح API محلياً.", e)
         }
     }
 
-    fun getApiKey(): String {
-        val ciphertextB64 = prefs.getString(KEY_CIPHERTEXT, null) ?: return ""
-        val ivB64 = prefs.getString(KEY_IV, null) ?: return ""
+    fun getApiKey(): String = getApiKey(getActiveProvider())
+
+    fun getApiKey(provider: AiProvider): String {
+        val (cipherKey, ivKey) = keyPrefsFor(provider)
+        val ciphertextB64 = prefs.getString(cipherKey, null) ?: return ""
+        val ivB64 = prefs.getString(ivKey, null) ?: return ""
         return try {
             val secretKey = getOrCreateSecretKey()
             val ciphertext = Base64.decode(ciphertextB64, Base64.NO_WRAP)
@@ -54,33 +69,64 @@ class SecureApiKeyStore(context: Context) {
             cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_LENGTH, iv))
             String(cipher.doFinal(ciphertext), Charsets.UTF_8).trim()
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to decrypt API key; clearing unreadable entry", e)
-            clearApiKey()
+            Log.e(TAG, "Failed to decrypt API key for ${provider.rawValue}; clearing unreadable entry", e)
+            clearApiKey(provider)
             ""
         }
     }
 
-    fun hasApiKey(): Boolean = getApiKey().isNotBlank()
+    fun hasApiKey(): Boolean = hasApiKey(getActiveProvider())
 
-    fun clearApiKey() {
+    fun hasApiKey(provider: AiProvider): Boolean = getApiKey(provider).isNotBlank()
+
+    fun clearApiKey() = clearApiKey(getActiveProvider())
+
+    fun clearApiKey(provider: AiProvider) {
+        val (cipherKey, ivKey) = keyPrefsFor(provider)
         prefs.edit()
-            .remove(KEY_CIPHERTEXT)
-            .remove(KEY_IV)
+            .remove(cipherKey)
+            .remove(ivKey)
             .commit()
     }
 
-    fun getSelectedModel(): String =
-        prefs.getString(KEY_SELECTED_MODEL, DEFAULT_MODEL).orEmpty().ifBlank { DEFAULT_MODEL }
+    fun getSelectedModel(): String = getSelectedModel(getActiveProvider())
 
-    fun saveSelectedModel(modelId: String, isFallback: Boolean) {
-        val clean = modelId.trim().removePrefix("models/").ifBlank { DEFAULT_MODEL }
+    fun getSelectedModel(provider: AiProvider): String {
+        val key = modelPrefFor(provider)
+        val fallbackDefault = defaultModelFor(provider)
+        return prefs.getString(key, fallbackDefault).orEmpty().ifBlank { fallbackDefault }
+    }
+
+    fun saveSelectedModel(modelId: String, isFallback: Boolean) =
+        saveSelectedModel(getActiveProvider(), modelId, isFallback)
+
+    fun saveSelectedModel(provider: AiProvider, modelId: String, isFallback: Boolean) {
+        val clean = modelId.trim()
+            .let { if (provider == AiProvider.GEMINI) it.removePrefix("models/") else it }
+            .ifBlank { defaultModelFor(provider) }
         prefs.edit()
-            .putString(KEY_SELECTED_MODEL, clean)
-            .putBoolean(KEY_MODEL_IS_FALLBACK, isFallback)
+            .putString(modelPrefFor(provider), clean)
+            .putBoolean(modelFallbackPrefFor(provider), isFallback)
             .commit()
     }
 
-    fun isModelFallback(): Boolean = prefs.getBoolean(KEY_MODEL_IS_FALLBACK, false)
+    fun isModelFallback(): Boolean = isModelFallback(getActiveProvider())
+
+    fun isModelFallback(provider: AiProvider): Boolean =
+        prefs.getBoolean(modelFallbackPrefFor(provider), false)
+
+    fun isAutoModelEnabled(): Boolean = isAutoModelEnabled(getActiveProvider())
+
+    fun isAutoModelEnabled(provider: AiProvider): Boolean =
+        prefs.getBoolean(autoModelPrefFor(provider), true)
+
+    fun setAutoModelEnabled(enabled: Boolean) = setAutoModelEnabled(getActiveProvider(), enabled)
+
+    fun setAutoModelEnabled(provider: AiProvider, enabled: Boolean) {
+        prefs.edit()
+            .putBoolean(autoModelPrefFor(provider), enabled)
+            .commit()
+    }
 
     fun getBatchDelayMs(): Long =
         prefs.getLong(KEY_BATCH_DELAY_MS, DEFAULT_BATCH_DELAY_MS).coerceIn(0L, 10_000L)
@@ -100,15 +146,6 @@ class SecureApiKeyStore(context: Context) {
             .commit()
     }
 
-    fun isAutoModelEnabled(): Boolean =
-        prefs.getBoolean(KEY_AUTO_MODEL_ENABLED, true)
-
-    fun setAutoModelEnabled(enabled: Boolean) {
-        prefs.edit()
-            .putBoolean(KEY_AUTO_MODEL_ENABLED, enabled)
-            .commit()
-    }
-
     fun isScriptSetNameEnabled(): Boolean =
         prefs.getBoolean(KEY_SCRIPT_SETNAME_ENABLED, false)
 
@@ -125,6 +162,26 @@ class SecureApiKeyStore(context: Context) {
         prefs.edit()
             .putBoolean(KEY_PROOFREADING_ENABLED, enabled)
             .commit()
+    }
+
+    private fun keyPrefsFor(provider: AiProvider): Pair<String, String> = when (provider) {
+        AiProvider.GEMINI -> KEY_CIPHERTEXT to KEY_IV
+        AiProvider.OPENAI -> KEY_OPENAI_CIPHERTEXT to KEY_OPENAI_IV
+    }
+
+    private fun modelPrefFor(provider: AiProvider): String = when (provider) {
+        AiProvider.GEMINI -> KEY_SELECTED_MODEL
+        AiProvider.OPENAI -> KEY_OPENAI_SELECTED_MODEL
+    }
+
+    private fun modelFallbackPrefFor(provider: AiProvider): String = when (provider) {
+        AiProvider.GEMINI -> KEY_MODEL_IS_FALLBACK
+        AiProvider.OPENAI -> KEY_OPENAI_MODEL_IS_FALLBACK
+    }
+
+    private fun autoModelPrefFor(provider: AiProvider): String = when (provider) {
+        AiProvider.GEMINI -> KEY_AUTO_MODEL_ENABLED
+        AiProvider.OPENAI -> KEY_OPENAI_AUTO_MODEL_ENABLED
     }
 
     private fun getOrCreateSecretKey(): SecretKey {
@@ -156,16 +213,31 @@ class SecureApiKeyStore(context: Context) {
         private const val GCM_TAG_LENGTH = 128
         const val PREFS_NAME = "secure_rpgm_prefs"
         const val DEFAULT_MODEL = "gemini-2.5-flash"
+        const val DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
         const val DEFAULT_BATCH_DELAY_MS = 1_000L
         const val DEFAULT_BATCH_SIZE = 20
+
+        private const val KEY_ACTIVE_PROVIDER = "active_ai_provider"
         private const val KEY_CIPHERTEXT = "encrypted_api_key"
         private const val KEY_IV = "encrypted_api_key_iv"
         private const val KEY_SELECTED_MODEL = "selected_gemini_model"
         private const val KEY_MODEL_IS_FALLBACK = "selected_gemini_model_fallback"
+        private const val KEY_AUTO_MODEL_ENABLED = "auto_model_enabled"
+
+        private const val KEY_OPENAI_CIPHERTEXT = "encrypted_openai_api_key"
+        private const val KEY_OPENAI_IV = "encrypted_openai_api_key_iv"
+        private const val KEY_OPENAI_SELECTED_MODEL = "selected_openai_model"
+        private const val KEY_OPENAI_MODEL_IS_FALLBACK = "selected_openai_model_fallback"
+        private const val KEY_OPENAI_AUTO_MODEL_ENABLED = "openai_auto_model_enabled"
+
         private const val KEY_BATCH_DELAY_MS = "batch_delay_ms"
         private const val KEY_BATCH_SIZE = "batch_size"
-        private const val KEY_AUTO_MODEL_ENABLED = "auto_model_enabled"
         private const val KEY_SCRIPT_SETNAME_ENABLED = "script_setname_enabled"
         private const val KEY_PROOFREADING_ENABLED = "proofreading_enabled"
+
+        fun defaultModelFor(provider: AiProvider): String = when (provider) {
+            AiProvider.GEMINI -> DEFAULT_MODEL
+            AiProvider.OPENAI -> DEFAULT_OPENAI_MODEL
+        }
     }
 }

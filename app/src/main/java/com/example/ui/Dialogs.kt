@@ -69,26 +69,43 @@ import com.example.ui.theme.MonoCodeFamily
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ApiKeyBottomSheet(
-    initialKey: String,
+    activeProvider: com.example.data.AiProvider,
+    hasGeminiKey: Boolean,
+    hasOpenAiKey: Boolean,
+    initialKeyProvider: (com.example.data.AiProvider) -> String,
     selectedModel: String,
     autoModelEnabled: Boolean,
     availableModels: List<String>,
     isModelFallback: Boolean,
     isRefreshingModel: Boolean,
-    onAutoModelSelected: () -> Unit,
-    onManualModelSelected: (String) -> Unit,
-    onRefreshModel: (String) -> Unit,
-    onSave: (String) -> Unit,
-    onClear: () -> Unit,
+    onProviderSelected: (com.example.data.AiProvider) -> Unit,
+    onAutoModelSelected: (com.example.data.AiProvider) -> Unit,
+    onManualModelSelected: (com.example.data.AiProvider, String) -> Unit,
+    onRefreshModel: (com.example.data.AiProvider, String) -> Unit,
+    onSave: (com.example.data.AiProvider, String) -> Unit,
+    onClear: (com.example.data.AiProvider) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var keyInput by remember(initialKey) { mutableStateOf(initialKey) }
+    var keyInput by remember(activeProvider) { mutableStateOf(initialKeyProvider(activeProvider)) }
     var visible by remember { mutableStateOf(false) }
     var modelDropdownExpanded by remember { mutableStateOf(false) }
 
     val modelOptions = remember(availableModels, selectedModel) {
         (availableModels + listOf(selectedModel)).filter { it.isNotBlank() }.distinct()
+    }
+
+    val trimmedKey = keyInput.trim()
+    val prefixMismatchHint = when {
+        activeProvider == com.example.data.AiProvider.GEMINI && trimmedKey.startsWith("sk-") ->
+            stringResource(R.string.api_key_mismatch_openai_on_gemini)
+        activeProvider == com.example.data.AiProvider.OPENAI && trimmedKey.startsWith("AIza") ->
+            stringResource(R.string.api_key_mismatch_gemini_on_openai)
+        else -> null
+    }
+    val hasStoredForActive = when (activeProvider) {
+        com.example.data.AiProvider.GEMINI -> hasGeminiKey
+        com.example.data.AiProvider.OPENAI -> hasOpenAiKey
     }
 
     ModalBottomSheet(
@@ -128,14 +145,95 @@ fun ApiKeyBottomSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
+            // Provider Switcher (Google Gemini | OpenAI Platform)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = stringResource(R.string.api_provider_label),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    com.example.data.AiProvider.entries.forEach { provider ->
+                        val isSelected = activeProvider == provider
+                        val hasKeyForProvider = if (provider == com.example.data.AiProvider.GEMINI) {
+                            hasGeminiKey
+                        } else {
+                            hasOpenAiKey
+                        }
+                        Surface(
+                            onClick = { onProviderSelected(provider) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSelected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .testTag("provider_option_${provider.rawValue}")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                    Text(
+                                        text = provider.displayName,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                                        else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                Text(
+                                    text = stringResource(
+                                        if (hasKeyForProvider) R.string.api_provider_status_saved
+                                        else R.string.api_provider_status_empty
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (hasKeyForProvider) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             OutlinedTextField(
                 value = keyInput,
                 onValueChange = { keyInput = it },
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("api_key_input"),
-                label = { Text(stringResource(R.string.api_key_input_label)) },
-                placeholder = { Text(stringResource(R.string.api_key_input_placeholder)) },
+                label = {
+                    Text(
+                        stringResource(
+                            if (activeProvider == com.example.data.AiProvider.GEMINI) {
+                                R.string.api_key_input_label_gemini
+                            } else {
+                                R.string.api_key_input_label_openai
+                            }
+                        )
+                    )
+                },
+                placeholder = {
+                    Text(
+                        stringResource(
+                            if (activeProvider == com.example.data.AiProvider.GEMINI) {
+                                R.string.api_key_input_placeholder_gemini
+                            } else {
+                                R.string.api_key_input_placeholder_openai
+                            }
+                        )
+                    )
+                },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
@@ -160,6 +258,14 @@ fun ApiKeyBottomSheet(
                 )
             )
 
+            if (prefixMismatchHint != null) {
+                Text(
+                    text = prefixMismatchHint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.tertiary
+                )
+            }
+
             // Model Selector Dropdown (Auto-select + Manual Model Selection) with FULL non-truncated model name
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -179,12 +285,12 @@ fun ApiKeyBottomSheet(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = stringResource(R.string.model_mode_label),
+                            text = stringResource(R.string.model_mode_label_fmt, activeProvider.shortBadge),
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         TextButton(
-                            onClick = { onRefreshModel(keyInput) },
+                            onClick = { onRefreshModel(activeProvider, keyInput) },
                             enabled = !isRefreshingModel && keyInput.isNotBlank(),
                             modifier = Modifier.testTag("refresh_model_button")
                         ) {
@@ -268,7 +374,7 @@ fun ApiKeyBottomSheet(
                                 },
                                 onClick = {
                                     modelDropdownExpanded = false
-                                    onAutoModelSelected()
+                                    onAutoModelSelected(activeProvider)
                                 }
                             )
                             modelOptions.forEach { modelId ->
@@ -288,7 +394,7 @@ fun ApiKeyBottomSheet(
                                     },
                                     onClick = {
                                         modelDropdownExpanded = false
-                                        onManualModelSelected(modelId)
+                                        onManualModelSelected(activeProvider, modelId)
                                     }
                                 )
                             }
@@ -312,7 +418,7 @@ fun ApiKeyBottomSheet(
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Button(
-                    onClick = { onSave(keyInput) },
+                    onClick = { onSave(activeProvider, keyInput) },
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
@@ -322,9 +428,9 @@ fun ApiKeyBottomSheet(
                     Text(stringResource(R.string.api_key_save))
                 }
 
-                if (initialKey.isNotBlank()) {
+                if (hasStoredForActive) {
                     OutlinedButton(
-                        onClick = onClear,
+                        onClick = { onClear(activeProvider) },
                         modifier = Modifier
                             .height(48.dp)
                             .testTag("clear_api_key_button"),
