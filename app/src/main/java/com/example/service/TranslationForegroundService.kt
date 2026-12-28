@@ -377,9 +377,10 @@ class TranslationForegroundService : Service() {
         val repository = AppRuntime.getRepository(applicationContext)
         val apiKeyStore = AppRuntime.getApiKeyStore(applicationContext)
 
+        val extractionFilter = apiKeyStore.getExtractionFilter()
         val meta = repository.getSessionMeta()
         val targetLanguage = TargetLanguage.fromCode(meta?.targetLanguage ?: TargetLanguage.ARABIC.code)
-        val includeScriptSetNames = apiKeyStore.isScriptSetNameEnabled(provider)
+        val includeScriptSetNames = extractionFilter.includeScripts || apiKeyStore.isScriptSetNameEnabled(provider)
         val enableProofreading = provider.requiresApiKey && apiKeyStore.isProofreadingEnabled(provider)
         val batchSize = apiKeyStore.getBatchSize(provider)
 
@@ -441,40 +442,82 @@ class TranslationForegroundService : Service() {
             totalEntries = entries.size
         )
 
-        val pendingEntries = entries.filter { !checkpoint.translatedMap.containsKey(it.id) }
+        val pendingEntriesRaw = entries.filter { !checkpoint.translatedMap.containsKey(it.id) }
+
+        // Skip lines containing ONLY RPG Maker tags/codes/punctuation when enabled
+        var pureTagSkippedCount = 0
+        val pendingEntries = if (extractionFilter.skipPureTagLines) {
+            pendingEntriesRaw.filter { entry ->
+                if (extractionFilter.isPureTagOnly(entry.text)) {
+                    checkpoint.translatedMap[entry.id] = entry.text
+                    pureTagSkippedCount++
+                    false
+                } else {
+                    true
+                }
+            }
+        } else {
+            pendingEntriesRaw
+        }
+        if (pureTagSkippedCount > 0) {
+            AppRuntime.appendLog(
+                LogLevel.INFO,
+                entity.fileName,
+                "تم تخطّي $pureTagSkippedCount سطراً مكوناً من رموز فقط للحفاظ عليها دون تغيير."
+            )
+        }
 
         // Reuse already-translated identical strings from an earlier checkpoint when resuming
-        val knownByText = mutableMapOf<String, String>()
-        val knownWarningTexts = mutableSetOf<String>()
-        for (entry in entries) {
-            val saved = checkpoint.translatedMap[entry.id] ?: continue
-            knownByText.putIfAbsent(entry.text, saved)
-            if (entry.id in checkpoint.warningIds) {
-                knownWarningTexts.add(entry.text)
-            }
-        }
         val unresolvedPending = mutableListOf<ExtractedEntry>()
-        for (entry in pendingEntries) {
-            val reused = knownByText[entry.text]
-            if (reused != null) {
-                checkpoint.translatedMap[entry.id] = reused
-                if (entry.text in knownWarningTexts) {
-                    checkpoint.warningIds.add(entry.id)
+        if (extractionFilter.hideDuplicates) {
+            val knownByText = mutableMapOf<String, String>()
+            val knownWarningTexts = mutableSetOf<String>()
+            for (entry in entries) {
+                val saved = checkpoint.translatedMap[entry.id] ?: continue
+                knownByText.putIfAbsent(entry.text, saved)
+                if (entry.id in checkpoint.warningIds) {
+                    knownWarningTexts.add(entry.text)
                 }
-            } else {
-                unresolvedPending.add(entry)
             }
+            for (entry in pendingEntries) {
+                val reused = knownByText[entry.text]
+                if (reused != null) {
+                    checkpoint.translatedMap[entry.id] = reused
+                    if (entry.text in knownWarningTexts) {
+                        checkpoint.warningIds.add(entry.id)
+                    }
+                } else {
+                    unresolvedPending.add(entry)
+                }
+            }
+        } else {
+            unresolvedPending.addAll(pendingEntries)
         }
 
-        val deduped = GeminiTranslatorEngine.deduplicateEntries(unresolvedPending)
-        val repTextById = deduped.representatives.associate { it.id to it.text }
+        val representatives: List<ExtractedEntry>
+        val targetIdsByRepId: Map<Int, List<Int>>
+        if (extractionFilter.hideDuplicates) {
+            val deduped = GeminiTranslatorEngine.deduplicateEntries(unresolvedPending)
+            representatives = deduped.representatives
+            targetIdsByRepId = deduped.representatives.associate { rep ->
+                rep.id to (deduped.idsByText[rep.text] ?: listOf(rep.id))
+            }
+        } else {
+            representatives = unresolvedPending
+            targetIdsByRepId = unresolvedPending.associate { it.id to listOf(it.id) }
+        }
         val batches = GeminiTranslatorEngine.chunkEntriesForTranslation(
-            entries = deduped.representatives,
+            entries = representatives,
             maxItems = batchSize
         )
 
+        val maskExternally = extractionFilter.hideTags &&
+            extractionFilter.hasAnyTagCategoryEnabled() &&
+            provider != AiProvider.STANDARD &&
+            provider != AiProvider.LOCAL
+
         try {
-            if (unresolvedPending.size != pendingEntries.size && unresolvedPending.isEmpty()) {
+            if ((pureTagSkippedCount > 0 || unresolvedPending.size != pendingEntries.size) && unresolvedPending.isEmpty()) {
                 latestCheckpointRef = repository.persistBatchCheckpoint(
                     filePath = filePath,
                     checkpoint = checkpoint,
@@ -482,14 +525,29 @@ class TranslationForegroundService : Service() {
                 )
             }
             for ((batchIdx, batch) in batches.withIndex()) {
+                val originalById = batch.associateBy { it.id }
+                val masksById = if (maskExternally) {
+                    batch.associate { it.id to com.example.engine.EscapeCodeMasker.maskWithFilter(it.text, extractionFilter) }
+                } else {
+                    emptyMap()
+                }
+                val outboundBatch = if (maskExternally) {
+                    batch.map { entry ->
+                        val masked = masksById[entry.id]
+                        if (masked != null) entry.copy(text = masked.text) else entry
+                    }
+                } else {
+                    batch
+                }
+
                 val result = engine.translateBatchWithFallback(
                     apiKey = apiKey,
                     targetLanguage = targetLanguage,
-                    batch = batch,
+                    batch = outboundBatch,
                     modelId = currentModel,
                     fallbackModels = fallbackModels.filter { it != currentModel },
                     glossary = glossary,
-                    validateEscapeCodes = true,
+                    validateEscapeCodes = !maskExternally,
                     onSplittingStatus = { splitting ->
                         AppRuntime.updateSnapshot { it.copy(isSplittingFallback = splitting) }
                     },
@@ -506,8 +564,8 @@ class TranslationForegroundService : Service() {
                 AppRuntime.updateSnapshot { it.copy(rateLimitWaitSeconds = null) }
 
                 // Optional fast second-pass Arabic proofreading on clean translated entries
-                val finalBatchMap = if (enableProofreading && targetLanguage == TargetLanguage.ARABIC) {
-                    val cleanEntries = batch.filter { it.id !in result.keptOriginalIds }
+                val proofreadMap = if (enableProofreading && targetLanguage == TargetLanguage.ARABIC) {
+                    val cleanEntries = outboundBatch.filter { it.id !in result.keptOriginalIds }
                     if (cleanEntries.isNotEmpty()) {
                         AppRuntime.updateSnapshot { it.copy(isProofreading = true) }
                         val proofed = engine.proofreadBatch(
@@ -528,16 +586,54 @@ class TranslationForegroundService : Service() {
                     result.translated
                 }
 
+                val extraWarningRepIds = mutableSetOf<Int>()
+                val finalBatchMap = if (maskExternally) {
+                    buildMap<Int, String> {
+                        for ((repId, translatedText) in proofreadMap) {
+                            val origEntry = originalById[repId]
+                            val mask = masksById[repId]
+                            if (origEntry == null || mask == null || repId in result.keptOriginalIds) {
+                                put(repId, origEntry?.text ?: translatedText)
+                                continue
+                            }
+                            val unmasked = com.example.engine.EscapeCodeMasker.unmaskWithFilter(
+                                translated = translatedText,
+                                tokens = mask.tokens,
+                                pattern = extractionFilter.inlinePattern
+                            )
+                            val candidate = extractionFilter.formatTextSafely(unmasked.text)
+                            val escapeValid = com.example.engine.EscapeCodeValidator
+                                .validate(origEntry.text, candidate)
+                                .isValid
+                            if (unmasked.isClean && escapeValid) {
+                                put(repId, candidate)
+                            } else {
+                                AppRuntime.appendLog(
+                                    LogLevel.WARN,
+                                    entity.fileName,
+                                    "تعذر استعادة أحد الرموز المخفية في السطر #$repId — أُبقي النص الأصلي لحماية اللعبة."
+                                )
+                                put(repId, origEntry.text)
+                                extraWarningRepIds.add(repId)
+                            }
+                        }
+                    }
+                } else if (extractionFilter.fixLineFormatting) {
+                    proofreadMap.mapValues { (repId, text) ->
+                        if (repId in result.keptOriginalIds) text else extractionFilter.formatTextSafely(text)
+                    }
+                } else {
+                    proofreadMap
+                }
+
                 for ((repId, translatedText) in finalBatchMap) {
-                    val originalText = repTextById[repId]
-                    val targetIds = originalText?.let { deduped.idsByText[it] } ?: listOf(repId)
+                    val targetIds = targetIdsByRepId[repId] ?: listOf(repId)
                     for (id in targetIds) {
                         checkpoint.translatedMap[id] = translatedText
                     }
                 }
-                for (repId in result.keptOriginalIds) {
-                    val originalText = repTextById[repId]
-                    val targetIds = originalText?.let { deduped.idsByText[it] } ?: listOf(repId)
+                for (repId in (result.keptOriginalIds + extraWarningRepIds)) {
+                    val targetIds = targetIdsByRepId[repId] ?: listOf(repId)
                     checkpoint.warningIds.addAll(targetIds)
                 }
 

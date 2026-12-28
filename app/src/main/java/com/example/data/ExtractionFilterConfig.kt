@@ -1,0 +1,148 @@
+package com.example.data
+
+enum class HideTagInlinePattern(
+    val rawValue: String,
+    val label: String,
+    val exampleToken: String
+) {
+    SAFE_QX("safe_qx", "آمن للمترجم الآلي (QX0XQ)", "QX0XQ"),
+    COMPACT_AT("compact_at", "مضغوط بالرموز (@@0@@)", "@@0@@");
+
+    fun formatToken(index: Int): String = when (this) {
+        SAFE_QX -> "QX${index}XQ"
+        COMPACT_AT -> "@@${index}@@"
+    }
+
+    fun tokenBranchRegex(): String = when (this) {
+        SAFE_QX -> """QX\d+XQ"""
+        COMPACT_AT -> """@@\d+@@"""
+    }
+
+    fun isToken(value: String): Boolean = when (this) {
+        SAFE_QX -> value.length >= 5 &&
+            value.startsWith("QX", ignoreCase = true) &&
+            value.endsWith("XQ", ignoreCase = true) &&
+            value.substring(2, value.length - 2).all { it.isDigit() }
+        COMPACT_AT -> value.length >= 5 &&
+            value.startsWith("@@") &&
+            value.endsWith("@@") &&
+            value.substring(2, value.length - 2).all { it.isDigit() }
+    }
+
+    companion object {
+        fun fromRaw(raw: String?): HideTagInlinePattern =
+            entries.firstOrNull { it.rawValue.equals(raw, ignoreCase = true) } ?: SAFE_QX
+    }
+}
+
+/**
+ * User-configurable text extraction & tag hiding filter shown before picking the `data` JSON folder.
+ *
+ * Hiding tags masks selected RPG Maker escape codes before sending text to a translator and
+ * restores them verbatim afterwards so the game files never break.
+ */
+data class ExtractionFilterConfig(
+    val hideTags: Boolean = true,
+    val inlinePattern: HideTagInlinePattern = HideTagInlinePattern.SAFE_QX,
+    val hideDuplicates: Boolean = true,
+    val includeScripts: Boolean = false,
+    val skipPureTagLines: Boolean = true,
+    val fixLineFormatting: Boolean = true,
+    val hideNamesAndVars: Boolean = true,
+    val hideColorsAndStyles: Boolean = true,
+    val hideFlowAndWait: Boolean = true,
+    val hideSpeakerTags: Boolean = true,
+    val hidePluginAndPlaceholders: Boolean = true,
+    val hideNewlineEscapes: Boolean = true
+) {
+    fun enabledCategoryCount(): Int = listOf(
+        hideNamesAndVars,
+        hideColorsAndStyles,
+        hideFlowAndWait,
+        hideSpeakerTags,
+        hidePluginAndPlaceholders,
+        hideNewlineEscapes
+    ).count { it }
+
+    fun hasAnyTagCategoryEnabled(): Boolean = enabledCategoryCount() > 0
+
+    /**
+     * Builds a single non-overlapping regex ordered from most specific (multi-char tags)
+     * to simplest symbols, containing ONLY the tag categories enabled by the user.
+     */
+    fun buildActiveTagRegex(): Regex? {
+        if (!hideTags) return null
+        val branches = buildList {
+            if (hideSpeakerTags) {
+                add("""\\[nN](?:[dDtTaAgGpP])?<[^>]*>""")
+            }
+            if (hideNamesAndVars) {
+                add("""\\[nNvVpP]\[\d+\]""")
+                add("""\\[gG](?![a-zA-Z])""")
+            }
+            if (hideColorsAndStyles) {
+                add("""\\[cCiI]\[\d+\]""")
+                add("""\\(?:ii|ia|is|m)\[\d+\]""")
+                add("""\\(?:fi|fb|fr|fn|fs)(?![a-zA-Z])""")
+                add("""\\[cC](?![a-zA-Z\[<])""")
+                add("""\\[{}]""")
+            }
+            if (hidePluginAndPlaceholders) {
+                add("""\\[a-zA-Z]+\[[^\]]*]""")
+                add("""<[^>\r\n]+>""")
+                add("""%[0-9]+""")
+            }
+            if (hideFlowAndWait) {
+                add("""\\(?:auto|nw|nc)(?![a-zA-Z])""")
+                add("""\\[.!|<>^$*#\\]""")
+            }
+            if (hideNewlineEscapes) {
+                add("""\r?\n""")
+                add("""\\n(?![a-zA-Z\[<])""")
+            }
+        }
+        if (branches.isEmpty()) return null
+        return Regex(branches.joinToString("|"))
+    }
+
+    /**
+     * Returns true when removing all active tags/codes leaves zero translatable letters.
+     */
+    fun isPureTagOnly(text: String): Boolean {
+        if (text.isBlank()) return true
+        val regex = buildActiveTagRegex() ?: Regex(FULL_TAG_FALLBACK_PATTERN)
+        val stripped = regex.replace(text, " ")
+        return stripped.none { it.isLetter() }
+    }
+
+    /**
+     * Normalizes spacing and double-dot ellipses around preserved line breaks without touching tags.
+     */
+    fun formatTextSafely(text: String): String {
+        if (!fixLineFormatting || text.isEmpty()) return text
+        return text.lines().joinToString("\n") { line ->
+            val leading = line.takeWhile { it == ' ' || it == '\t' }
+            val trailing = line.takeLastWhile { it == ' ' || it == '\t' }
+            if (leading.length == line.length) {
+                line
+            } else {
+                val core = line.substring(leading.length, line.length - trailing.length)
+                    .replace(TWO_DOT_ELLIPSIS_REGEX, "...")
+                    .replace(MULTI_SPACE_REGEX, " ")
+                    .replace(SPACE_BEFORE_PUNCT_REGEX, "$1")
+                "$leading$core$trailing"
+            }
+        }
+    }
+
+    companion object {
+        const val SAMPLE_PREVIEW_INPUT = "\\c[18]\\n<Guard>\\n[1] Wait..\\! \nNext line %1"
+
+        private const val FULL_TAG_FALLBACK_PATTERN =
+            """\\[nN](?:[dDtTaAgGpP])?<[^>]*>|\\[a-zA-Z]+\[[^\]]*]|\\(?:fi|fb|fr|fn|fs|auto|nw|nc)(?![a-zA-Z])|\\[{}.!|<>^$*#\\]|%[0-9]+|\\[cCgG](?![a-zA-Z\[<])|\r?\n|\\n(?![a-zA-Z\[<])"""
+
+        private val TWO_DOT_ELLIPSIS_REGEX = Regex("""(?<!\.)\.\.(?!\.)""")
+        private val MULTI_SPACE_REGEX = Regex("""[ \t]{2,}""")
+        private val SPACE_BEFORE_PUNCT_REGEX = Regex("""[ \t]+([،؛؟.!,:])""")
+    }
+}

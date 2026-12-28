@@ -217,4 +217,114 @@ object EscapeCodeMasker {
 
     fun hasUnrestoredSafeTokens(text: String): Boolean =
         text.isNotEmpty() && LEFTOVER_TOKEN_REGEX.containsMatchIn(text)
+
+    /**
+     * Masks ONLY the RPG Maker tag categories enabled in [filter] using [filter.inlinePattern].
+     */
+    fun maskWithFilter(
+        input: String,
+        filter: com.example.data.ExtractionFilterConfig
+    ): MaskedText = maskWithFilterAndGlossary(input, filter, emptyList())
+
+    /**
+     * Single-pass, collision-free masking combining [filter]'s selected RPG Maker tag categories
+     * and optional user [glossary] terms using [filter.inlinePattern].
+     */
+    fun maskWithFilterAndGlossary(
+        input: String,
+        filter: com.example.data.ExtractionFilterConfig,
+        glossary: List<GlossaryEntry>
+    ): MaskedText {
+        if (input.isEmpty()) return MaskedText(input, emptyList())
+        val activeRegex = if (filter.hideTags) filter.buildActiveTagRegex() else null
+        val tokens = mutableListOf<String>()
+        val tokenFormat: (Int) -> String = { filter.inlinePattern.formatToken(it) }
+        var current = if (activeRegex != null) {
+            activeRegex.replace(input) { match ->
+                val index = tokens.size
+                tokens.add(match.value)
+                tokenFormat(index)
+            }
+        } else {
+            input
+        }
+
+        if (glossary.isEmpty()) return MaskedText(current, tokens)
+
+        val usableTerms = glossary
+            .mapNotNull { entry ->
+                val term = entry.originalName.ifBlank { entry.key }.trim()
+                val replacement = entry.arabicName.trim()
+                if (term.isEmpty() || replacement.isEmpty()) return@mapNotNull null
+                if (term.startsWith("\\")) return@mapNotNull null
+                if (term.length < 2 && term.all { it.code < 128 }) return@mapNotNull null
+                term to replacement
+            }
+            .distinctBy { it.first.lowercase() }
+            .sortedByDescending { it.first.length }
+
+        if (usableTerms.isEmpty()) return MaskedText(current, tokens)
+
+        val lookup = usableTerms.associate { it.first.lowercase() to it.second }
+        val patternParts = buildList {
+            add(filter.inlinePattern.tokenBranchRegex())
+            for ((term, _) in usableTerms) {
+                val escaped = Regex.escape(term)
+                val prefix = if (isWordChar(term.first())) """(?<![a-zA-Z0-9_])""" else ""
+                val suffix = if (isWordChar(term.last())) """(?![a-zA-Z0-9_])""" else ""
+                add("$prefix$escaped$suffix")
+            }
+        }
+        val combinedRegex = Regex(patternParts.joinToString("|"), RegexOption.IGNORE_CASE)
+        current = combinedRegex.replace(current) { match ->
+            val value = match.value
+            if (filter.inlinePattern.isToken(value)) {
+                value
+            } else {
+                val target = lookup[value.lowercase()] ?: return@replace value
+                val idx = tokens.size
+                tokens.add(target)
+                tokenFormat(idx)
+            }
+        }
+        return MaskedText(current, tokens)
+    }
+
+    /**
+     * Restores placeholders inserted by [maskWithFilter] for either `QX0XQ` or `@@0@@` patterns.
+     */
+    fun unmaskWithFilter(
+        translated: String,
+        tokens: List<String>,
+        pattern: com.example.data.HideTagInlinePattern
+    ): SafeUnmaskResult = when (pattern) {
+        com.example.data.HideTagInlinePattern.SAFE_QX -> unmaskSafeTokensChecked(translated, tokens)
+        com.example.data.HideTagInlinePattern.COMPACT_AT -> {
+            if (tokens.isEmpty()) {
+                SafeUnmaskResult(
+                    text = translated,
+                    allRestored = true,
+                    hasLeftovers = RESTORE_TOKEN_REGEX.containsMatchIn(translated)
+                )
+            } else if (translated.isEmpty()) {
+                SafeUnmaskResult(text = "", allRestored = false, hasLeftovers = false)
+            } else {
+                val restoredIndices = mutableSetOf<Int>()
+                val restored = RESTORE_TOKEN_REGEX.replace(translated) { match ->
+                    val idx = match.groupValues[1].toIntOrNull()
+                    if (idx != null && idx in tokens.indices) {
+                        restoredIndices.add(idx)
+                        tokens[idx]
+                    } else {
+                        match.value
+                    }
+                }
+                SafeUnmaskResult(
+                    text = restored,
+                    allRestored = restoredIndices.size == tokens.size,
+                    hasLeftovers = RESTORE_TOKEN_REGEX.containsMatchIn(restored)
+                )
+            }
+        }
+    }
 }

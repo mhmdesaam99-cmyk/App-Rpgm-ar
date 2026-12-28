@@ -335,4 +335,30 @@
     <string name="bottom_tool_glossary">القاموس</string>
     <string name="bottom_tool_quality">الجودة والذاكرة</string>
     <string name="bottom_tool_logs">السجل</string>
+
+    <!-- Pre-upload Text Extraction & Tag Filter -->
+    <string name="extract_filter_title">فلتر استخراج النصوص والرموز</string>
+    <string name="extract_filter_summary_hidden_fmt">إخفاء %1$d فئات • نمط %2$s</string>
+    <string name="extract_filter_summary_off">إخفاء الرموز متوقف</string>
+    <string name="extract_filter_hide_tags_title">إخفاء الرموز والوسوم قبل الترجمة</string>
+    <string name="extract_filter_hide_tags_desc">تُستبدل الرموز المختارة مؤقتاً أثناء الترجمة ثم تُعاد مكانها دون أي تعديل.</string>
+    <string name="extract_filter_categories_label">الرموز المراد إخفاؤها:</string>
+    <string name="extract_filter_cat_names">الأسماء والمتغيرات (\\n[x], \\v[x], \\p[x])</string>
+    <string name="extract_filter_cat_colors">الألوان والتنسيق (\\c[x], \\i[x], \\fi)</string>
+    <string name="extract_filter_cat_flow">الوقفات والتحكم (\\., \\|, \\!, \\&gt;)</string>
+    <string name="extract_filter_cat_speakers">وسوم المتحدث (\\n&lt;...&gt;)</string>
+    <string name="extract_filter_cat_plugins">وسوم الإضافات (&lt;...&gt;, %1)</string>
+    <string name="extract_filter_cat_newlines">الأسطر الجديدة (\\n)</string>
+    <string name="extract_filter_pattern_label">نمط الإخفاء المضمّن</string>
+    <string name="extract_filter_preview_label">معاينة فورية قبل الإرسال</string>
+    <string name="extract_filter_skip_pure_title">تخطّي الأسطر المكونة من رموز فقط</string>
+    <string name="extract_filter_skip_pure_desc">يمنع إرسال أسطر مثل \\c[18]\\n[1] للمترجم ويحفظها كما هي.</string>
+    <string name="extract_filter_hide_dup_title">إخفاء النصوص المكررة</string>
+    <string name="extract_filter_hide_dup_desc">يترجم الجملة المكررة مرة واحدة ويوحّد نتيجتها في كل الملف.</string>
+    <string name="extract_filter_fix_format_title">تنظيف تنسيق الأسطر</string>
+    <string name="extract_filter_fix_format_desc">يزيل المسافات الزائدة ويضبط علامات الحذف (...) بأمان دون المساس بالأكواد.</string>
+    <string name="extract_filter_scripts_title">تضمين نصوص السكربت الحساسة (setName)</string>
+    <string name="extract_filter_scripts_desc">تنبيه: يخص أسماء .setName(...) داخل أوامر السكربت فقط — اتركه متوقفاً إن لم تكن بحاجته.</string>
+    <string name="extract_filter_reset">إعادة الافتراضي</string>
+    <string name="extract_filter_step_hint">1. اضبط الفلتر أدناه ثم 2. اختر مجلد data أو ملف ZIP</string>
 </resources>

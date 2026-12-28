@@ -224,6 +224,43 @@ class SecureApiKeyStore(context: Context) {
             .commit()
     }
 
+    fun getExtractionFilter(): ExtractionFilterConfig = ExtractionFilterConfig(
+        hideTags = prefs.getBoolean(KEY_FILTER_HIDE_TAGS, true),
+        inlinePattern = HideTagInlinePattern.fromRaw(
+            prefs.getString(KEY_FILTER_INLINE_PATTERN, HideTagInlinePattern.SAFE_QX.rawValue)
+        ),
+        hideDuplicates = prefs.getBoolean(KEY_FILTER_HIDE_DUPLICATES, true),
+        includeScripts = prefs.getBoolean(
+            KEY_FILTER_INCLUDE_SCRIPTS,
+            prefs.getBoolean(KEY_SCRIPT_SETNAME_ENABLED, false)
+        ),
+        skipPureTagLines = prefs.getBoolean(KEY_FILTER_SKIP_PURE_TAGS, true),
+        fixLineFormatting = prefs.getBoolean(KEY_FILTER_FIX_FORMATTING, true),
+        hideNamesAndVars = prefs.getBoolean(KEY_FILTER_HIDE_NAMES_VARS, true),
+        hideColorsAndStyles = prefs.getBoolean(KEY_FILTER_HIDE_COLORS_STYLES, true),
+        hideFlowAndWait = prefs.getBoolean(KEY_FILTER_HIDE_FLOW_WAIT, true),
+        hideSpeakerTags = prefs.getBoolean(KEY_FILTER_HIDE_SPEAKER_TAGS, true),
+        hidePluginAndPlaceholders = prefs.getBoolean(KEY_FILTER_HIDE_PLUGINS, true),
+        hideNewlineEscapes = prefs.getBoolean(KEY_FILTER_HIDE_NEWLINES, true)
+    )
+
+    fun saveExtractionFilter(config: ExtractionFilterConfig) {
+        prefs.edit()
+            .putBoolean(KEY_FILTER_HIDE_TAGS, config.hideTags)
+            .putString(KEY_FILTER_INLINE_PATTERN, config.inlinePattern.rawValue)
+            .putBoolean(KEY_FILTER_HIDE_DUPLICATES, config.hideDuplicates)
+            .putBoolean(KEY_FILTER_INCLUDE_SCRIPTS, config.includeScripts)
+            .putBoolean(KEY_FILTER_SKIP_PURE_TAGS, config.skipPureTagLines)
+            .putBoolean(KEY_FILTER_FIX_FORMATTING, config.fixLineFormatting)
+            .putBoolean(KEY_FILTER_HIDE_NAMES_VARS, config.hideNamesAndVars)
+            .putBoolean(KEY_FILTER_HIDE_COLORS_STYLES, config.hideColorsAndStyles)
+            .putBoolean(KEY_FILTER_HIDE_FLOW_WAIT, config.hideFlowAndWait)
+            .putBoolean(KEY_FILTER_HIDE_SPEAKER_TAGS, config.hideSpeakerTags)
+            .putBoolean(KEY_FILTER_HIDE_PLUGINS, config.hidePluginAndPlaceholders)
+            .putBoolean(KEY_FILTER_HIDE_NEWLINES, config.hideNewlineEscapes)
+            .commit()
+    }
+
     fun isProviderConfigured(provider: AiProvider): Boolean = when (provider) {
         AiProvider.GEMINI, AiProvider.OPENAI -> hasApiKey(provider)
         AiProvider.LOCAL_AI -> when (getLocalAiRunMode()) {
@@ -448,6 +485,19 @@ class SecureApiKeyStore(context: Context) {
         private const val KEY_SCRIPT_SETNAME_ENABLED = "script_setname_enabled"
         private const val KEY_PROOFREADING_ENABLED = "proofreading_enabled"
         private const val KEY_AUTO_GLOSSARY_ENABLED = "auto_glossary_enabled"
+
+        private const val KEY_FILTER_HIDE_TAGS = "extract_filter_hide_tags"
+        private const val KEY_FILTER_INLINE_PATTERN = "extract_filter_inline_pattern"
+        private const val KEY_FILTER_HIDE_DUPLICATES = "extract_filter_hide_duplicates"
+        private const val KEY_FILTER_INCLUDE_SCRIPTS = "extract_filter_include_scripts"
+        private const val KEY_FILTER_SKIP_PURE_TAGS = "extract_filter_skip_pure_tags"
+        private const val KEY_FILTER_FIX_FORMATTING = "extract_filter_fix_formatting"
+        private const val KEY_FILTER_HIDE_NAMES_VARS = "extract_filter_hide_names_vars"
+        private const val KEY_FILTER_HIDE_COLORS_STYLES = "extract_filter_hide_colors_styles"
+        private const val KEY_FILTER_HIDE_FLOW_WAIT = "extract_filter_hide_flow_wait"
+        private const val KEY_FILTER_HIDE_SPEAKER_TAGS = "extract_filter_hide_speaker_tags"
+        private const val KEY_FILTER_HIDE_PLUGINS = "extract_filter_hide_plugins"
+        private const val KEY_FILTER_HIDE_NEWLINES = "extract_filter_hide_newlines"
 
         fun defaultModelFor(provider: AiProvider): String = when (provider) {
             AiProvider.GEMINI -> DEFAULT_MODEL

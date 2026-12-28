@@ -118,7 +118,8 @@ data class TranslatorUiState(
     val localAiState: LocalAiUiState = LocalAiUiState(),
     val providerConfigs: Map<AiProvider, ProviderConfig> = emptyMap(),
     val providerModelsByProvider: Map<AiProvider, List<String>> = emptyMap(),
-    val providerRoute: ProviderRoute = ProviderRoute.None
+    val providerRoute: ProviderRoute = ProviderRoute.None,
+    val extractionFilter: com.example.data.ExtractionFilterConfig = com.example.data.ExtractionFilterConfig()
 ) {
     val completedCount: Int
         get() = files.count { FileStatus.fromRaw(it.status) == FileStatus.COMPLETED }
@@ -220,7 +221,8 @@ class TranslatorViewModel(
             proofreadingEnabled = apiKeyStore.isProofreadingEnabled(initialProvider),
             autoGlossaryEnabled = apiKeyStore.isAutoGlossaryEnabled(initialProvider),
             providerConfigs = apiKeyStore.getAllProviderConfigs(),
-            providerModelsByProvider = AiProvider.entries.associateWith { AppRuntime.defaultModelsFor(it) }
+            providerModelsByProvider = AiProvider.entries.associateWith { AppRuntime.defaultModelsFor(it) },
+            extractionFilter = apiKeyStore.getExtractionFilter()
         )
     )
     val uiState: StateFlow<TranslatorUiState> = _uiState.asStateFlow()
@@ -354,6 +356,18 @@ class TranslatorViewModel(
         val glossary: List<GlossaryEntry>,
         val logs: List<DiagnosticLogEntry>
     )
+
+    fun updateExtractionFilter(transform: (com.example.data.ExtractionFilterConfig) -> com.example.data.ExtractionFilterConfig) {
+        val updated = transform(_uiState.value.extractionFilter)
+        apiKeyStore.saveExtractionFilter(updated)
+        _uiState.update { it.copy(extractionFilter = updated) }
+    }
+
+    fun resetExtractionFilter() {
+        val defaults = com.example.data.ExtractionFilterConfig()
+        apiKeyStore.saveExtractionFilter(defaults)
+        _uiState.update { it.copy(extractionFilter = defaults) }
+    }
 
     fun resumeSavedSession() {
         _uiState.update { it.copy(mode = ScreenMode.WORKSPACE) }

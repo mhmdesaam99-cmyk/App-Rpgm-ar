@@ -46,6 +46,7 @@ class LocalTranslatorEngine(
     private val tmLookupProvider: suspend (sourceLang: String, targetLang: String, original: String) -> String? = { _, _, _ -> null },
     private val tmSaveProvider: suspend (sourceLang: String, targetLang: String, original: String, translation: String, origin: TmOrigin) -> Unit = { _, _, _, _, _ -> },
     private val postCorrectionRulesProvider: () -> List<PostCorrectionRule> = { emptyList() },
+    private val extractionFilterProvider: () -> com.example.data.ExtractionFilterConfig = { com.example.data.ExtractionFilterConfig() },
     private val onLocalStatsDelta: (tmDelta: Int, dictDelta: Int, engineDelta: Int, warningDelta: Int) -> Unit = { _, _, _, _ -> }
 ) : TranslatorApiEngine {
 
@@ -518,7 +519,8 @@ class LocalTranslatorEngine(
         translateFn: suspend (String) -> String
     ): NeuralLineOutcome {
         if (original.isBlank()) return NeuralLineOutcome.Skipped(original)
-        val masked = EscapeCodeMasker.maskWithSafeTokens(original, safeGlossary)
+        val activeFilter = extractionFilterProvider()
+        val masked = EscapeCodeMasker.maskWithFilterAndGlossary(original, activeFilter, safeGlossary)
 
         // Case A: zero control codes and zero user glossary matches → send raw clean text
         if (masked.tokens.isEmpty()) {
@@ -536,9 +538,9 @@ class LocalTranslatorEngine(
             return NeuralLineOutcome.Translated(candidate, LineHitSource.ENGINE)
         }
 
-        // Case B: control codes and/or user glossary matches → safe alphanumeric QXnXQ tokens
+        // Case B: control codes and/or user glossary matches → selected inline pattern tokens
         val rawMasked = translateFn(masked.text)
-        val unmasked = EscapeCodeMasker.unmaskSafeTokensChecked(rawMasked, masked.tokens)
+        val unmasked = EscapeCodeMasker.unmaskWithFilter(rawMasked, masked.tokens, activeFilter.inlinePattern)
         val candidate = if (targetLanguage == TargetLanguage.ARABIC) {
             polishArabicText(unmasked.text)
         } else {

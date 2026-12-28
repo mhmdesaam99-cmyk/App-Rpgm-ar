@@ -34,7 +34,12 @@ import java.util.concurrent.TimeUnit
  * with automatic failover across endpoints and engines when one rate-limits or fails.
  */
 class StandardTranslatorEngine(
-    private val httpClient: OkHttpClient = defaultStandardHttpClient()
+    private val httpClient: OkHttpClient = defaultStandardHttpClient(),
+    private val extractionFilterProvider: () -> com.example.data.ExtractionFilterConfig = {
+        com.example.data.ExtractionFilterConfig(
+            inlinePattern = com.example.data.HideTagInlinePattern.COMPACT_AT
+        )
+    }
 ) : TranslatorApiEngine {
 
     override val provider: AiProvider = AiProvider.STANDARD
@@ -88,7 +93,10 @@ class StandardTranslatorEngine(
             .distinct()
             .ifEmpty { DEFAULT_ENGINE_CHAIN }
 
-        val maskedItems = batch.map { it to EscapeCodeMasker.maskWithGlossary(it.text, glossary) }
+        val activeFilter = extractionFilterProvider()
+        val maskedItems = batch.map {
+            it to EscapeCodeMasker.maskWithFilterAndGlossary(it.text, activeFilter, glossary)
+        }
         val translated = linkedMapOf<Int, String>()
         val keptOriginal = linkedSetOf<Int>()
         val escapeMismatchIds = linkedSetOf<Int>()
@@ -116,7 +124,11 @@ class StandardTranslatorEngine(
                         keptOriginal.add(entry.id)
                         continue
                     }
-                    val restored = EscapeCodeMasker.unmask(rawTranslated, masked.tokens)
+                    val restored = EscapeCodeMasker.unmaskWithFilter(
+                        translated = rawTranslated,
+                        tokens = masked.tokens,
+                        pattern = activeFilter.inlinePattern
+                    ).text
                     if (validateEscapeCodes && !EscapeCodeValidator.validate(entry.text, restored).isValid) {
                         val check = EscapeCodeValidator.validate(entry.text, restored)
                         onLog(

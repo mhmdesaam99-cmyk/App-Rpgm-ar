@@ -136,7 +136,13 @@ object AppRuntime {
 
     val translatorEngine: GeminiTranslatorEngine by lazy { GeminiTranslatorEngine() }
     val openAiEngine: OpenAiTranslatorEngine by lazy { OpenAiTranslatorEngine() }
-    val standardEngine: StandardTranslatorEngine by lazy { StandardTranslatorEngine() }
+    val standardEngine: StandardTranslatorEngine by lazy {
+        StandardTranslatorEngine(
+            extractionFilterProvider = {
+                apiKeyStore?.getExtractionFilter() ?: com.example.data.ExtractionFilterConfig()
+            }
+        )
+    }
     val localEngine: LocalTranslatorEngine by lazy {
         LocalTranslatorEngine(
             sourceLangProvider = {
@@ -162,6 +168,9 @@ object AppRuntime {
             },
             postCorrectionRulesProvider = {
                 localQualityRepository?.getRulesSnapshot().orEmpty()
+            },
+            extractionFilterProvider = {
+                apiKeyStore?.getExtractionFilter() ?: com.example.data.ExtractionFilterConfig()
             },
             onLocalStatsDelta = { tmD, dictD, engD, warnD ->
                 _snapshot.update { cur ->

@@ -462,12 +462,27 @@ fun MainScreen(viewModel: TranslatorViewModel) {
                                         isLocalAiReady = uiState.localAiState.isReady,
                                         onApiKeyClick = viewModel::openActiveProviderPage
                                     )
-                                    Box(
+                                    Column(
                                         modifier = Modifier
+                                            .fillMaxWidth()
                                             .weight(1f)
-                                            .padding(horizontal = 20.dp),
-                                        contentAlignment = Alignment.Center
+                                            .verticalScroll(rememberScrollState())
+                                            .padding(horizontal = 16.dp, vertical = 16.dp)
+                                            .widthIn(max = 600.dp),
+                                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
                                     ) {
+                                        Text(
+                                            text = stringResource(R.string.extract_filter_step_hint),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        ExtractionFilterCard(
+                                            filter = uiState.extractionFilter,
+                                            onUpdate = viewModel::updateExtractionFilter,
+                                            onReset = viewModel::resetExtractionFilter
+                                        )
                                         UploadCard(
                                             isImporting = uiState.isImporting,
                                             onPickFolder = { folderPickerLauncher.launch(null) },
