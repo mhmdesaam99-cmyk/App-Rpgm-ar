@@ -287,4 +287,52 @@
     <string name="local_ai_quick_test_action">تجربة جملة</string>
     <string name="local_ai_testing_label">جاري الاختبار…</string>
     <string name="local_ai_activate_button">تفعيل AI محلي</string>
+
+    <!-- Restructured Navigation & Provider Hub -->
+    <string name="provider_hub_title">اختيار وتبديل المزوّد</string>
+    <string name="provider_hub_subtitle">اختر محرك الترجمة لفتح صفحته المستقلة وضبط إعداداته فقط دون تداخل.</string>
+    <string name="provider_switch_action">تبديل المزوّد</string>
+    <string name="provider_active_badge">نشط</string>
+    <string name="provider_ready_badge">جاهز</string>
+    <string name="provider_needs_setup_badge">يتطلب إعداد</string>
+    <string name="provider_back_desc">رجوع</string>
+    <string name="provider_open_hub_desc">فتح قائمة جميع المزوّدين</string>
+    <string name="provider_page_local_title">محلي مستقل (ML Kit)</string>
+    <string name="provider_page_local_sub">يعمل أوفلاين على الجهاز مع القاموس المدمج وتحسينات العربية</string>
+    <string name="provider_page_local_ai_title">AI محلي (GGUF)</string>
+    <string name="provider_page_local_ai_sub">تشغيل نموذج Hy-MT2-1.8B مدمجاً أو عبر Termux مع حماية الأكواد فقط</string>
+    <string name="provider_page_standard_title">بدون AI (قياسي مجاني)</string>
+    <string name="provider_page_standard_sub">Google / Bing / MyMemory / Lingva بدون مفتاح API</string>
+    <string name="provider_page_gemini_title">Google Gemini</string>
+    <string name="provider_page_gemini_sub">مفتاح API مشفّر مع خيارات الدفعات والتدقيق والقاموس التلقائي</string>
+    <string name="provider_page_openai_title">OpenAI</string>
+    <string name="provider_page_openai_sub">مفتاح API مشفّر مع خيارات الدفعات والتدقيق والقاموس التلقائي</string>
+    <string name="provider_activate_gemini">حفظ وتفعيل Gemini</string>
+    <string name="provider_activate_openai">حفظ وتفعيل OpenAI</string>
+    <string name="provider_activate_free">تفعيل والبدء فوراً</string>
+    <string name="provider_activate_local">تفعيل واستخدام المحلي</string>
+    <string name="provider_activate_local_ai">تفعيل النموذج المحلي</string>
+    <string name="provider_ai_advanced_title">خيارات AI المتقدمة</string>
+    <string name="provider_ai_advanced_hint">تظهر هذه الخيارات الخاصة بالذكاء الاصطناعي داخل صفحة هذا المزوّد فقط وتُحفظ بشكل مستقل.</string>
+    <string name="provider_free_batch_title">إعدادات الدفعة والفاصل</string>
+    <string name="provider_free_codes_title">حماية رموز RPG Maker</string>
+    <string name="provider_free_codes_body">تُعزل رموز التحكم مثل \\C[1] و\\N[18] تلقائياً قبل إرسال النص وتُعاد كما هي بعد الترجمة دون أي مساس. لا تُستخدم خيارات التدقيق اللغوي أو القاموس التلقائي في هذا الوضع.</string>
+    <string name="provider_local_quality_section">تحسينات الجودة المحلية</string>
+    <string name="provider_target_language_pair_label">اللغة الهدف</string>
+    <string name="provider_missing_setup_banner_api">مفتاح API غير مضبوط — اضغط الشارة العلوية لإكمال إعداد %1$s قبل البدء.</string>
+    <string name="provider_missing_setup_banner_gguf">النموذج المحلي غير مستورد — اضغط الشارة العلوية لاستيراد ملف .gguf أو .zip أو ضبط الخادم المحلي.</string>
+    <string name="provider_header_local_offline">محلي • بدون نت</string>
+    <string name="provider_header_local_dict">محلي • المعجم فقط</string>
+    <string name="provider_header_free_fmt">مجاني • %1$s</string>
+    <string name="provider_header_local_ai_embedded">AI محلي • مدمج</string>
+    <string name="provider_header_local_ai_server">AI محلي • خادم</string>
+    <string name="provider_header_local_ai_setup">إعداد نموذج GGUF</string>
+    <string name="provider_local_ai_setname_note">يُطبَّق عند فحص الملفات فقط، بينما تبقى الترجمة بالنموذج وحده مع حماية أكواد اللعبة فقط (دون TM أو قاموس أو تنقيح أو تدقيق).</string>
+    <string name="provider_local_ai_codes_title">حماية رموز RPG Maker</string>
+    <string name="provider_local_ai_codes_body">يعمل AI محلي بحجم دفعة سطر واحد لحماية الدقة ومنع تلف الأكواد مثل \\N[1] و\\C[18] و\\n&lt;Hero&gt;. عند تعذر مطابقة أي كود يُبقى السطر أصلياً.</string>
+
+    <!-- Bottom Shared Tools Bar -->
+    <string name="bottom_tool_glossary">القاموس</string>
+    <string name="bottom_tool_quality">الجودة والذاكرة</string>
+    <string name="bottom_tool_logs">السجل</string>
 </resources>

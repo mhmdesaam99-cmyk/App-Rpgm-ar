@@ -222,7 +222,7 @@ class TranslationForegroundService : Service() {
                 }
                 val hasJsonInQueue = orderedQueue.any { it.isJson && FileStatus.fromRaw(it.status) != FileStatus.ERROR }
                 val shouldBuildGlossary = provider.requiresApiKey &&
-                    apiKeyStore.isAutoGlossaryEnabled() &&
+                    apiKeyStore.isAutoGlossaryEnabled(provider) &&
                     hasJsonInQueue &&
                     targetLanguage == TargetLanguage.ARABIC
 
@@ -276,7 +276,7 @@ class TranslationForegroundService : Service() {
                         provider == AiProvider.LOCAL -> "تخطي القاموس التلقائي (المترجم المحلي المستقل يعمل مباشرة بدون ذكاء اصطناعي خارجي)."
                         !provider.requiresApiKey -> "تخطي القاموس التلقائي (المترجم القياسي يعمل مباشرة بدون قاموس)."
                         !hasJsonInQueue -> "تخطي القاموس التلقائي لترجمة ملفات TXT مباشرة."
-                        !apiKeyStore.isAutoGlossaryEnabled() -> "تم تعطيل بناء القاموس التلقائي من الإعدادات المتقدمة."
+                        !apiKeyStore.isAutoGlossaryEnabled(provider) -> "تم تعطيل بناء القاموس التلقائي من إعدادات ${provider.shortBadge}."
                         else -> null
                     }
                     if (skipReason != null) {
@@ -379,9 +379,9 @@ class TranslationForegroundService : Service() {
 
         val meta = repository.getSessionMeta()
         val targetLanguage = TargetLanguage.fromCode(meta?.targetLanguage ?: TargetLanguage.ARABIC.code)
-        val includeScriptSetNames = apiKeyStore.isScriptSetNameEnabled()
-        val enableProofreading = provider.requiresApiKey && apiKeyStore.isProofreadingEnabled()
-        val batchSize = if (provider == AiProvider.LOCAL_AI) 1 else apiKeyStore.getBatchSize()
+        val includeScriptSetNames = apiKeyStore.isScriptSetNameEnabled(provider)
+        val enableProofreading = provider.requiresApiKey && apiKeyStore.isProofreadingEnabled(provider)
+        val batchSize = apiKeyStore.getBatchSize(provider)
 
         val entity = repository.getFileByPath(filePath) ?: return true
         val originalContent = repository.readOriginalText(entity.originalFileRef)
@@ -555,8 +555,8 @@ class TranslationForegroundService : Service() {
                     totalEntries = entries.size
                 )
 
-                if (batchIdx < batches.lastIndex && provider != AiProvider.LOCAL_AI) {
-                    val delayMs = apiKeyStore.getBatchDelayMs()
+                if (batchIdx < batches.lastIndex && provider != AiProvider.LOCAL_AI && provider != AiProvider.LOCAL) {
+                    val delayMs = apiKeyStore.getBatchDelayMs(provider)
                     if (delayMs > 0L) {
                         delay(delayMs)
                     }
@@ -602,7 +602,7 @@ class TranslationForegroundService : Service() {
 
             maybeAutoSaveCompletedFile(entity.fileName, translatedContent.toByteArray(Charsets.UTF_8))
 
-            val interFileDelay = apiKeyStore.getBatchDelayMs()
+            val interFileDelay = apiKeyStore.getBatchDelayMs(provider)
             if (interFileDelay > 0L) {
                 delay(interFileDelay)
             }

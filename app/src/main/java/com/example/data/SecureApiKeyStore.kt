@@ -132,50 +132,125 @@ class SecureApiKeyStore(context: Context) {
             .commit()
     }
 
-    fun getBatchDelayMs(): Long =
-        prefs.getLong(KEY_BATCH_DELAY_MS, DEFAULT_BATCH_DELAY_MS).coerceIn(0L, 10_000L)
+    fun getBatchDelayMs(): Long = getBatchDelayMs(getActiveProvider())
 
-    fun saveBatchDelayMs(delayMs: Long) {
+    fun getBatchDelayMs(provider: AiProvider): Long = when (provider) {
+        AiProvider.LOCAL, AiProvider.LOCAL_AI -> 0L
+        else -> prefs.getLong(
+            batchDelayPrefFor(provider),
+            prefs.getLong(KEY_BATCH_DELAY_MS, DEFAULT_BATCH_DELAY_MS)
+        ).coerceIn(0L, 10_000L)
+    }
+
+    fun saveBatchDelayMs(delayMs: Long) = saveBatchDelayMs(getActiveProvider(), delayMs)
+
+    fun saveBatchDelayMs(provider: AiProvider, delayMs: Long) {
+        if (provider == AiProvider.LOCAL || provider == AiProvider.LOCAL_AI) return
+        val clamped = delayMs.coerceIn(0L, 10_000L)
         prefs.edit()
-            .putLong(KEY_BATCH_DELAY_MS, delayMs.coerceIn(0L, 10_000L))
+            .putLong(batchDelayPrefFor(provider), clamped)
             .commit()
     }
 
-    fun getBatchSize(): Int =
-        prefs.getInt(KEY_BATCH_SIZE, DEFAULT_BATCH_SIZE).coerceIn(5, 50)
+    fun getBatchSize(): Int = getBatchSize(getActiveProvider())
 
-    fun saveBatchSize(batchSize: Int) {
+    fun getBatchSize(provider: AiProvider): Int = when (provider) {
+        AiProvider.LOCAL_AI -> 1
+        else -> prefs.getInt(
+            batchSizePrefFor(provider),
+            prefs.getInt(KEY_BATCH_SIZE, DEFAULT_BATCH_SIZE)
+        ).coerceIn(5, 50)
+    }
+
+    fun saveBatchSize(batchSize: Int) = saveBatchSize(getActiveProvider(), batchSize)
+
+    fun saveBatchSize(provider: AiProvider, batchSize: Int) {
+        if (provider == AiProvider.LOCAL_AI) return
+        val clamped = batchSize.coerceIn(5, 50)
         prefs.edit()
-            .putInt(KEY_BATCH_SIZE, batchSize.coerceIn(5, 50))
+            .putInt(batchSizePrefFor(provider), clamped)
             .commit()
     }
 
-    fun isScriptSetNameEnabled(): Boolean =
-        prefs.getBoolean(KEY_SCRIPT_SETNAME_ENABLED, false)
+    fun isScriptSetNameEnabled(): Boolean = isScriptSetNameEnabled(getActiveProvider())
 
-    fun setScriptSetNameEnabled(enabled: Boolean) {
+    fun isScriptSetNameEnabled(provider: AiProvider): Boolean =
+        prefs.getBoolean(
+            scriptSetNamePrefFor(provider),
+            prefs.getBoolean(KEY_SCRIPT_SETNAME_ENABLED, false)
+        )
+
+    fun setScriptSetNameEnabled(enabled: Boolean) = setScriptSetNameEnabled(getActiveProvider(), enabled)
+
+    fun setScriptSetNameEnabled(provider: AiProvider, enabled: Boolean) {
         prefs.edit()
-            .putBoolean(KEY_SCRIPT_SETNAME_ENABLED, enabled)
+            .putBoolean(scriptSetNamePrefFor(provider), enabled)
             .commit()
     }
 
-    fun isProofreadingEnabled(): Boolean =
-        prefs.getBoolean(KEY_PROOFREADING_ENABLED, false)
+    fun isProofreadingEnabled(): Boolean = isProofreadingEnabled(getActiveProvider())
 
-    fun setProofreadingEnabled(enabled: Boolean) {
+    fun isProofreadingEnabled(provider: AiProvider): Boolean =
+        if (!provider.requiresApiKey) false
+        else prefs.getBoolean(
+            proofreadingPrefFor(provider),
+            prefs.getBoolean(KEY_PROOFREADING_ENABLED, false)
+        )
+
+    fun setProofreadingEnabled(enabled: Boolean) = setProofreadingEnabled(getActiveProvider(), enabled)
+
+    fun setProofreadingEnabled(provider: AiProvider, enabled: Boolean) {
+        if (!provider.requiresApiKey) return
         prefs.edit()
-            .putBoolean(KEY_PROOFREADING_ENABLED, enabled)
+            .putBoolean(proofreadingPrefFor(provider), enabled)
             .commit()
     }
 
-    fun isAutoGlossaryEnabled(): Boolean =
-        prefs.getBoolean(KEY_AUTO_GLOSSARY_ENABLED, true)
+    fun isAutoGlossaryEnabled(): Boolean = isAutoGlossaryEnabled(getActiveProvider())
 
-    fun setAutoGlossaryEnabled(enabled: Boolean) {
+    fun isAutoGlossaryEnabled(provider: AiProvider): Boolean =
+        if (!provider.requiresApiKey) false
+        else prefs.getBoolean(
+            autoGlossaryPrefFor(provider),
+            prefs.getBoolean(KEY_AUTO_GLOSSARY_ENABLED, true)
+        )
+
+    fun setAutoGlossaryEnabled(enabled: Boolean) = setAutoGlossaryEnabled(getActiveProvider(), enabled)
+
+    fun setAutoGlossaryEnabled(provider: AiProvider, enabled: Boolean) {
+        if (!provider.requiresApiKey) return
         prefs.edit()
-            .putBoolean(KEY_AUTO_GLOSSARY_ENABLED, enabled)
+            .putBoolean(autoGlossaryPrefFor(provider), enabled)
             .commit()
     }
+
+    fun isProviderConfigured(provider: AiProvider): Boolean = when (provider) {
+        AiProvider.GEMINI, AiProvider.OPENAI -> hasApiKey(provider)
+        AiProvider.LOCAL_AI -> when (getLocalAiRunMode()) {
+            LocalAiRunMode.EMBEDDED -> {
+                val path = getLocalAiModelPath()
+                !path.isNullOrBlank() && java.io.File(path).exists()
+            }
+            LocalAiRunMode.LOCAL_SERVER -> getLocalAiServerUrl().isNotBlank()
+        }
+        AiProvider.LOCAL, AiProvider.STANDARD -> true
+    }
+
+    fun getProviderConfig(provider: AiProvider): ProviderConfig = ProviderConfig(
+        provider = provider,
+        isConfigured = isProviderConfigured(provider),
+        selectedModel = getSelectedModel(provider),
+        autoModelEnabled = isAutoModelEnabled(provider),
+        isModelFallback = isModelFallback(provider),
+        batchSize = getBatchSize(provider),
+        batchDelayMs = getBatchDelayMs(provider),
+        scriptSetNameEnabled = isScriptSetNameEnabled(provider),
+        proofreadingEnabled = isProofreadingEnabled(provider),
+        autoGlossaryEnabled = isAutoGlossaryEnabled(provider)
+    )
+
+    fun getAllProviderConfigs(): Map<AiProvider, ProviderConfig> =
+        AiProvider.entries.associateWith { getProviderConfig(it) }
 
     fun getLocalSourceLanguage(): String =
         prefs.getString(KEY_LOCAL_SOURCE_LANG, DEFAULT_LOCAL_SOURCE_LANG).orEmpty().ifBlank { DEFAULT_LOCAL_SOURCE_LANG }
@@ -289,6 +364,12 @@ class SecureApiKeyStore(context: Context) {
         AiProvider.LOCAL -> KEY_LOCAL_AUTO_MODEL_ENABLED
         AiProvider.LOCAL_AI -> KEY_LOCAL_AI_AUTO_MODEL_ENABLED
     }
+
+    private fun batchSizePrefFor(provider: AiProvider): String = "provider_${provider.rawValue}_batch_size"
+    private fun batchDelayPrefFor(provider: AiProvider): String = "provider_${provider.rawValue}_batch_delay_ms"
+    private fun scriptSetNamePrefFor(provider: AiProvider): String = "provider_${provider.rawValue}_script_setname"
+    private fun proofreadingPrefFor(provider: AiProvider): String = "provider_${provider.rawValue}_proofreading"
+    private fun autoGlossaryPrefFor(provider: AiProvider): String = "provider_${provider.rawValue}_auto_glossary"
 
     private fun getOrCreateSecretKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }

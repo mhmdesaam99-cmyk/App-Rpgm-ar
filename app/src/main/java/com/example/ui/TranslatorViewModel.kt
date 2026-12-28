@@ -21,6 +21,8 @@ import com.example.data.LocalAiUiState
 import com.example.data.LogLevel
 import com.example.data.ParseResult
 import com.example.data.PostRuleImportPreview
+import com.example.data.ProviderConfig
+import com.example.data.ProviderRoute
 import com.example.data.ReviewEditUndoRecord
 import com.example.data.ReviewItem
 import com.example.data.SecureApiKeyStore
@@ -113,7 +115,10 @@ data class TranslatorUiState(
     val reviewLoading: Boolean = false,
     val reviewError: String? = null,
     val reviewUndoCount: Int = 0,
-    val localAiState: LocalAiUiState = LocalAiUiState()
+    val localAiState: LocalAiUiState = LocalAiUiState(),
+    val providerConfigs: Map<AiProvider, ProviderConfig> = emptyMap(),
+    val providerModelsByProvider: Map<AiProvider, List<String>> = emptyMap(),
+    val providerRoute: ProviderRoute = ProviderRoute.None
 ) {
     val completedCount: Int
         get() = files.count { FileStatus.fromRaw(it.status) == FileStatus.COMPLETED }
@@ -209,11 +214,13 @@ class TranslatorViewModel(
             localSmartSplitEnabled = apiKeyStore.isLocalSmartSplitEnabled(),
             localArabicRefinerEnabled = apiKeyStore.isLocalArabicRefinerEnabled(),
             localTmEnabled = apiKeyStore.isLocalTmEnabled(),
-            batchDelayMs = apiKeyStore.getBatchDelayMs(),
-            batchSize = apiKeyStore.getBatchSize(),
-            scriptSetNameEnabled = apiKeyStore.isScriptSetNameEnabled(),
-            proofreadingEnabled = apiKeyStore.isProofreadingEnabled(),
-            autoGlossaryEnabled = apiKeyStore.isAutoGlossaryEnabled()
+            batchDelayMs = apiKeyStore.getBatchDelayMs(initialProvider),
+            batchSize = apiKeyStore.getBatchSize(initialProvider),
+            scriptSetNameEnabled = apiKeyStore.isScriptSetNameEnabled(initialProvider),
+            proofreadingEnabled = apiKeyStore.isProofreadingEnabled(initialProvider),
+            autoGlossaryEnabled = apiKeyStore.isAutoGlossaryEnabled(initialProvider),
+            providerConfigs = apiKeyStore.getAllProviderConfigs(),
+            providerModelsByProvider = AiProvider.entries.associateWith { AppRuntime.defaultModelsFor(it) }
         )
     )
     val uiState: StateFlow<TranslatorUiState> = _uiState.asStateFlow()
@@ -297,7 +304,9 @@ class TranslatorViewModel(
                             tmHits = runtime.tmHits,
                             dictHits = runtime.dictHits,
                             engineHits = runtime.engineHits,
-                            localWarningCount = runtime.localWarningCount
+                            localWarningCount = runtime.localWarningCount,
+                            providerConfigs = apiKeyStore.getAllProviderConfigs(),
+                            providerModelsByProvider = it.providerModelsByProvider + (runtime.activeProvider to runtime.availableModels)
                         )
                     }
                 } else {
@@ -328,7 +337,9 @@ class TranslatorViewModel(
                             tmHits = runtime.tmHits,
                             dictHits = runtime.dictHits,
                             engineHits = runtime.engineHits,
-                            localWarningCount = runtime.localWarningCount
+                            localWarningCount = runtime.localWarningCount,
+                            providerConfigs = apiKeyStore.getAllProviderConfigs(),
+                            providerModelsByProvider = current.providerModelsByProvider + (runtime.activeProvider to runtime.availableModels)
                         )
                     }
                 }
@@ -378,11 +389,73 @@ class TranslatorViewModel(
     }
 
     fun openApiKeySheet() {
-        _uiState.update { it.copy(showApiKeySheet = true) }
+        openActiveProviderPage()
     }
 
     fun dismissApiKeySheet() {
-        _uiState.update { it.copy(showApiKeySheet = false) }
+        closeProviderNavigation()
+    }
+
+    fun openProviderHub() {
+        _uiState.update {
+            it.copy(
+                providerRoute = ProviderRoute.Hub,
+                providerConfigs = apiKeyStore.getAllProviderConfigs(),
+                showApiKeySheet = false
+            )
+        }
+    }
+
+    fun openActiveProviderPage() {
+        val active = _uiState.value.activeProvider
+        openProviderPage(active, returnToHub = false)
+    }
+
+    fun openProviderPage(provider: AiProvider, returnToHub: Boolean = true) {
+        if (provider == AiProvider.LOCAL) {
+            refreshLocalModelStatus()
+        } else if (provider == AiProvider.LOCAL_AI) {
+            refreshLocalAiRamAndModel()
+        }
+        _uiState.update {
+            it.copy(
+                providerRoute = ProviderRoute.Detail(provider = provider, returnToHub = returnToHub),
+                providerConfigs = apiKeyStore.getAllProviderConfigs(),
+                showApiKeySheet = false
+            )
+        }
+    }
+
+    fun navigateBackFromProvider() {
+        _uiState.update { current ->
+            val nextRoute = when (val route = current.providerRoute) {
+                is ProviderRoute.Detail -> if (route.returnToHub) ProviderRoute.Hub else ProviderRoute.None
+                ProviderRoute.Hub -> ProviderRoute.None
+                ProviderRoute.None -> ProviderRoute.None
+            }
+            current.copy(providerRoute = nextRoute, showApiKeySheet = false)
+        }
+    }
+
+    fun closeProviderNavigation() {
+        _uiState.update { it.copy(providerRoute = ProviderRoute.None, showApiKeySheet = false) }
+    }
+
+    private fun refreshProviderConfigsSnapshot() {
+        _uiState.update { current ->
+            val active = apiKeyStore.getActiveProvider()
+            current.copy(
+                providerConfigs = apiKeyStore.getAllProviderConfigs(),
+                hasGeminiKey = apiKeyStore.hasApiKey(AiProvider.GEMINI),
+                hasOpenAiKey = apiKeyStore.hasApiKey(AiProvider.OPENAI),
+                hasApiKey = apiKeyStore.hasApiKey(active),
+                batchSize = apiKeyStore.getBatchSize(active),
+                batchDelayMs = apiKeyStore.getBatchDelayMs(active),
+                scriptSetNameEnabled = apiKeyStore.isScriptSetNameEnabled(active),
+                proofreadingEnabled = apiKeyStore.isProofreadingEnabled(active),
+                autoGlossaryEnabled = apiKeyStore.isAutoGlossaryEnabled(active)
+            )
+        }
     }
 
     fun readStoredApiKey(provider: AiProvider = apiKeyStore.getActiveProvider()): String =
@@ -400,7 +473,8 @@ class TranslatorViewModel(
         val selectedModel = apiKeyStore.getSelectedModel(provider)
         val autoMode = apiKeyStore.isAutoModelEnabled(provider)
         val isFallback = apiKeyStore.isModelFallback(provider)
-        val defaultList = AppRuntime.defaultModelsFor(provider)
+        val cachedList = _uiState.value.providerModelsByProvider[provider]
+            ?: AppRuntime.defaultModelsFor(provider)
 
         AppRuntime.updateSnapshot {
             it.copy(
@@ -408,7 +482,7 @@ class TranslatorViewModel(
                 selectedModel = selectedModel,
                 autoModelEnabled = autoMode,
                 isModelFallback = isFallback,
-                availableModels = defaultList
+                availableModels = cachedList
             )
         }
         _uiState.update {
@@ -420,7 +494,13 @@ class TranslatorViewModel(
                 selectedModel = selectedModel,
                 autoModelEnabled = autoMode,
                 isModelFallback = isFallback,
-                availableModels = defaultList
+                availableModels = cachedList,
+                batchSize = apiKeyStore.getBatchSize(provider),
+                batchDelayMs = apiKeyStore.getBatchDelayMs(provider),
+                scriptSetNameEnabled = apiKeyStore.isScriptSetNameEnabled(provider),
+                proofreadingEnabled = apiKeyStore.isProofreadingEnabled(provider),
+                autoGlossaryEnabled = apiKeyStore.isAutoGlossaryEnabled(provider),
+                providerConfigs = apiKeyStore.getAllProviderConfigs()
             )
         }
         AppRuntime.appendLog(LogLevel.INFO, "النظام", "تم تبديل المزوّد إلى: ${provider.displayName}")
@@ -447,7 +527,8 @@ class TranslatorViewModel(
             val selectedModel = apiKeyStore.getSelectedModel(provider)
             val autoMode = apiKeyStore.isAutoModelEnabled(provider)
             val isFallback = apiKeyStore.isModelFallback(provider)
-            val defaultList = AppRuntime.defaultModelsFor(provider)
+            val cachedList = _uiState.value.providerModelsByProvider[provider]
+                ?: AppRuntime.defaultModelsFor(provider)
 
             AppRuntime.updateSnapshot {
                 it.copy(
@@ -455,7 +536,7 @@ class TranslatorViewModel(
                     selectedModel = selectedModel,
                     autoModelEnabled = autoMode,
                     isModelFallback = isFallback,
-                    availableModels = defaultList
+                    availableModels = cachedList
                 )
             }
             _uiState.update {
@@ -467,8 +548,15 @@ class TranslatorViewModel(
                     selectedModel = selectedModel,
                     autoModelEnabled = autoMode,
                     isModelFallback = isFallback,
-                    availableModels = defaultList,
-                    showApiKeySheet = false
+                    availableModels = cachedList,
+                    batchSize = apiKeyStore.getBatchSize(provider),
+                    batchDelayMs = apiKeyStore.getBatchDelayMs(provider),
+                    scriptSetNameEnabled = apiKeyStore.isScriptSetNameEnabled(provider),
+                    proofreadingEnabled = apiKeyStore.isProofreadingEnabled(provider),
+                    autoGlossaryEnabled = apiKeyStore.isAutoGlossaryEnabled(provider),
+                    providerConfigs = apiKeyStore.getAllProviderConfigs(),
+                    showApiKeySheet = false,
+                    providerRoute = ProviderRoute.None
                 )
             }
             if (provider == AiProvider.LOCAL_AI) {
@@ -507,6 +595,7 @@ class TranslatorViewModel(
                 hasGeminiKey = hasGemini,
                 hasOpenAiKey = hasOpenAi,
                 hasApiKey = activeHasKey,
+                providerConfigs = apiKeyStore.getAllProviderConfigs(),
                 showApiKeySheet = false
             )
         }
@@ -518,6 +607,7 @@ class TranslatorViewModel(
         if (provider == _uiState.value.activeProvider) {
             AppRuntime.updateSnapshot { it.copy(autoModelEnabled = enabled) }
         }
+        refreshProviderConfigsSnapshot()
         if (enabled && apiKeyStore.hasApiKey(provider)) {
             refreshModelFromApi(provider)
         }
@@ -538,6 +628,7 @@ class TranslatorViewModel(
                 )
             }
         }
+        refreshProviderConfigsSnapshot()
         AppRuntime.appendLog(LogLevel.INFO, provider.shortBadge, "تم تحديد النموذج يدوياً: $clean")
     }
 
@@ -563,6 +654,12 @@ class TranslatorViewModel(
                 val autoMode = apiKeyStore.isAutoModelEnabled(provider)
                 if (autoMode) {
                     apiKeyStore.saveSelectedModel(provider, best, ranked.isFallback)
+                }
+                _uiState.update { current ->
+                    current.copy(
+                        providerModelsByProvider = current.providerModelsByProvider + (provider to available),
+                        providerConfigs = apiKeyStore.getAllProviderConfigs()
+                    )
                 }
                 if (provider == apiKeyStore.getActiveProvider()) {
                     AppRuntime.updateSnapshot {
@@ -592,39 +689,43 @@ class TranslatorViewModel(
         }
     }
 
-    fun setBatchDelayMs(delayMs: Long) {
-        apiKeyStore.saveBatchDelayMs(delayMs)
-        _uiState.update { it.copy(batchDelayMs = apiKeyStore.getBatchDelayMs()) }
+    fun setBatchDelayMs(delayMs: Long, provider: AiProvider = _uiState.value.activeProvider) {
+        apiKeyStore.saveBatchDelayMs(provider, delayMs)
+        refreshProviderConfigsSnapshot()
     }
 
-    fun setBatchSize(batchSize: Int) {
-        apiKeyStore.saveBatchSize(batchSize)
-        _uiState.update { it.copy(batchSize = apiKeyStore.getBatchSize()) }
-        AppRuntime.appendLog(LogLevel.INFO, "النظام", "تم ضبط حجم الدفعة إلى ${apiKeyStore.getBatchSize()} نص/طلب.")
-    }
-
-    fun setScriptSetNameEnabled(enabled: Boolean) {
-        apiKeyStore.setScriptSetNameEnabled(enabled)
-        _uiState.update { it.copy(scriptSetNameEnabled = enabled) }
+    fun setBatchSize(batchSize: Int, provider: AiProvider = _uiState.value.activeProvider) {
+        apiKeyStore.saveBatchSize(provider, batchSize)
+        refreshProviderConfigsSnapshot()
         AppRuntime.appendLog(
             LogLevel.INFO,
-            "النظام",
+            provider.shortBadge,
+            "تم ضبط حجم الدفعة لـ ${provider.shortBadge} إلى ${apiKeyStore.getBatchSize(provider)} نص/طلب."
+        )
+    }
+
+    fun setScriptSetNameEnabled(enabled: Boolean, provider: AiProvider = _uiState.value.activeProvider) {
+        apiKeyStore.setScriptSetNameEnabled(provider, enabled)
+        refreshProviderConfigsSnapshot()
+        AppRuntime.appendLog(
+            LogLevel.INFO,
+            provider.shortBadge,
             if (enabled) "تم تفعيل ترجمة أسماء الشخصيات داخل .setName(\"…\") — أعد فحص الملفات لتحديث العدد."
             else "تم تعطيل ترجمة نصوص .setName داخل السكربتات."
         )
     }
 
-    fun setProofreadingEnabled(enabled: Boolean) {
-        apiKeyStore.setProofreadingEnabled(enabled)
-        _uiState.update { it.copy(proofreadingEnabled = enabled) }
+    fun setProofreadingEnabled(enabled: Boolean, provider: AiProvider = _uiState.value.activeProvider) {
+        apiKeyStore.setProofreadingEnabled(provider, enabled)
+        refreshProviderConfigsSnapshot()
     }
 
-    fun setAutoGlossaryEnabled(enabled: Boolean) {
-        apiKeyStore.setAutoGlossaryEnabled(enabled)
-        _uiState.update { it.copy(autoGlossaryEnabled = enabled) }
+    fun setAutoGlossaryEnabled(enabled: Boolean, provider: AiProvider = _uiState.value.activeProvider) {
+        apiKeyStore.setAutoGlossaryEnabled(provider, enabled)
+        refreshProviderConfigsSnapshot()
         AppRuntime.appendLog(
             LogLevel.INFO,
-            "النظام",
+            provider.shortBadge,
             if (enabled) "تم تفعيل بناء القاموس التلقائي لملفات ألعاب RPG Maker (JSON)."
             else "تم تعطيل بناء القاموس التلقائي — ستبدأ الترجمة مباشرة."
         )
@@ -1049,7 +1150,7 @@ class TranslatorViewModel(
     fun startOrResumeTranslation() {
         val provider = apiKeyStore.getActiveProvider()
         if (provider.requiresApiKey && !apiKeyStore.hasApiKey(provider)) {
-            _uiState.update { it.copy(showApiKeySheet = true) }
+            openProviderPage(provider, returnToHub = false)
             emitMessage("يرجى إدخال مفتاح ${provider.displayName} API أولاً لبدء التعريب.")
             return
         }
@@ -1074,7 +1175,7 @@ class TranslatorViewModel(
     fun retrySingleFile(filePath: String) {
         val provider = apiKeyStore.getActiveProvider()
         if (provider.requiresApiKey && !apiKeyStore.hasApiKey(provider)) {
-            _uiState.update { it.copy(showApiKeySheet = true) }
+            openProviderPage(provider, returnToHub = false)
             emitMessage("يرجى إدخال مفتاح ${provider.displayName} API أولاً.")
             return
         }
@@ -1458,7 +1559,12 @@ class TranslatorViewModel(
     private fun observeLocalAiState() {
         viewModelScope.launch {
             AppRuntime.localAiState.collect { aiState ->
-                _uiState.update { it.copy(localAiState = aiState) }
+                _uiState.update {
+                    it.copy(
+                        localAiState = aiState,
+                        providerConfigs = apiKeyStore.getAllProviderConfigs()
+                    )
+                }
             }
         }
     }
@@ -1668,7 +1774,7 @@ class TranslatorViewModel(
                 val modelPath = apiKeyStore.getLocalAiModelPath()
                 val modelValid = !modelPath.isNullOrBlank() && java.io.File(modelPath).exists()
                 if (!modelValid) {
-                    _uiState.update { it.copy(showApiKeySheet = true) }
+                    openProviderPage(AiProvider.LOCAL_AI, returnToHub = false)
                     emitMessage("يرجى استيراد ملف نموذج GGUF أو ZIP أولاً من إعدادات «AI محلي».")
                     false
                 } else {
@@ -1679,7 +1785,7 @@ class TranslatorViewModel(
             LocalAiRunMode.LOCAL_SERVER -> {
                 val url = apiKeyStore.getLocalAiServerUrl().trim()
                 if (url.isBlank()) {
-                    _uiState.update { it.copy(showApiKeySheet = true) }
+                    openProviderPage(AiProvider.LOCAL_AI, returnToHub = false)
                     emitMessage("يرجى إدخال رابط الخادم المحلي (llama-server) أولاً.")
                     false
                 } else {

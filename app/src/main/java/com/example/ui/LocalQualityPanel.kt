@@ -85,7 +85,6 @@ fun CollapsibleLocalQualityPanel(
     onClearPostRules: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
-    var showClearTmConfirm by remember { mutableStateOf(false) }
     val enabledRulesCount = postRules.count { it.enabled }
 
     Surface(
@@ -143,15 +142,64 @@ fun CollapsibleLocalQualityPanel(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                    QualityToggleRow(
-                        title = stringResource(R.string.toggle_local_smart_split_title),
-                        subtitle = stringResource(R.string.toggle_local_smart_split_desc),
-                        checked = smartSplitEnabled,
-                        enabled = !isRunning,
-                        testTag = "switch_local_smart_split",
-                        onCheckedChange = onSmartSplitToggled
+                    LocalQualitySettingsContent(
+                        smartSplitEnabled = smartSplitEnabled,
+                        arabicRefinerEnabled = arabicRefinerEnabled,
+                        tmEnabled = tmEnabled,
+                        tmCount = tmCount,
+                        postRules = postRules,
+                        isRunning = isRunning,
+                        onSmartSplitToggled = onSmartSplitToggled,
+                        onArabicRefinerToggled = onArabicRefinerToggled,
+                        onTmEnabledToggled = onTmEnabledToggled,
+                        onExportTmTxt = onExportTmTxt,
+                        onImportTmTxt = onImportTmTxt,
+                        onClearTmConfirmed = onClearTmConfirmed,
+                        onImportPostRulesTxt = onImportPostRulesTxt,
+                        onTogglePostRule = onTogglePostRule,
+                        onDeletePostRule = onDeletePostRule,
+                        onClearPostRules = onClearPostRules
                     )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun LocalQualitySettingsContent(
+    smartSplitEnabled: Boolean,
+    arabicRefinerEnabled: Boolean,
+    tmEnabled: Boolean,
+    tmCount: Int,
+    postRules: List<PostCorrectionRule>,
+    isRunning: Boolean,
+    onSmartSplitToggled: (Boolean) -> Unit,
+    onArabicRefinerToggled: (Boolean) -> Unit,
+    onTmEnabledToggled: (Boolean) -> Unit,
+    onExportTmTxt: () -> Unit,
+    onImportTmTxt: () -> Unit,
+    onClearTmConfirmed: () -> Unit,
+    onImportPostRulesTxt: () -> Unit,
+    onTogglePostRule: (String, Boolean) -> Unit,
+    onDeletePostRule: (String) -> Unit,
+    onClearPostRules: () -> Unit
+) {
+    var showClearTmConfirm by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        QualityToggleRow(
+            title = stringResource(R.string.toggle_local_smart_split_title),
+            subtitle = stringResource(R.string.toggle_local_smart_split_desc),
+            checked = smartSplitEnabled,
+            enabled = !isRunning,
+            testTag = "switch_local_smart_split",
+            onCheckedChange = onSmartSplitToggled
+        )
 
                     QualityToggleRow(
                         title = stringResource(R.string.toggle_local_arabic_refiner_title),
@@ -406,15 +454,13 @@ fun CollapsibleLocalQualityPanel(
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         }
-                                    }
-                                }
-                            }
                         }
                     }
                 }
             }
         }
     }
+
 
     if (showClearTmConfirm) {
         var typedConfirm by remember { mutableStateOf("") }

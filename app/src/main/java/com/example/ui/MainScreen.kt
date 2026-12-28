@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,16 +20,26 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.Book
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
@@ -36,6 +47,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,20 +57,45 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.AiProvider
 import com.example.data.FileQueueEntity
+import com.example.data.ProviderConfig
+import com.example.data.ProviderRoute
+import com.example.data.SecureApiKeyStore
+import com.example.service.AppRuntime
+import com.example.ui.providers.FreeStandardView
+import com.example.ui.providers.GeminiView
+import com.example.ui.providers.LocalGgufView
+import com.example.ui.providers.LocalMlKitView
+import com.example.ui.providers.OpenAiView
+import com.example.ui.providers.ProviderHubScreen
 import com.example.ui.theme.ElectricTeal
 import com.example.ui.theme.SlateBg
 import com.example.ui.theme.SlateBorderStrong
 import com.example.ui.theme.SlateSurfaceHighest
+import com.example.ui.theme.StatusCompleted
+import com.example.ui.theme.StatusError
+import com.example.ui.theme.StatusErrorBg
+import com.example.ui.theme.StatusTranslating
+import com.example.ui.theme.StatusWarning
 import com.example.ui.theme.TextPrimary
 
+private enum class SharedToolSheet {
+    GLOSSARY,
+    QUALITY_MEMORY,
+    LOGS
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(viewModel: TranslatorViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -67,6 +104,7 @@ fun MainScreen(viewModel: TranslatorViewModel) {
 
     var pendingSingleExport by remember { mutableStateOf<FileQueueEntity?>(null) }
     var pendingActionAfterNotifPermission by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var activeSharedTool by remember { mutableStateOf<SharedToolSheet?>(null) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -94,50 +132,30 @@ fun MainScreen(viewModel: TranslatorViewModel) {
 
     val folderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.importFromFolder(uri)
-        }
-    }
+    ) { uri -> if (uri != null) viewModel.importFromFolder(uri) }
 
     val zipPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.importFromZip(uri)
-        }
-    }
+    ) { uri -> if (uri != null) viewModel.importFromZip(uri) }
 
     val filesPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            viewModel.importFromDocuments(uris)
-        }
-    }
+    ) { uris -> if (uris.isNotEmpty()) viewModel.importFromDocuments(uris) }
 
     val glossaryTxtPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.importGlossaryFromTxt(uri)
-        }
-    }
+    ) { uri -> if (uri != null) viewModel.importGlossaryFromTxt(uri) }
 
     val outputFolderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        viewModel.onOutputFolderSelected(uri)
-    }
+    ) { uri -> viewModel.onOutputFolderSelected(uri) }
 
     val singleFileExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         val entity = pendingSingleExport
         pendingSingleExport = null
-        if (uri != null && entity != null) {
-            viewModel.exportSingleFile(entity, uri)
-        }
+        if (uri != null && entity != null) viewModel.exportSingleFile(entity, uri)
     }
 
     val singleTxtExportLauncher = rememberLauncherForActivityResult(
@@ -145,50 +163,28 @@ fun MainScreen(viewModel: TranslatorViewModel) {
     ) { uri ->
         val entity = pendingSingleExport
         pendingSingleExport = null
-        if (uri != null && entity != null) {
-            viewModel.exportSingleFile(entity, uri)
-        }
+        if (uri != null && entity != null) viewModel.exportSingleFile(entity, uri)
     }
 
     val zipExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip")
-    ) { uri ->
-        if (uri != null) {
-            viewModel.exportAllAsZip(uri)
-        }
-    }
+    ) { uri -> if (uri != null) viewModel.exportAllAsZip(uri) }
 
     val tmExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/plain")
-    ) { uri ->
-        if (uri != null) {
-            viewModel.exportTmToUri(uri)
-        }
-    }
+    ) { uri -> if (uri != null) viewModel.exportTmToUri(uri) }
 
     val tmImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.requestTmImportFromUri(uri)
-        }
-    }
+    ) { uri -> if (uri != null) viewModel.requestTmImportFromUri(uri) }
 
     val postRulesImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.preparePostRulesImport(uri)
-        }
-    }
+    ) { uri -> if (uri != null) viewModel.preparePostRulesImport(uri) }
 
     val localAiModelPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.importLocalAiModel(uri)
-        }
-    }
+    ) { uri -> if (uri != null) viewModel.importLocalAiModel(uri) }
 
     LaunchedEffect(Unit) {
         viewModel.messages.collect { message ->
@@ -196,321 +192,421 @@ fun MainScreen(viewModel: TranslatorViewModel) {
         }
     }
 
+    val activeConfig = uiState.providerConfigs[uiState.activeProvider]
+    val isActiveProviderReady = activeConfig?.isConfigured ?: when (uiState.activeProvider) {
+        AiProvider.GEMINI, AiProvider.OPENAI -> uiState.hasApiKey
+        AiProvider.LOCAL_AI -> uiState.localAiState.isReady
+        AiProvider.LOCAL, AiProvider.STANDARD -> true
+    }
+
     val backgroundBrush = remember {
         Brush.radialGradient(
-            colors = listOf(
-                ElectricTeal.copy(alpha = 0.08f),
-                SlateBg
-            ),
+            colors = listOf(ElectricTeal.copy(alpha = 0.08f), SlateBg),
             radius = 900f
         )
     }
 
-    Scaffold(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(SlateBg),
-        containerColor = SlateBg,
-        contentWindowInsets = WindowInsets.safeDrawing,
-        snackbarHost = {
-            SnackbarHost(hostState = snackbarHostState) { data ->
-                // Dark-theme styled toast notification instead of default bright white
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = SlateSurfaceHighest,
-                    border = BorderStroke(1.dp, SlateBorderStrong),
-                    shadowElevation = 6.dp,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-                ) {
-                    Snackbar(
-                        snackbarData = data,
-                        containerColor = SlateSurfaceHighest,
-                        contentColor = TextPrimary,
-                        actionColor = ElectricTeal,
-                        shape = RoundedCornerShape(14.dp)
-                    )
-                }
+    // Router: dedicated Provider Hub & 5 provider settings pages replace the crowded BottomSheet
+    when (val route = uiState.providerRoute) {
+        ProviderRoute.Hub -> {
+            ProviderHubScreen(
+                activeProvider = uiState.activeProvider,
+                providerConfigs = uiState.providerConfigs,
+                onSelectProviderCard = { provider ->
+                    viewModel.openProviderPage(provider, returnToHub = true)
+                },
+                onBack = viewModel::navigateBackFromProvider
+            )
+        }
+
+        is ProviderRoute.Detail -> {
+            val targetProvider = route.provider
+            val cfg = uiState.providerConfigs[targetProvider] ?: fallbackConfig(targetProvider, uiState)
+            val modelList = uiState.providerModelsByProvider[targetProvider]
+                ?: AppRuntime.defaultModelsFor(targetProvider)
+
+            when (targetProvider) {
+                AiProvider.LOCAL -> LocalMlKitView(
+                    sourceLanguage = uiState.localSourceLanguage,
+                    targetLanguage = uiState.currentLanguage,
+                    selectedModel = cfg.selectedModel,
+                    autoModelEnabled = cfg.autoModelEnabled,
+                    availableModels = modelList,
+                    builtInRpgGlossaryEnabled = uiState.builtInRpgGlossaryEnabled,
+                    localModelState = uiState.localModelState,
+                    smartSplitEnabled = uiState.localSmartSplitEnabled,
+                    arabicRefinerEnabled = uiState.localArabicRefinerEnabled,
+                    tmEnabled = uiState.localTmEnabled,
+                    tmCount = uiState.tmCount,
+                    postRules = uiState.postRules,
+                    isRunning = uiState.isRunning,
+                    onSourceLanguageSelected = viewModel::selectLocalSourceLanguage,
+                    onTargetLanguageSelected = viewModel::setTargetLanguage,
+                    onBuiltInGlossaryToggled = viewModel::setBuiltInRpgGlossaryEnabled,
+                    onDownloadLocalModel = { viewModel.downloadLocalModel(startAfter = false) },
+                    onDeleteLocalModel = viewModel::deleteLocalModel,
+                    onRefreshLocalModelStatus = { viewModel.refreshLocalModelStatus() },
+                    onAutoModelSelected = { viewModel.setAutoModelEnabled(true, AiProvider.LOCAL) },
+                    onManualModelSelected = { model -> viewModel.selectManualModel(model, AiProvider.LOCAL) },
+                    onSmartSplitToggled = viewModel::setLocalSmartSplitEnabled,
+                    onArabicRefinerToggled = viewModel::setLocalArabicRefinerEnabled,
+                    onTmEnabledToggled = viewModel::setLocalTmEnabled,
+                    onExportTmTxt = { tmExportLauncher.launch("translation_memory.txt") },
+                    onImportTmTxt = {
+                        tmImportLauncher.launch(arrayOf("text/plain", "text/*", "application/octet-stream"))
+                    },
+                    onClearTmConfirmed = viewModel::clearTm,
+                    onImportPostRulesTxt = {
+                        postRulesImportLauncher.launch(arrayOf("text/plain", "text/*", "application/octet-stream"))
+                    },
+                    onTogglePostRule = viewModel::togglePostRule,
+                    onDeletePostRule = viewModel::deletePostRule,
+                    onClearPostRules = viewModel::clearPostRules,
+                    onActivate = { viewModel.saveApiKey(AiProvider.LOCAL, "") },
+                    onOpenHub = viewModel::openProviderHub,
+                    onBack = viewModel::navigateBackFromProvider
+                )
+
+                AiProvider.LOCAL_AI -> LocalGgufView(
+                    state = uiState.localAiState,
+                    scriptSetNameEnabled = cfg.scriptSetNameEnabled,
+                    isRunning = uiState.isRunning,
+                    onRunModeSelected = viewModel::setLocalAiRunMode,
+                    onImportModelClick = { localAiModelPickerLauncher.launch(arrayOf("*/*")) },
+                    onCancelImportClick = viewModel::cancelLocalAiImport,
+                    onDeleteModelConfirmed = viewModel::deleteLocalAiModel,
+                    onServerUrlChanged = viewModel::updateLocalAiServerUrl,
+                    onTestServerClick = { url -> viewModel.testLocalAiServerConnection(url) },
+                    onQuickTestClick = viewModel::runLocalAiQuickTest,
+                    onScriptSetNameToggled = { enabled ->
+                        viewModel.setScriptSetNameEnabled(enabled, AiProvider.LOCAL_AI)
+                    },
+                    onActivate = { viewModel.saveApiKey(AiProvider.LOCAL_AI, "") },
+                    onOpenHub = viewModel::openProviderHub,
+                    onBack = viewModel::navigateBackFromProvider
+                )
+
+                AiProvider.STANDARD -> FreeStandardView(
+                    selectedModel = cfg.selectedModel,
+                    autoModelEnabled = cfg.autoModelEnabled,
+                    availableModels = modelList,
+                    batchSize = cfg.batchSize,
+                    batchDelayMs = cfg.batchDelayMs,
+                    onAutoModelSelected = { viewModel.setAutoModelEnabled(true, AiProvider.STANDARD) },
+                    onManualModelSelected = { model -> viewModel.selectManualModel(model, AiProvider.STANDARD) },
+                    onBatchSizeSelected = { size -> viewModel.setBatchSize(size, AiProvider.STANDARD) },
+                    onBatchDelaySelected = { ms -> viewModel.setBatchDelayMs(ms, AiProvider.STANDARD) },
+                    onActivate = { viewModel.saveApiKey(AiProvider.STANDARD, "") },
+                    onOpenHub = viewModel::openProviderHub,
+                    onBack = viewModel::navigateBackFromProvider
+                )
+
+                AiProvider.GEMINI -> GeminiView(
+                    config = cfg,
+                    hasStoredKey = uiState.hasGeminiKey,
+                    initialKey = viewModel.readStoredApiKey(AiProvider.GEMINI),
+                    availableModels = modelList,
+                    isRefreshingModel = uiState.isRefreshingModel,
+                    isRunning = uiState.isRunning,
+                    onAutoModelSelected = { viewModel.setAutoModelEnabled(true, AiProvider.GEMINI) },
+                    onManualModelSelected = { model -> viewModel.selectManualModel(model, AiProvider.GEMINI) },
+                    onRefreshModel = { key -> viewModel.refreshModelFromApi(AiProvider.GEMINI, key) },
+                    onBatchSizeSelected = { size -> viewModel.setBatchSize(size, AiProvider.GEMINI) },
+                    onBatchDelaySelected = { ms -> viewModel.setBatchDelayMs(ms, AiProvider.GEMINI) },
+                    onScriptSetNameToggled = { enabled ->
+                        viewModel.setScriptSetNameEnabled(enabled, AiProvider.GEMINI)
+                    },
+                    onProofreadingToggled = { enabled ->
+                        viewModel.setProofreadingEnabled(enabled, AiProvider.GEMINI)
+                    },
+                    onAutoGlossaryToggled = { enabled ->
+                        viewModel.setAutoGlossaryEnabled(enabled, AiProvider.GEMINI)
+                    },
+                    onSaveAndActivate = { key -> viewModel.saveApiKey(AiProvider.GEMINI, key) },
+                    onClearKey = { viewModel.clearApiKey(AiProvider.GEMINI) },
+                    onOpenHub = viewModel::openProviderHub,
+                    onBack = viewModel::navigateBackFromProvider
+                )
+
+                AiProvider.OPENAI -> OpenAiView(
+                    config = cfg,
+                    hasStoredKey = uiState.hasOpenAiKey,
+                    initialKey = viewModel.readStoredApiKey(AiProvider.OPENAI),
+                    availableModels = modelList,
+                    isRefreshingModel = uiState.isRefreshingModel,
+                    isRunning = uiState.isRunning,
+                    onAutoModelSelected = { viewModel.setAutoModelEnabled(true, AiProvider.OPENAI) },
+                    onManualModelSelected = { model -> viewModel.selectManualModel(model, AiProvider.OPENAI) },
+                    onRefreshModel = { key -> viewModel.refreshModelFromApi(AiProvider.OPENAI, key) },
+                    onBatchSizeSelected = { size -> viewModel.setBatchSize(size, AiProvider.OPENAI) },
+                    onBatchDelaySelected = { ms -> viewModel.setBatchDelayMs(ms, AiProvider.OPENAI) },
+                    onScriptSetNameToggled = { enabled ->
+                        viewModel.setScriptSetNameEnabled(enabled, AiProvider.OPENAI)
+                    },
+                    onProofreadingToggled = { enabled ->
+                        viewModel.setProofreadingEnabled(enabled, AiProvider.OPENAI)
+                    },
+                    onAutoGlossaryToggled = { enabled ->
+                        viewModel.setAutoGlossaryEnabled(enabled, AiProvider.OPENAI)
+                    },
+                    onSaveAndActivate = { key -> viewModel.saveApiKey(AiProvider.OPENAI, key) },
+                    onClearKey = { viewModel.clearApiKey(AiProvider.OPENAI) },
+                    onOpenHub = viewModel::openProviderHub,
+                    onBack = viewModel::navigateBackFromProvider
+                )
             }
         }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(backgroundBrush)
-                .padding(innerPadding),
-            contentAlignment = Alignment.TopCenter
-        ) {
-            AnimatedContent(
-                targetState = uiState.mode,
-                transitionSpec = { fadeIn() togetherWith fadeOut() },
-                label = "screen_mode",
+
+        ProviderRoute.None -> {
+            Scaffold(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 640.dp)
-            ) { mode ->
-                when (mode) {
-                    ScreenMode.LOADING -> {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
+                    .background(SlateBg),
+                containerColor = SlateBg,
+                contentWindowInsets = WindowInsets.safeDrawing,
+                snackbarHost = {
+                    SnackbarHost(hostState = snackbarHostState) { data ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = SlateSurfaceHighest,
+                            border = BorderStroke(1.dp, SlateBorderStrong),
+                            shadowElevation = 6.dp,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                         ) {
-                            CircularProgressIndicator(
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(40.dp)
+                            Snackbar(
+                                snackbarData = data,
+                                containerColor = SlateSurfaceHighest,
+                                contentColor = TextPrimary,
+                                actionColor = ElectricTeal,
+                                shape = RoundedCornerShape(14.dp)
                             )
                         }
                     }
-
-                    ScreenMode.RECOVERY -> {
-                        Column(
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            StickyOpaqueHeader(
-                                activeProvider = uiState.activeProvider,
-                                hasApiKey = uiState.hasApiKey,
-                                selectedModel = uiState.selectedModel,
-                                onApiKeyClick = viewModel::openApiKeySheet
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(horizontal = 20.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                RecoveryCard(
-                                    completedCount = uiState.completedCount,
-                                    totalCount = uiState.files.size,
-                                    skippedCount = uiState.skippedCount,
-                                    updatedAt = uiState.sessionMeta?.updatedAt
-                                        ?: System.currentTimeMillis(),
-                                    onResume = viewModel::resumeSavedSession,
-                                    onStartFresh = viewModel::openResetDialog
-                                )
+                },
+                bottomBar = {
+                    if (uiState.mode == ScreenMode.WORKSPACE) {
+                        SharedToolsBottomBar(
+                            glossaryCount = uiState.glossary.size,
+                            tmCount = uiState.tmCount,
+                            logIssueCount = uiState.logIssueCount,
+                            logsCount = uiState.logs.size,
+                            onOpenGlossary = { activeSharedTool = SharedToolSheet.GLOSSARY },
+                            onOpenQuality = { activeSharedTool = SharedToolSheet.QUALITY_MEMORY },
+                            onOpenLogs = { activeSharedTool = SharedToolSheet.LOGS }
+                        )
+                    }
+                }
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(backgroundBrush)
+                        .padding(innerPadding),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    AnimatedContent(
+                        targetState = uiState.mode,
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        label = "screen_mode",
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 640.dp)
+                    ) { mode ->
+                        when (mode) {
+                            ScreenMode.LOADING -> {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(40.dp)
+                                    )
+                                }
                             }
-                        }
-                    }
 
-                    ScreenMode.UPLOAD -> {
-                        Column(
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            StickyOpaqueHeader(
-                                activeProvider = uiState.activeProvider,
-                                hasApiKey = uiState.hasApiKey,
-                                selectedModel = uiState.selectedModel,
-                                onApiKeyClick = viewModel::openApiKeySheet
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(horizontal = 20.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                UploadCard(
-                                    isImporting = uiState.isImporting,
-                                    onPickFolder = { folderPickerLauncher.launch(null) },
-                                    onPickZip = {
-                                        zipPickerLauncher.launch(
-                                            arrayOf(
-                                                "application/zip",
-                                                "application/x-zip-compressed",
-                                                "application/octet-stream"
-                                            )
-                                        )
-                                    },
-                                    onPickFiles = {
-                                        filesPickerLauncher.launch(
-                                            arrayOf(
-                                                "text/plain",
-                                                "text/*",
-                                                "application/json",
-                                                "application/octet-stream"
-                                            )
+                            ScreenMode.RECOVERY -> {
+                                Column(modifier = Modifier.fillMaxSize()) {
+                                    StickyOpaqueHeader(
+                                        activeProvider = uiState.activeProvider,
+                                        hasApiKey = uiState.hasApiKey,
+                                        selectedModel = uiState.selectedModel,
+                                        isLocalAiReady = uiState.localAiState.isReady,
+                                        onApiKeyClick = viewModel::openActiveProviderPage
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(horizontal = 20.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        RecoveryCard(
+                                            completedCount = uiState.completedCount,
+                                            totalCount = uiState.files.size,
+                                            skippedCount = uiState.skippedCount,
+                                            updatedAt = uiState.sessionMeta?.updatedAt
+                                                ?: System.currentTimeMillis(),
+                                            onResume = viewModel::resumeSavedSession,
+                                            onStartFresh = viewModel::openResetDialog
                                         )
                                     }
-                                )
+                                }
                             }
-                        }
-                    }
 
-                    ScreenMode.WORKSPACE -> {
-                        // Sticky opaque header pinned OUTSIDE the scrollable LazyColumn
-                        Column(modifier = Modifier.fillMaxSize()) {
-                            StickyOpaqueHeader(
-                                hasApiKey = uiState.hasApiKey,
-                                activeProvider = uiState.activeProvider,
-                                selectedModel = uiState.selectedModel,
-                                onApiKeyClick = viewModel::openApiKeySheet
-                            )
-
-                            LazyColumn(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f),
-                                contentPadding = PaddingValues(
-                                    start = 16.dp,
-                                    end = 16.dp,
-                                    top = 14.dp,
-                                    bottom = 32.dp
-                                ),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                item(key = "controls") {
-                                    ControlsBarCard(
-                                        uiState = uiState,
-                                        onLanguageSelected = viewModel::setTargetLanguage,
-                                        onAutoDownloadToggled = { enabled ->
-                                            viewModel.setAutoDownload(enabled) {
-                                                outputFolderPickerLauncher.launch(null)
+                            ScreenMode.UPLOAD -> {
+                                Column(modifier = Modifier.fillMaxSize()) {
+                                    StickyOpaqueHeader(
+                                        activeProvider = uiState.activeProvider,
+                                        hasApiKey = uiState.hasApiKey,
+                                        selectedModel = uiState.selectedModel,
+                                        isLocalAiReady = uiState.localAiState.isReady,
+                                        onApiKeyClick = viewModel::openActiveProviderPage
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(horizontal = 20.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        UploadCard(
+                                            isImporting = uiState.isImporting,
+                                            onPickFolder = { folderPickerLauncher.launch(null) },
+                                            onPickZip = {
+                                                zipPickerLauncher.launch(
+                                                    arrayOf(
+                                                        "application/zip",
+                                                        "application/x-zip-compressed",
+                                                        "application/octet-stream"
+                                                    )
+                                                )
+                                            },
+                                            onPickFiles = {
+                                                filesPickerLauncher.launch(
+                                                    arrayOf(
+                                                        "text/plain",
+                                                        "text/*",
+                                                        "application/json",
+                                                        "application/octet-stream"
+                                                    )
+                                                )
                                             }
-                                        },
-                                        onPickOutputFolder = {
-                                            outputFolderPickerLauncher.launch(null)
-                                        },
-                                        onStartOrResume = {
-                                            runWithNotificationPermission {
-                                                viewModel.startOrResumeTranslation()
-                                            }
-                                        },
-                                        onPause = viewModel::pauseTranslation,
-                                        onReset = viewModel::openResetDialog,
-                                        onDownloadAllZip = {
-                                            zipExportLauncher.launch("data_translated.zip")
-                                        }
+                                        )
+                                    }
+                                }
+                            }
+
+                            ScreenMode.WORKSPACE -> {
+                                Column(modifier = Modifier.fillMaxSize()) {
+                                    StickyOpaqueHeader(
+                                        hasApiKey = uiState.hasApiKey,
+                                        activeProvider = uiState.activeProvider,
+                                        selectedModel = uiState.selectedModel,
+                                        isLocalAiReady = uiState.localAiState.isReady,
+                                        onApiKeyClick = viewModel::openActiveProviderPage
                                     )
-                                }
 
-                                item(key = "progress") {
-                                    CurrentProgressCard(uiState = uiState)
-                                }
-
-                                item(key = "advanced_options") {
-                                    CollapsibleAdvancedOptionsPanel(
-                                        batchSize = uiState.batchSize,
-                                        batchDelayMs = uiState.batchDelayMs,
-                                        scriptSetNameEnabled = uiState.scriptSetNameEnabled,
-                                        proofreadingEnabled = uiState.proofreadingEnabled,
-                                        autoGlossaryEnabled = uiState.autoGlossaryEnabled,
-                                        isRunning = uiState.isRunning,
-                                        onBatchSizeSelected = viewModel::setBatchSize,
-                                        onBatchDelaySelected = viewModel::setBatchDelayMs,
-                                        onScriptSetNameToggled = viewModel::setScriptSetNameEnabled,
-                                        onProofreadingToggled = viewModel::setProofreadingEnabled,
-                                        onAutoGlossaryToggled = viewModel::setAutoGlossaryEnabled
-                                    )
-                                }
-
-                                item(key = "glossary_panel") {
-                                    CollapsibleGlossaryPanel(
-                                        glossary = uiState.glossary,
-                                        onImportTxt = {
-                                            glossaryTxtPickerLauncher.launch(
-                                                arrayOf("text/plain", "text/*", "application/octet-stream")
-                                            )
-                                        },
-                                        onEditEntry = viewModel::openEditGlossaryEntry,
-                                        onDeleteEntry = viewModel::deleteGlossaryEntry,
-                                        onClearGlossary = viewModel::clearGlossary
-                                    )
-                                }
-
-                                item(key = "local_quality_panel") {
-                                    CollapsibleLocalQualityPanel(
-                                        smartSplitEnabled = uiState.localSmartSplitEnabled,
-                                        arabicRefinerEnabled = uiState.localArabicRefinerEnabled,
-                                        tmEnabled = uiState.localTmEnabled,
-                                        tmCount = uiState.tmCount,
-                                        postRules = uiState.postRules,
-                                        isRunning = uiState.isRunning,
-                                        onSmartSplitToggled = viewModel::setLocalSmartSplitEnabled,
-                                        onArabicRefinerToggled = viewModel::setLocalArabicRefinerEnabled,
-                                        onTmEnabledToggled = viewModel::setLocalTmEnabled,
-                                        onExportTmTxt = { tmExportLauncher.launch("translation_memory.txt") },
-                                        onImportTmTxt = {
-                                            tmImportLauncher.launch(
-                                                arrayOf("text/plain", "text/*", "application/octet-stream")
-                                            )
-                                        },
-                                        onClearTmConfirmed = viewModel::clearTm,
-                                        onImportPostRulesTxt = {
-                                            postRulesImportLauncher.launch(
-                                                arrayOf("text/plain", "text/*", "application/octet-stream")
-                                            )
-                                        },
-                                        onTogglePostRule = viewModel::togglePostRule,
-                                        onDeletePostRule = viewModel::deletePostRule,
-                                        onClearPostRules = viewModel::clearPostRules
-                                    )
-                                }
-
-                                item(key = "logs_panel") {
-                                    CollapsibleLogsPanel(
-                                        logs = uiState.logs,
-                                        issueCount = uiState.logIssueCount,
-                                        onClearLogs = viewModel::clearLogs
-                                    )
-                                }
-
-                                item(key = "queue_title") {
-                                    Row(
+                                    LazyColumn(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(top = 6.dp, start = 4.dp, end = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
+                                            .weight(1f),
+                                        contentPadding = PaddingValues(
+                                            start = 16.dp,
+                                            end = 16.dp,
+                                            top = 14.dp,
+                                            bottom = 24.dp
+                                        ),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
-                                        Text(
-                                            text = "${stringResource(R.string.queue_header)} (${uiState.selectedFilesCount}/${uiState.files.count { it.isSupported }})",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        TextButton(
-                                            onClick = {
-                                                viewModel.toggleSelectAllFiles(!uiState.allSelectableChecked)
-                                            },
-                                            enabled = !uiState.isRunning,
-                                            modifier = Modifier.testTag("toggle_select_all_files")
-                                        ) {
-                                            Text(
-                                                text = stringResource(
-                                                    if (uiState.allSelectableChecked) R.string.action_deselect_all
-                                                    else R.string.action_select_all
+                                        item(key = "controls") {
+                                            ControlsBarCard(
+                                                uiState = uiState,
+                                                isProviderReady = isActiveProviderReady,
+                                                onSwitchProviderClick = viewModel::openProviderHub,
+                                                onOpenProviderSettingsClick = viewModel::openActiveProviderPage,
+                                                onLanguageSelected = viewModel::setTargetLanguage,
+                                                onAutoDownloadToggled = { enabled ->
+                                                    viewModel.setAutoDownload(enabled) {
+                                                        outputFolderPickerLauncher.launch(null)
+                                                    }
+                                                },
+                                                onPickOutputFolder = {
+                                                    outputFolderPickerLauncher.launch(null)
+                                                },
+                                                onStartOrResume = {
+                                                    runWithNotificationPermission {
+                                                        viewModel.startOrResumeTranslation()
+                                                    }
+                                                },
+                                                onPause = viewModel::pauseTranslation,
+                                                onReset = viewModel::openResetDialog,
+                                                onDownloadAllZip = {
+                                                    zipExportLauncher.launch("data_translated.zip")
+                                                }
+                                            )
+                                        }
+
+                                        item(key = "progress") {
+                                            CurrentProgressCard(uiState = uiState)
+                                        }
+
+                                        item(key = "queue_title") {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 4.dp, start = 4.dp, end = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = "${stringResource(R.string.queue_header)} (${uiState.selectedFilesCount}/${uiState.files.count { it.isSupported }})",
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
+                                                TextButton(
+                                                    onClick = {
+                                                        viewModel.toggleSelectAllFiles(!uiState.allSelectableChecked)
+                                                    },
+                                                    enabled = !uiState.isRunning,
+                                                    modifier = Modifier.testTag("toggle_select_all_files")
+                                                ) {
+                                                    Text(
+                                                        text = stringResource(
+                                                            if (uiState.allSelectableChecked) R.string.action_deselect_all
+                                                            else R.string.action_select_all
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        items(
+                                            items = uiState.files,
+                                            key = { it.filePath }
+                                        ) { entity ->
+                                            FileQueueItemCard(
+                                                entity = entity,
+                                                isBusy = uiState.isRunning,
+                                                onToggleSelected = { checked ->
+                                                    viewModel.toggleFileSelection(entity.filePath, checked)
+                                                },
+                                                onDownloadJson = {
+                                                    pendingSingleExport = entity
+                                                    if (entity.isTxt) {
+                                                        singleTxtExportLauncher.launch(entity.fileName)
+                                                    } else {
+                                                        singleFileExportLauncher.launch(entity.fileName)
+                                                    }
+                                                },
+                                                onRetry = {
+                                                    runWithNotificationPermission {
+                                                        viewModel.retrySingleFile(entity.filePath)
+                                                    }
+                                                },
+                                                onRescan = { viewModel.rescanFile(entity) },
+                                                onReviewEdit = { viewModel.openReviewForFile(entity) }
                                             )
                                         }
                                     }
-                                }
-
-                                items(
-                                    items = uiState.files,
-                                    key = { it.filePath }
-                                ) { entity ->
-                                    FileQueueItemCard(
-                                        entity = entity,
-                                        isBusy = uiState.isRunning,
-                                        onToggleSelected = { checked ->
-                                            viewModel.toggleFileSelection(entity.filePath, checked)
-                                        },
-                                        onDownloadJson = {
-                                            pendingSingleExport = entity
-                                            if (entity.isTxt) {
-                                                singleTxtExportLauncher.launch(entity.fileName)
-                                            } else {
-                                                singleFileExportLauncher.launch(entity.fileName)
-                                            }
-                                        },
-                                        onRetry = {
-                                            runWithNotificationPermission {
-                                                viewModel.retrySingleFile(entity.filePath)
-                                            }
-                                        },
-                                        onRescan = {
-                                            viewModel.rescanFile(entity)
-                                        },
-                                        onReviewEdit = {
-                                            viewModel.openReviewForFile(entity)
-                                        }
-                                    )
                                 }
                             }
                         }
@@ -520,44 +616,81 @@ fun MainScreen(viewModel: TranslatorViewModel) {
         }
     }
 
-    if (uiState.showApiKeySheet) {
-        ApiKeyBottomSheet(
-            activeProvider = uiState.activeProvider,
-            hasGeminiKey = uiState.hasGeminiKey,
-            hasOpenAiKey = uiState.hasOpenAiKey,
-            initialKeyProvider = { provider -> viewModel.readStoredApiKey(provider) },
-            selectedModel = uiState.selectedModel,
-            autoModelEnabled = uiState.autoModelEnabled,
-            availableModels = uiState.availableModels,
-            isModelFallback = uiState.isModelFallback,
-            isRefreshingModel = uiState.isRefreshingModel,
-            localSourceLanguage = uiState.localSourceLanguage,
-            targetLanguageCode = uiState.currentLanguage.code,
-            builtInRpgGlossaryEnabled = uiState.builtInRpgGlossaryEnabled,
-            localModelState = uiState.localModelState,
-            localAiState = uiState.localAiState,
-            onLocalAiRunModeSelected = viewModel::setLocalAiRunMode,
-            onImportLocalAiModel = {
-                localAiModelPickerLauncher.launch(arrayOf("*/*"))
-            },
-            onCancelLocalAiImport = viewModel::cancelLocalAiImport,
-            onDeleteLocalAiModel = viewModel::deleteLocalAiModel,
-            onLocalAiServerUrlChanged = viewModel::updateLocalAiServerUrl,
-            onTestLocalAiServer = { url -> viewModel.testLocalAiServerConnection(url) },
-            onLocalAiQuickTest = viewModel::runLocalAiQuickTest,
-            onLocalSourceLanguageSelected = viewModel::selectLocalSourceLanguage,
-            onBuiltInGlossaryToggled = viewModel::setBuiltInRpgGlossaryEnabled,
-            onDownloadLocalModel = { viewModel.downloadLocalModel(startAfter = false) },
-            onDeleteLocalModel = viewModel::deleteLocalModel,
-            onRefreshLocalModelStatus = { viewModel.refreshLocalModelStatus() },
-            onProviderSelected = viewModel::selectProvider,
-            onAutoModelSelected = { provider -> viewModel.setAutoModelEnabled(true, provider) },
-            onManualModelSelected = { provider, modelId -> viewModel.selectManualModel(modelId, provider) },
-            onRefreshModel = { provider, typedKey -> viewModel.refreshModelFromApi(provider, typedKey) },
-            onSave = viewModel::saveApiKey,
-            onClear = viewModel::clearApiKey,
-            onDismiss = viewModel::dismissApiKeySheet
-        )
+    // Shared Tool Bottom Sheets (Glossary / Local Quality & Memory / Diagnostic Logs)
+    activeSharedTool?.let { tool ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { activeSharedTool = null },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .navigationBarsPadding()
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = when (tool) {
+                        SharedToolSheet.GLOSSARY -> stringResource(R.string.glossary_panel_title)
+                        SharedToolSheet.QUALITY_MEMORY -> stringResource(R.string.local_quality_panel_title)
+                        SharedToolSheet.LOGS -> stringResource(R.string.logs_panel_title)
+                    },
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                when (tool) {
+                    SharedToolSheet.GLOSSARY -> GlossaryManagerContent(
+                        glossary = uiState.glossary,
+                        onImportTxt = {
+                            glossaryTxtPickerLauncher.launch(
+                                arrayOf("text/plain", "text/*", "application/octet-stream")
+                            )
+                        },
+                        onEditEntry = viewModel::openEditGlossaryEntry,
+                        onDeleteEntry = viewModel::deleteGlossaryEntry,
+                        onClearGlossary = viewModel::clearGlossary
+                    )
+
+                    SharedToolSheet.QUALITY_MEMORY -> LocalQualitySettingsContent(
+                        smartSplitEnabled = uiState.localSmartSplitEnabled,
+                        arabicRefinerEnabled = uiState.localArabicRefinerEnabled,
+                        tmEnabled = uiState.localTmEnabled,
+                        tmCount = uiState.tmCount,
+                        postRules = uiState.postRules,
+                        isRunning = uiState.isRunning,
+                        onSmartSplitToggled = viewModel::setLocalSmartSplitEnabled,
+                        onArabicRefinerToggled = viewModel::setLocalArabicRefinerEnabled,
+                        onTmEnabledToggled = viewModel::setLocalTmEnabled,
+                        onExportTmTxt = { tmExportLauncher.launch("translation_memory.txt") },
+                        onImportTmTxt = {
+                            tmImportLauncher.launch(
+                                arrayOf("text/plain", "text/*", "application/octet-stream")
+                            )
+                        },
+                        onClearTmConfirmed = viewModel::clearTm,
+                        onImportPostRulesTxt = {
+                            postRulesImportLauncher.launch(
+                                arrayOf("text/plain", "text/*", "application/octet-stream")
+                            )
+                        },
+                        onTogglePostRule = viewModel::togglePostRule,
+                        onDeletePostRule = viewModel::deletePostRule,
+                        onClearPostRules = viewModel::clearPostRules
+                    )
+
+                    SharedToolSheet.LOGS -> DiagnosticLogsContent(
+                        logs = uiState.logs,
+                        onClearLogs = viewModel::clearLogs
+                    )
+                }
+            }
+        }
     }
 
     if (uiState.showLocalModelPromptDialog) {
@@ -618,8 +751,9 @@ fun MainScreen(viewModel: TranslatorViewModel) {
 @Composable
 private fun StickyOpaqueHeader(
     hasApiKey: Boolean,
-    activeProvider: com.example.data.AiProvider,
+    activeProvider: AiProvider,
     selectedModel: String,
+    isLocalAiReady: Boolean,
     onApiKeyClick: () -> Unit
 ) {
     Surface(
@@ -632,6 +766,7 @@ private fun StickyOpaqueHeader(
                 hasApiKey = hasApiKey,
                 activeProvider = activeProvider,
                 selectedModel = selectedModel,
+                isLocalAiReady = isLocalAiReady,
                 onApiKeyClick = onApiKeyClick,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
             )
@@ -639,3 +774,149 @@ private fun StickyOpaqueHeader(
         }
     }
 }
+
+@Composable
+private fun SharedToolsBottomBar(
+    glossaryCount: Int,
+    tmCount: Int,
+    logIssueCount: Int,
+    logsCount: Int,
+    onOpenGlossary: () -> Unit,
+    onOpenQuality: () -> Unit,
+    onOpenLogs: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 3.dp,
+        shadowElevation = 8.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+        ) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 640.dp)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    BottomToolTab(
+                        icon = Icons.Outlined.Book,
+                        label = stringResource(R.string.bottom_tool_glossary),
+                        badgeText = if (glossaryCount > 0) "$glossaryCount" else null,
+                        badgeColor = StatusCompleted,
+                        badgeBg = StatusTranslating.copy(alpha = 0.16f),
+                        testTag = "bottom_tool_glossary",
+                        onClick = onOpenGlossary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    BottomToolTab(
+                        icon = Icons.Outlined.AutoFixHigh,
+                        label = stringResource(R.string.bottom_tool_quality),
+                        badgeText = if (tmCount > 0) "$tmCount" else null,
+                        badgeColor = MaterialTheme.colorScheme.primary,
+                        badgeBg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        testTag = "bottom_tool_quality",
+                        onClick = onOpenQuality,
+                        modifier = Modifier.weight(1f)
+                    )
+                    BottomToolTab(
+                        icon = Icons.Outlined.Terminal,
+                        label = stringResource(R.string.bottom_tool_logs),
+                        badgeText = when {
+                            logIssueCount > 0 -> "$logIssueCount"
+                            logsCount > 0 -> "$logsCount"
+                            else -> null
+                        },
+                        badgeColor = if (logIssueCount > 0) StatusError else StatusWarning,
+                        badgeBg = if (logIssueCount > 0) StatusErrorBg else MaterialTheme.colorScheme.surfaceVariant,
+                        testTag = "bottom_tool_logs",
+                        onClick = onOpenLogs,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BottomToolTab(
+    icon: ImageVector,
+    label: String,
+    badgeText: String?,
+    badgeColor: androidx.compose.ui.graphics.Color,
+    badgeBg: androidx.compose.ui.graphics.Color,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp, horizontal = 4.dp)
+            .testTag(testTag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+            if (badgeText != null) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = badgeBg
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = badgeColor,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                    )
+                }
+            }
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1
+        )
+    }
+}
+
+private fun fallbackConfig(provider: AiProvider, uiState: TranslatorUiState): ProviderConfig =
+    ProviderConfig(
+        provider = provider,
+        isConfigured = when (provider) {
+            AiProvider.GEMINI -> uiState.hasGeminiKey
+            AiProvider.OPENAI -> uiState.hasOpenAiKey
+            AiProvider.LOCAL_AI -> uiState.localAiState.isReady
+            AiProvider.LOCAL, AiProvider.STANDARD -> true
+        },
+        selectedModel = SecureApiKeyStore.defaultModelFor(provider),
+        autoModelEnabled = true,
+        isModelFallback = false,
+        batchSize = if (provider == AiProvider.LOCAL_AI) 1 else SecureApiKeyStore.DEFAULT_BATCH_SIZE,
+        batchDelayMs = if (provider == AiProvider.LOCAL || provider == AiProvider.LOCAL_AI) 0L
+        else SecureApiKeyStore.DEFAULT_BATCH_DELAY_MS,
+        scriptSetNameEnabled = false,
+        proofreadingEnabled = false,
+        autoGlossaryEnabled = provider.requiresApiKey
+    )

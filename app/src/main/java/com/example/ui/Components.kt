@@ -123,9 +123,40 @@ fun AppHeader(
     hasApiKey: Boolean,
     activeProvider: com.example.data.AiProvider,
     selectedModel: String,
+    isLocalAiReady: Boolean = true,
     onApiKeyClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isReady = when (activeProvider) {
+        com.example.data.AiProvider.LOCAL_AI -> isLocalAiReady
+        com.example.data.AiProvider.GEMINI, com.example.data.AiProvider.OPENAI -> hasApiKey
+        com.example.data.AiProvider.LOCAL, com.example.data.AiProvider.STANDARD -> true
+    }
+
+    val pillLabel = when {
+        activeProvider == com.example.data.AiProvider.LOCAL ->
+            if (selectedModel == LocalTranslatorEngine.MODE_DICT_ONLY) {
+                stringResource(R.string.provider_header_local_dict)
+            } else {
+                stringResource(R.string.provider_header_local_offline)
+            }
+        activeProvider == com.example.data.AiProvider.LOCAL_AI ->
+            if (!isLocalAiReady) {
+                stringResource(R.string.provider_header_local_ai_setup)
+            } else if (selectedModel == com.example.engine.LocalAiTranslatorEngine.MODE_SERVER) {
+                stringResource(R.string.provider_header_local_ai_server)
+            } else {
+                stringResource(R.string.provider_header_local_ai_embedded)
+            }
+        activeProvider == com.example.data.AiProvider.STANDARD ->
+            stringResource(
+                R.string.provider_header_free_fmt,
+                StandardTranslatorEngine.displayLabelFor(selectedModel)
+            )
+        hasApiKey -> "${activeProvider.shortBadge} • $selectedModel"
+        else -> stringResource(R.string.api_key_badge_missing)
+    }
+
     Row(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -133,9 +164,8 @@ fun AppHeader(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
-                .weight(1f)
                 .padding(end = 8.dp)
         ) {
             Image(
@@ -143,35 +173,17 @@ fun AppHeader(
                 contentDescription = stringResource(R.string.content_desc_app_logo),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(40.dp)
                     .clip(RoundedCornerShape(12.dp))
             )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.app_name),
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    maxLines = 1
-                )
-                // Full active model/engine name shown without truncation
-                val displayModelLabel = when (activeProvider) {
-                    com.example.data.AiProvider.LOCAL_AI -> com.example.engine.LocalAiTranslatorEngine.displayLabelFor(selectedModel)
-                    com.example.data.AiProvider.LOCAL -> LocalTranslatorEngine.displayLabelFor(selectedModel)
-                    com.example.data.AiProvider.STANDARD -> StandardTranslatorEngine.displayLabelFor(selectedModel)
-                    else -> selectedModel
-                }
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                    Text(
-                        text = displayModelLabel,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoCodeFamily),
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 2
-                    )
-                }
-            }
+            Text(
+                text = stringResource(R.string.app_name),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1
+            )
         }
 
-        val isReady = !activeProvider.requiresApiKey || hasApiKey
         Surface(
             onClick = onApiKeyClick,
             shape = RoundedCornerShape(999.dp),
@@ -180,22 +192,23 @@ fun AppHeader(
             border = BorderStroke(
                 1.dp,
                 if (isReady) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                else StatusWarning.copy(alpha = 0.6f)
+                else StatusWarning.copy(alpha = 0.65f)
             ),
             modifier = Modifier
                 .minimumInteractiveComponentSize()
                 .testTag("api_key_header_button")
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
-                    imageVector = when (activeProvider) {
-                        com.example.data.AiProvider.LOCAL_AI -> Icons.Outlined.Psychology
-                        com.example.data.AiProvider.LOCAL -> Icons.Outlined.OfflineBolt
-                        com.example.data.AiProvider.STANDARD -> Icons.Outlined.Translate
+                    imageVector = when {
+                        !isReady -> Icons.Outlined.WarningAmber
+                        activeProvider == com.example.data.AiProvider.LOCAL_AI -> Icons.Outlined.Psychology
+                        activeProvider == com.example.data.AiProvider.LOCAL -> Icons.Outlined.OfflineBolt
+                        activeProvider == com.example.data.AiProvider.STANDARD -> Icons.Outlined.Translate
                         else -> Icons.Outlined.Key
                     },
                     contentDescription = stringResource(R.string.content_desc_api_settings),
@@ -203,16 +216,11 @@ fun AppHeader(
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
-                    text = when {
-                        activeProvider == com.example.data.AiProvider.LOCAL_AI -> stringResource(R.string.api_key_badge_local_ai)
-                        activeProvider == com.example.data.AiProvider.LOCAL -> stringResource(R.string.api_key_badge_local)
-                        !activeProvider.requiresApiKey -> stringResource(R.string.api_key_badge_free)
-                        hasApiKey -> stringResource(R.string.api_key_badge_set_fmt, activeProvider.shortBadge)
-                        else -> stringResource(R.string.api_key_badge_missing)
-                    },
+                    text = pillLabel,
                     style = MaterialTheme.typography.labelMedium,
                     color = if (isReady) MaterialTheme.colorScheme.onPrimaryContainer else StatusWarning,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -520,6 +528,9 @@ private fun UploadOptionTile(
 @Composable
 fun ControlsBarCard(
     uiState: TranslatorUiState,
+    isProviderReady: Boolean = true,
+    onSwitchProviderClick: (() -> Unit)? = null,
+    onOpenProviderSettingsClick: (() -> Unit)? = null,
     onLanguageSelected: (TargetLanguage) -> Unit,
     onAutoDownloadToggled: (Boolean) -> Unit,
     onPickOutputFolder: () -> Unit,
@@ -591,6 +602,74 @@ fun ControlsBarCard(
                                 color = StatusCompleted.copy(alpha = 0.85f)
                             )
                         }
+                    }
+                }
+
+                if (onSwitchProviderClick != null) {
+                    Surface(
+                        onClick = onSwitchProviderClick,
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("workspace_switch_provider_chip")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Translate,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.provider_switch_action),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!isProviderReady && onOpenProviderSettingsClick != null) {
+                Surface(
+                    onClick = onOpenProviderSettingsClick,
+                    shape = RoundedCornerShape(12.dp),
+                    color = StatusWarningBg,
+                    border = BorderStroke(1.dp, StatusWarning.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("workspace_provider_setup_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.WarningAmber,
+                            contentDescription = null,
+                            tint = StatusWarning,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = if (uiState.activeProvider == com.example.data.AiProvider.LOCAL_AI) {
+                                stringResource(R.string.provider_missing_setup_banner_gguf)
+                            } else {
+                                stringResource(
+                                    R.string.provider_missing_setup_banner_api,
+                                    uiState.activeProvider.shortBadge
+                                )
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = StatusWarning,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
             }

@@ -464,12 +464,36 @@ fun CollapsibleGlossaryPanel(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    GlossaryManagerContent(
+                        glossary = glossary,
+                        onImportTxt = onImportTxt,
+                        onEditEntry = onEditEntry,
+                        onDeleteEntry = onDeleteEntry,
+                        onClearGlossary = onClearGlossary
+                    )
+                }
+            }
+        }
+    }
+}
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+@Composable
+fun GlossaryManagerContent(
+    glossary: List<GlossaryEntry>,
+    onImportTxt: () -> Unit,
+    onEditEntry: (GlossaryEntry) -> Unit,
+    onDeleteEntry: (String) -> Unit,
+    onClearGlossary: () -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
                         FilledTonalButton(
                             onClick = onImportTxt,
                             shape = RoundedCornerShape(12.dp),
@@ -594,11 +618,8 @@ fun CollapsibleGlossaryPanel(
                             }
                         }
                     }
-                }
-            }
         }
     }
-}
 
 @Composable
 fun CollapsibleLogsPanel(
@@ -689,14 +710,34 @@ fun CollapsibleLogsPanel(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    if (logs.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.logs_empty_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 8.dp)
-                        )
-                    } else {
+                    DiagnosticLogsContent(
+                        logs = logs,
+                        onClearLogs = onClearLogs
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DiagnosticLogsContent(
+    logs: List<DiagnosticLogEntry>,
+    onClearLogs: () -> Unit
+) {
+    val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (logs.isEmpty()) {
+            Text(
+                text = stringResource(R.string.logs_empty_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
+        } else {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End
@@ -744,6 +785,3 @@ fun CollapsibleLogsPanel(
                     }
                 }
             }
-        }
-    }
-}
