@@ -68,9 +68,9 @@ jobs:
           if [ -n "$SDK_MANAGER" ]; then
             echo "Using sdkmanager: $SDK_MANAGER"
             yes | "$SDK_MANAGER" --licenses > /dev/null || true
-            "$SDK_MANAGER" --install "platform-tools" "platforms;android-37.0" || \
-              "$SDK_MANAGER" --install "platform-tools" "platforms;android-37" || \
-              echo "Continuing with Gradle auto-download for SDK 37"
+            "$SDK_MANAGER" --install "platform-tools" "build-tools;37.0.0" "platforms;android-37.0" || \
+              "$SDK_MANAGER" --install "platform-tools" "build-tools;36.0.0" "platforms;android-37" || \
+              echo "Continuing with preinstalled SDK / Gradle auto-download"
           fi
 
       - name: Setup Gradle
@@ -100,20 +100,57 @@ jobs:
       - name: Run unit tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
 
-      - name: Prepare APK release assets
+      - name: Sign (V1+V2+V3), verify, and prepare raw APK release assets
         id: meta
         shell: bash
         run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          BUILD_TOOLS=$(find "$SDK_ROOT/build-tools" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$BUILD_TOOLS" ]; then
+            echo "ERROR: Android build-tools not found in $SDK_ROOT/build-tools"
+            exit 1
+          fi
+          echo "Using build-tools: $BUILD_TOOLS"
+
           VERSION_NAME=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/' || true)
           VERSION_CODE=$(grep -m1 'versionCode' app/build.gradle.kts | sed -E 's/[^0-9]//g' || true)
           VERSION_NAME="${VERSION_NAME:-1.2}"
           VERSION_CODE="${VERSION_CODE:-1}"
 
           mkdir -p release-assets
-          cp app/build/outputs/apk/debug/app-debug.apk release-assets/RPGM-Translator-latest.apk
-          cp app/build/outputs/apk/debug/app-debug.apk "release-assets/RPGM-Translator-v${VERSION_NAME}.apk"
+          RAW_APK="app/build/outputs/apk/debug/app-debug.apk"
+          ALIGNED_APK="release-assets/aligned.apk"
+          SIGNED_APK="release-assets/RPGM-Translator-latest.apk"
 
-          APK_SIZE=$(du -h release-assets/RPGM-Translator-latest.apk | cut -f1)
+          # Ensure strict 4-byte + page alignment for Android 7–17 compatibility
+          "$BUILD_TOOLS/zipalign" -p -f 4 "$RAW_APK" "$ALIGNED_APK"
+
+          # Sign with V1 + V2 + V3 using the exact same debug.keystore so updates work seamlessly
+          # and every Android version / OEM installer accepts the package without parse errors.
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks debug.keystore \
+            --ks-pass pass:android \
+            --ks-key-alias androiddebugkey \
+            --key-pass pass:android \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "$SIGNED_APK" \
+            "$ALIGNED_APK"
+          rm -f "$ALIGNED_APK" "${SIGNED_APK}.idsig"
+
+          # Verify APK archive integrity, alignment, signature schemes, and manifest badging
+          unzip -t "$SIGNED_APK" > /dev/null
+          "$BUILD_TOOLS/zipalign" -c 4 "$SIGNED_APK"
+          VERIFY_OUT=$("$BUILD_TOOLS/apksigner" verify --verbose --min-sdk-version 21 "$SIGNED_APK" 2>&1)
+          printf '%s\n' "$VERIFY_OUT" | head -n 15
+          BADGING_OUT=$("$BUILD_TOOLS/aapt2" dump badging "$SIGNED_APK" 2>&1)
+          printf '%s\n' "$BADGING_OUT" | head -n 10
+
+          cp "$SIGNED_APK" "release-assets/RPGM-Translator-v${VERSION_NAME}.apk"
+
+          APK_SIZE=$(du -h "$SIGNED_APK" | cut -f1)
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "apk_size=${APK_SIZE}" >> "$GITHUB_OUTPUT"
@@ -121,18 +158,11 @@ jobs:
           cat > release-notes.md <<EOF
           ## مترجم RPG Maker — الإصدار v${VERSION_NAME} (بناء #${VERSION_CODE})
 
-          - **التحميل المباشر للأندرويد:** اضغط على \`RPGM-Translator-latest.apk\` أو \`RPGM-Translator-v${VERSION_NAME}.apk\` بالأسفل.
+          - **تحميل ملف APK مباشر (غير مضغوط في ZIP):** اضغط على \`RPGM-Translator-latest.apk\` أو \`RPGM-Translator-v${VERSION_NAME}.apk\` بالأسفل.
           - **حجم الملف:** ~${APK_SIZE}
-          - **المتطلبات:** Android 7.0 (API 24) أو أحدث.
+          - **التوقيع والتوافق:** موقّع بأنظمة **V1 + V2 + V3** ومفحوص بـ \`zipalign\` و\`apksigner\` ليعمل على **Android 7.0 (API 24)** أو أحدث.
           - **الميزات الرئيسية:** مترجم محلي مستقل داخل الجهاز بدون API، ذاكرة ترجمة دائمة، تقسيم ذكي للحوارات الطويلة، منقّح عربي، قواعد تصحيح، وشاشة مراجعة وتعديل مع التراجع وفحص رموز التحكم.
           EOF
-
-      - name: Upload Debug APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: rpgm-translator-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
 
       - name: Publish public GitHub Release (latest)
         if: github.event_name != 'pull_request'
@@ -171,9 +201,11 @@ jobs:
           fi
 
           {
-            echo "### رابط التحميل المباشر العام (بدون تسجيل دخول)"
-            echo "- https://github.com/${REPO_SLUG}/releases/latest/download/RPGM-Translator-latest.apk"
-            echo "- https://github.com/${REPO_SLUG}/releases/latest"
+            echo "### رابط تحميل APK المباشر (غير مضغوط في ZIP وبدون تسجيل دخول)"
+            echo "- **تحميل مباشر:** https://github.com/${REPO_SLUG}/releases/latest/download/RPGM-Translator-latest.apk"
+            echo "- **صفحة الإصدار:** https://github.com/${REPO_SLUG}/releases/latest"
+            echo ""
+            echo "> ملاحظة: تم إزالة ملف Actions Artifact لأنه كان يضغط التطبيق تلقائياً داخل ملف \`.zip\`. استخدم رابط الإصدار أعلاه لتحميل ملف \`.apk\` مباشرة."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish versioned GitHub Release (on v* tag)
