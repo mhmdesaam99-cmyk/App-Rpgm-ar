@@ -20,6 +20,7 @@ enum class AiProvider(
     val requiresApiKey: Boolean = true
 ) {
     LOCAL("local", "محلي مستقل", "محلي", requiresApiKey = false),
+    LOCAL_AI("local_ai", "AI محلي", "AI محلي", requiresApiKey = false),
     STANDARD("standard", "بدون AI (مجاني)", "مجاني", requiresApiKey = false),
     GEMINI("gemini", "Google Gemini", "Gemini", requiresApiKey = true),
     OPENAI("openai", "OpenAI Platform", "OpenAI", requiresApiKey = true);

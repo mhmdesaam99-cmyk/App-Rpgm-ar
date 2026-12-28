@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.OfflineBolt
+import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Visibility
@@ -70,6 +71,8 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.GlossaryEntry
 import com.example.data.GlossaryGender
+import com.example.data.LocalAiRunMode
+import com.example.data.LocalAiUiState
 import com.example.engine.BuiltInRpgGlossary
 import com.example.engine.LocalModelState
 import com.example.engine.LocalTranslatorEngine
@@ -95,6 +98,14 @@ fun ApiKeyBottomSheet(
     targetLanguageCode: String,
     builtInRpgGlossaryEnabled: Boolean,
     localModelState: LocalModelState,
+    localAiState: LocalAiUiState,
+    onLocalAiRunModeSelected: (LocalAiRunMode) -> Unit,
+    onImportLocalAiModel: () -> Unit,
+    onCancelLocalAiImport: () -> Unit,
+    onDeleteLocalAiModel: () -> Unit,
+    onLocalAiServerUrlChanged: (String) -> Unit,
+    onTestLocalAiServer: (String) -> Unit,
+    onLocalAiQuickTest: () -> Unit,
     onLocalSourceLanguageSelected: (String) -> Unit,
     onBuiltInGlossaryToggled: (Boolean) -> Unit,
     onDownloadLocalModel: () -> Unit,
@@ -129,7 +140,9 @@ fun ApiKeyBottomSheet(
     val hasStoredForActive = when (activeProvider) {
         com.example.data.AiProvider.GEMINI -> hasGeminiKey
         com.example.data.AiProvider.OPENAI -> hasOpenAiKey
-        com.example.data.AiProvider.STANDARD, com.example.data.AiProvider.LOCAL -> false
+        com.example.data.AiProvider.STANDARD,
+        com.example.data.AiProvider.LOCAL,
+        com.example.data.AiProvider.LOCAL_AI -> false
     }
 
     ModalBottomSheet(
@@ -153,6 +166,7 @@ fun ApiKeyBottomSheet(
             ) {
                 Icon(
                     imageVector = when (activeProvider) {
+                        com.example.data.AiProvider.LOCAL_AI -> Icons.Outlined.Psychology
                         com.example.data.AiProvider.LOCAL -> Icons.Outlined.OfflineBolt
                         com.example.data.AiProvider.STANDARD -> Icons.Outlined.Translate
                         else -> Icons.Outlined.Key
@@ -191,6 +205,7 @@ fun ApiKeyBottomSheet(
                             val hasReadyForProvider = when (provider) {
                                 com.example.data.AiProvider.GEMINI -> hasGeminiKey
                                 com.example.data.AiProvider.OPENAI -> hasOpenAiKey
+                                com.example.data.AiProvider.LOCAL_AI -> localAiState.isReady
                                 com.example.data.AiProvider.STANDARD, com.example.data.AiProvider.LOCAL -> true
                             }
                             Surface(
@@ -216,6 +231,7 @@ fun ApiKeyBottomSheet(
                                     Text(
                                         text = when (provider) {
                                             com.example.data.AiProvider.LOCAL -> "محلي مستقل"
+                                            com.example.data.AiProvider.LOCAL_AI -> "AI محلي"
                                             com.example.data.AiProvider.STANDARD -> "بدون AI"
                                             else -> provider.shortBadge
                                         },
@@ -227,6 +243,7 @@ fun ApiKeyBottomSheet(
                                     Text(
                                         text = stringResource(
                                             when {
+                                                provider == com.example.data.AiProvider.LOCAL_AI -> R.string.api_provider_status_local_ai
                                                 provider == com.example.data.AiProvider.LOCAL -> R.string.api_provider_status_local
                                                 !provider.requiresApiKey -> R.string.api_provider_status_free
                                                 hasReadyForProvider -> R.string.api_provider_status_saved
@@ -245,7 +262,18 @@ fun ApiKeyBottomSheet(
                 }
             }
 
-            if (activeProvider == com.example.data.AiProvider.LOCAL) {
+            if (activeProvider == com.example.data.AiProvider.LOCAL_AI) {
+                LocalAiSettingsPanel(
+                    state = localAiState,
+                    onRunModeSelected = onLocalAiRunModeSelected,
+                    onImportModelClick = onImportLocalAiModel,
+                    onCancelImportClick = onCancelLocalAiImport,
+                    onDeleteModelConfirmed = onDeleteLocalAiModel,
+                    onServerUrlChanged = onLocalAiServerUrlChanged,
+                    onTestServerClick = onTestLocalAiServer,
+                    onQuickTestClick = onLocalAiQuickTest
+                )
+            } else if (activeProvider == com.example.data.AiProvider.LOCAL) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
@@ -569,7 +597,8 @@ fun ApiKeyBottomSheet(
                 }
             }
 
-            // Model / Engine Selector Dropdown
+            // Model / Engine Selector Dropdown (not shown for AI محلي which has its own dual-mode panel)
+            if (activeProvider != com.example.data.AiProvider.LOCAL_AI) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant,
@@ -735,6 +764,7 @@ fun ApiKeyBottomSheet(
                     }
                 }
             }
+            }
 
             Spacer(modifier = Modifier.height(4.dp))
 
@@ -753,6 +783,7 @@ fun ApiKeyBottomSheet(
                     Text(
                         stringResource(
                             when (activeProvider) {
+                                com.example.data.AiProvider.LOCAL_AI -> R.string.local_ai_activate_button
                                 com.example.data.AiProvider.LOCAL -> R.string.local_activate_button
                                 com.example.data.AiProvider.STANDARD -> R.string.standard_activate_button
                                 else -> R.string.api_key_save

@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.OfflineBolt
+import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Translate
@@ -154,6 +155,7 @@ fun AppHeader(
                 )
                 // Full active model/engine name shown without truncation
                 val displayModelLabel = when (activeProvider) {
+                    com.example.data.AiProvider.LOCAL_AI -> com.example.engine.LocalAiTranslatorEngine.displayLabelFor(selectedModel)
                     com.example.data.AiProvider.LOCAL -> LocalTranslatorEngine.displayLabelFor(selectedModel)
                     com.example.data.AiProvider.STANDARD -> StandardTranslatorEngine.displayLabelFor(selectedModel)
                     else -> selectedModel
@@ -191,6 +193,7 @@ fun AppHeader(
             ) {
                 Icon(
                     imageVector = when (activeProvider) {
+                        com.example.data.AiProvider.LOCAL_AI -> Icons.Outlined.Psychology
                         com.example.data.AiProvider.LOCAL -> Icons.Outlined.OfflineBolt
                         com.example.data.AiProvider.STANDARD -> Icons.Outlined.Translate
                         else -> Icons.Outlined.Key
@@ -201,6 +204,7 @@ fun AppHeader(
                 )
                 Text(
                     text = when {
+                        activeProvider == com.example.data.AiProvider.LOCAL_AI -> stringResource(R.string.api_key_badge_local_ai)
                         activeProvider == com.example.data.AiProvider.LOCAL -> stringResource(R.string.api_key_badge_local)
                         !activeProvider.requiresApiKey -> stringResource(R.string.api_key_badge_free)
                         hasApiKey -> stringResource(R.string.api_key_badge_set_fmt, activeProvider.shortBadge)

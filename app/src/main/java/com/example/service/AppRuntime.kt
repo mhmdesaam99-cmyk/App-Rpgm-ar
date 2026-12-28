@@ -3,12 +3,17 @@ package com.example.service
 import android.content.Context
 import com.example.data.AiProvider
 import com.example.data.DiagnosticLogEntry
+import com.example.data.LocalAiUiState
 import com.example.data.LocalQualityRepository
 import com.example.data.LogLevel
 import com.example.data.SecureApiKeyStore
 import com.example.data.SessionRepository
 import com.example.data.TranslatorDatabase
+import com.example.engine.EmbeddedLlamaRuntime
 import com.example.engine.GeminiTranslatorEngine
+import com.example.engine.LocalAiTranslatorEngine
+import com.example.engine.LocalModelStorage
+import com.example.engine.LocalServerLlamaRuntime
 import com.example.engine.LocalTranslatorEngine
 import com.example.engine.OpenAiTranslatorEngine
 import com.example.engine.StandardTranslatorEngine
@@ -59,6 +64,76 @@ object AppRuntime {
     @Volatile
     private var localQualityRepository: LocalQualityRepository? = null
 
+    @Volatile
+    private var localModelStorage: LocalModelStorage? = null
+
+    @Volatile
+    private var embeddedLlamaRuntime: EmbeddedLlamaRuntime? = null
+
+    @Volatile
+    private var localServerLlamaRuntime: LocalServerLlamaRuntime? = null
+
+    @Volatile
+    private var localAiEngineInstance: LocalAiTranslatorEngine? = null
+
+    private val _localAiState = MutableStateFlow(LocalAiUiState())
+    val localAiState: StateFlow<LocalAiUiState> = _localAiState.asStateFlow()
+
+    fun updateLocalAiState(transform: (LocalAiUiState) -> LocalAiUiState) {
+        _localAiState.update(transform)
+    }
+
+    fun getLocalModelStorage(context: Context): LocalModelStorage {
+        return localModelStorage ?: synchronized(this) {
+            localModelStorage ?: LocalModelStorage(context.applicationContext).also {
+                localModelStorage = it
+            }
+        }
+    }
+
+    fun getLocalServerRuntime(context: Context): LocalServerLlamaRuntime {
+        val store = getApiKeyStore(context)
+        return localServerLlamaRuntime ?: synchronized(this) {
+            localServerLlamaRuntime ?: LocalServerLlamaRuntime(
+                serverUrlProvider = { store.getLocalAiServerUrl() }
+            ).also { localServerLlamaRuntime = it }
+        }
+    }
+
+    fun getEmbeddedLlamaRuntime(context: Context): EmbeddedLlamaRuntime {
+        val appCtx = context.applicationContext
+        val store = getApiKeyStore(appCtx)
+        val storage = getLocalModelStorage(appCtx)
+        return embeddedLlamaRuntime ?: synchronized(this) {
+            embeddedLlamaRuntime ?: EmbeddedLlamaRuntime(
+                context = appCtx,
+                modelPathProvider = { store.getLocalAiModelPath() },
+                ramProfileProvider = {
+                    _localAiState.value.ramProfile ?: storage.inspectDeviceRam()
+                },
+                onLoadedChanged = { loaded ->
+                    _localAiState.update { it.copy(isModelLoadedInMemory = loaded) }
+                }
+            ).also { embeddedLlamaRuntime = it }
+        }
+    }
+
+    fun getLocalAiEngine(context: Context): LocalAiTranslatorEngine {
+        val appCtx = context.applicationContext
+        val store = getApiKeyStore(appCtx)
+        return localAiEngineInstance ?: synchronized(this) {
+            localAiEngineInstance ?: LocalAiTranslatorEngine(
+                runModeProvider = { store.getLocalAiRunMode() },
+                embeddedRuntime = getEmbeddedLlamaRuntime(appCtx),
+                serverRuntime = getLocalServerRuntime(appCtx)
+            ).also { localAiEngineInstance = it }
+        }
+    }
+
+    fun releaseLocalAiRuntime() {
+        embeddedLlamaRuntime?.release()
+    }
+
     val translatorEngine: GeminiTranslatorEngine by lazy { GeminiTranslatorEngine() }
     val openAiEngine: OpenAiTranslatorEngine by lazy { OpenAiTranslatorEngine() }
     val standardEngine: StandardTranslatorEngine by lazy { StandardTranslatorEngine() }
@@ -101,11 +176,14 @@ object AppRuntime {
         )
     }
 
-    fun engineFor(provider: AiProvider): TranslatorApiEngine = when (provider) {
+    fun engineFor(provider: AiProvider, context: Context? = null): TranslatorApiEngine = when (provider) {
         AiProvider.GEMINI -> translatorEngine
         AiProvider.OPENAI -> openAiEngine
         AiProvider.STANDARD -> standardEngine
         AiProvider.LOCAL -> localEngine
+        AiProvider.LOCAL_AI -> localAiEngineInstance
+            ?: (context?.let { getLocalAiEngine(it) })
+            ?: error("LocalAiTranslatorEngine requires Context initialization")
     }
 
     fun defaultModelsFor(provider: AiProvider): List<String> = when (provider) {
@@ -113,6 +191,7 @@ object AppRuntime {
         AiProvider.OPENAI -> OpenAiTranslatorEngine.DEFAULT_MODEL_CHAIN
         AiProvider.STANDARD -> StandardTranslatorEngine.DEFAULT_ENGINE_CHAIN
         AiProvider.LOCAL -> LocalTranslatorEngine.DEFAULT_MODE_CHAIN
+        AiProvider.LOCAL_AI -> LocalAiTranslatorEngine.DEFAULT_MODE_CHAIN
     }
 
     private val _snapshot = MutableStateFlow(RuntimeTranslationSnapshot())

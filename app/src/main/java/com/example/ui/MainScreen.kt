@@ -182,6 +182,14 @@ fun MainScreen(viewModel: TranslatorViewModel) {
         }
     }
 
+    val localAiModelPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importLocalAiModel(uri)
+        }
+    }
+
     LaunchedEffect(Unit) {
         viewModel.messages.collect { message ->
             snackbarHostState.showSnackbar(message)
@@ -527,6 +535,16 @@ fun MainScreen(viewModel: TranslatorViewModel) {
             targetLanguageCode = uiState.currentLanguage.code,
             builtInRpgGlossaryEnabled = uiState.builtInRpgGlossaryEnabled,
             localModelState = uiState.localModelState,
+            localAiState = uiState.localAiState,
+            onLocalAiRunModeSelected = viewModel::setLocalAiRunMode,
+            onImportLocalAiModel = {
+                localAiModelPickerLauncher.launch(arrayOf("*/*"))
+            },
+            onCancelLocalAiImport = viewModel::cancelLocalAiImport,
+            onDeleteLocalAiModel = viewModel::deleteLocalAiModel,
+            onLocalAiServerUrlChanged = viewModel::updateLocalAiServerUrl,
+            onTestLocalAiServer = { url -> viewModel.testLocalAiServerConnection(url) },
+            onLocalAiQuickTest = viewModel::runLocalAiQuickTest,
             onLocalSourceLanguageSelected = viewModel::selectLocalSourceLanguage,
             onBuiltInGlossaryToggled = viewModel::setBuiltInRpgGlossaryEnabled,
             onDownloadLocalModel = { viewModel.downloadLocalModel(startAfter = false) },

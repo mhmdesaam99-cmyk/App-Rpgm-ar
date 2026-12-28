@@ -226,10 +226,44 @@ class SecureApiKeyStore(context: Context) {
     fun getLocalTmScope(): String =
         prefs.getString(KEY_LOCAL_TM_SCOPE, DEFAULT_LOCAL_TM_SCOPE).orEmpty().ifBlank { DEFAULT_LOCAL_TM_SCOPE }
 
+    fun getLocalAiRunMode(): LocalAiRunMode =
+        LocalAiRunMode.fromRaw(prefs.getString(KEY_LOCAL_AI_RUN_MODE, LocalAiRunMode.EMBEDDED.rawValue))
+
+    fun saveLocalAiRunMode(mode: LocalAiRunMode) {
+        prefs.edit()
+            .putString(KEY_LOCAL_AI_RUN_MODE, mode.rawValue)
+            .commit()
+    }
+
+    fun getLocalAiModelPath(): String? =
+        prefs.getString(KEY_LOCAL_AI_MODEL_PATH, null)?.takeIf { it.isNotBlank() }
+
+    fun saveLocalAiModelPath(path: String?) {
+        prefs.edit()
+            .apply {
+                if (path.isNullOrBlank()) remove(KEY_LOCAL_AI_MODEL_PATH)
+                else putString(KEY_LOCAL_AI_MODEL_PATH, path)
+            }
+            .commit()
+    }
+
+    fun getLocalAiServerUrl(): String =
+        prefs.getString(KEY_LOCAL_AI_SERVER_URL, LocalAiUiState.DEFAULT_LOCAL_AI_SERVER_URL)
+            .orEmpty()
+            .ifBlank { LocalAiUiState.DEFAULT_LOCAL_AI_SERVER_URL }
+
+    fun saveLocalAiServerUrl(url: String) {
+        val clean = url.trim().ifBlank { LocalAiUiState.DEFAULT_LOCAL_AI_SERVER_URL }
+        prefs.edit()
+            .putString(KEY_LOCAL_AI_SERVER_URL, clean)
+            .commit()
+    }
+
     private fun keyPrefsFor(provider: AiProvider): Pair<String, String> = when (provider) {
         AiProvider.GEMINI -> KEY_CIPHERTEXT to KEY_IV
         AiProvider.OPENAI -> KEY_OPENAI_CIPHERTEXT to KEY_OPENAI_IV
-        AiProvider.STANDARD, AiProvider.LOCAL -> error("Provider ${provider.rawValue} does not store an API key")
+        AiProvider.STANDARD, AiProvider.LOCAL, AiProvider.LOCAL_AI ->
+            error("Provider ${provider.rawValue} does not store an API key")
     }
 
     private fun modelPrefFor(provider: AiProvider): String = when (provider) {
@@ -237,6 +271,7 @@ class SecureApiKeyStore(context: Context) {
         AiProvider.OPENAI -> KEY_OPENAI_SELECTED_MODEL
         AiProvider.STANDARD -> KEY_STANDARD_SELECTED_MODEL
         AiProvider.LOCAL -> KEY_LOCAL_SELECTED_MODEL
+        AiProvider.LOCAL_AI -> KEY_LOCAL_AI_SELECTED_MODEL
     }
 
     private fun modelFallbackPrefFor(provider: AiProvider): String = when (provider) {
@@ -244,6 +279,7 @@ class SecureApiKeyStore(context: Context) {
         AiProvider.OPENAI -> KEY_OPENAI_MODEL_IS_FALLBACK
         AiProvider.STANDARD -> KEY_STANDARD_MODEL_IS_FALLBACK
         AiProvider.LOCAL -> KEY_LOCAL_MODEL_IS_FALLBACK
+        AiProvider.LOCAL_AI -> KEY_LOCAL_AI_MODEL_IS_FALLBACK
     }
 
     private fun autoModelPrefFor(provider: AiProvider): String = when (provider) {
@@ -251,6 +287,7 @@ class SecureApiKeyStore(context: Context) {
         AiProvider.OPENAI -> KEY_OPENAI_AUTO_MODEL_ENABLED
         AiProvider.STANDARD -> KEY_STANDARD_AUTO_MODEL_ENABLED
         AiProvider.LOCAL -> KEY_LOCAL_AUTO_MODEL_ENABLED
+        AiProvider.LOCAL_AI -> KEY_LOCAL_AI_AUTO_MODEL_ENABLED
     }
 
     private fun getOrCreateSecretKey(): SecretKey {
@@ -285,6 +322,7 @@ class SecureApiKeyStore(context: Context) {
         const val DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
         const val DEFAULT_STANDARD_MODEL = "google_translate"
         const val DEFAULT_LOCAL_MODEL = "local_mlkit"
+        const val DEFAULT_LOCAL_AI_MODEL = "local_ai_embedded"
         const val DEFAULT_LOCAL_SOURCE_LANG = "en"
         const val DEFAULT_BATCH_DELAY_MS = 1_000L
         const val DEFAULT_BATCH_SIZE = 20
@@ -317,6 +355,13 @@ class SecureApiKeyStore(context: Context) {
         private const val KEY_LOCAL_TM_SCOPE = "local_tm_scope"
         const val DEFAULT_LOCAL_TM_SCOPE = "global"
 
+        private const val KEY_LOCAL_AI_SELECTED_MODEL = "selected_local_ai_mode"
+        private const val KEY_LOCAL_AI_MODEL_IS_FALLBACK = "selected_local_ai_mode_fallback"
+        private const val KEY_LOCAL_AI_AUTO_MODEL_ENABLED = "local_ai_auto_mode_enabled"
+        private const val KEY_LOCAL_AI_RUN_MODE = "local_ai_run_mode"
+        private const val KEY_LOCAL_AI_MODEL_PATH = "local_ai_model_path"
+        private const val KEY_LOCAL_AI_SERVER_URL = "local_ai_server_url"
+
         private const val KEY_BATCH_DELAY_MS = "batch_delay_ms"
         private const val KEY_BATCH_SIZE = "batch_size"
         private const val KEY_SCRIPT_SETNAME_ENABLED = "script_setname_enabled"
@@ -328,6 +373,7 @@ class SecureApiKeyStore(context: Context) {
             AiProvider.OPENAI -> DEFAULT_OPENAI_MODEL
             AiProvider.STANDARD -> DEFAULT_STANDARD_MODEL
             AiProvider.LOCAL -> DEFAULT_LOCAL_MODEL
+            AiProvider.LOCAL_AI -> DEFAULT_LOCAL_AI_MODEL
         }
     }
 }

@@ -253,4 +253,38 @@
     <string name="review_unsaved_title">تجاهل التعديل غير المحفوظ؟</string>
     <string name="review_unsaved_body">لديك تعديل لم يُحفظ بعد. هل تريد الخروج دون حفظ؟</string>
     <string name="review_unsaved_discard">تجاهل والخروج</string>
+
+    <!-- AI محلي (GGUF Hy-MT2-1.8B) -->
+    <string name="api_key_badge_local_ai">AI محلي</string>
+    <string name="api_provider_status_local_ai">نموذج GGUF</string>
+    <string name="local_ai_card_title">AI محلي (Hy-MT2-1.8B · GGUF)</string>
+    <string name="local_ai_card_body">شغّل نموذج الترجمة الخاص بك أوفلاين بالكامل داخل الجهاز أو عبر خادم llama-server محلي دون الحاجة لمفتاح API.</string>
+    <string name="local_ai_scope_chip">النموذج وحده + حماية أكواد اللعبة فقط (بدون TM أو قاموس أو منقّح)</string>
+    <string name="local_ai_run_mode_label">طريقة التشغيل</string>
+    <string name="local_ai_mode_embedded_short">مدمج داخل الجهاز</string>
+    <string name="local_ai_mode_server_short">خادم محلي (Termux)</string>
+    <string name="local_ai_empty_model_hint">استورد ملف النموذج (.gguf) أو ملف (.zip) يحتوي على النموذج مثل models.zip — يُحفظ داخلياً بأمان دون صلاحيات تخزين واسعة.</string>
+    <string name="local_ai_import_button">استيراد نموذج (.gguf أو .zip)</string>
+    <string name="local_ai_replace_button">استبدال النموذج</string>
+    <string name="local_ai_delete_action">حذف</string>
+    <string name="local_ai_delete_confirm_title">حذف النموذج المحلي؟</string>
+    <string name="local_ai_delete_confirm_body_fmt">سيتم حذف %1$s (%2$s) من ذاكرة التطبيق لتحرير مساحة التخزين.</string>
+    <string name="local_ai_importing_title_fmt">جاري استيراد: %1$s</string>
+    <string name="local_ai_model_meta_fmt">الحجم: %1$s · المعمارية: %2$s · GGUF v%3$d</string>
+    <string name="local_ai_arch_warning_fmt">تنبيه: المعمارية (%1$s) غير مؤكدة في النسخة المدمجة؛ إذا تعذر التحميل استخدم وضع «خادم محلي (Termux)».</string>
+    <string name="local_ai_ram_title">الأداء التلقائي حسب الذاكرة (RAM)</string>
+    <string name="local_ai_ram_stats_fmt">المتاح %1$s من %2$s · %3$d خيوط · سياق %4$d توكن</string>
+    <string name="local_ai_low_ram_warning">الذاكرة المتاحة منخفضة — أغلق التطبيقات الأخرى قبل تشغيل نموذج 1.05GB أو استخدم وضع الخادم المحلي.</string>
+    <string name="local_ai_server_url_label">رابط الخادم المحلي (llama-server)</string>
+    <string name="local_ai_server_check_action">فحص الاتصال بالخادم</string>
+    <string name="local_ai_server_checking">جاري الفحص…</string>
+    <string name="local_ai_server_connected_fmt">متصل بنجاح — النموذج: %1$s</string>
+    <string name="local_ai_termux_hint">أمر التشغيل في Termux:</string>
+    <string name="local_ai_copy_cmd_action">نسخ</string>
+    <string name="local_ai_copy_cmd_desc">نسخ أمر تشغيل الخادم المحلي</string>
+    <string name="local_ai_command_copied">تم نسخ أمر تشغيل llama-server</string>
+    <string name="local_ai_quick_test_title">اختبار ترجمة سريع</string>
+    <string name="local_ai_quick_test_action">تجربة جملة</string>
+    <string name="local_ai_testing_label">جاري الاختبار…</string>
+    <string name="local_ai_activate_button">تفعيل AI محلي</string>
 </resources>

@@ -97,6 +97,7 @@ class TranslationForegroundService : Service() {
     override fun onDestroy() {
         activeJob?.cancel()
         serviceScope.cancel()
+        AppRuntime.releaseLocalAiRuntime()
         AppRuntime.updateSnapshot {
             it.copy(
                 isRunning = false,
@@ -113,6 +114,7 @@ class TranslationForegroundService : Service() {
     private fun handlePauseAndStop() {
         activeJob?.cancel()
         activeJob = null
+        AppRuntime.releaseLocalAiRuntime()
         AppRuntime.updateSnapshot {
             it.copy(
                 isRunning = false,
@@ -135,7 +137,7 @@ class TranslationForegroundService : Service() {
         AppRuntime.getLocalQualityRepository(applicationContext)
         val apiKeyStore = AppRuntime.getApiKeyStore(applicationContext)
         val provider = apiKeyStore.getActiveProvider()
-        val engine = AppRuntime.engineFor(provider)
+        val engine = AppRuntime.engineFor(provider, applicationContext)
 
         val apiKey = apiKeyStore.getApiKey(provider)
         if (provider.requiresApiKey && apiKey.isBlank()) {
@@ -165,10 +167,11 @@ class TranslationForegroundService : Service() {
                 val rankedResult = engine.fetchRankedModels(apiKey)
                 val discoveredChain = (rankedResult.models + engine.defaultModelChain).distinct()
                 val autoMode = apiKeyStore.isAutoModelEnabled(provider)
-                val primaryModel = if (autoMode) {
-                    rankedResult.models.firstOrNull() ?: SecureApiKeyStore.defaultModelFor(provider)
-                } else {
-                    apiKeyStore.getSelectedModel(provider)
+                val primaryModel = when {
+                    provider == AiProvider.LOCAL_AI ->
+                        com.example.engine.LocalAiTranslatorEngine.modelIdFor(apiKeyStore.getLocalAiRunMode())
+                    autoMode -> rankedResult.models.firstOrNull() ?: SecureApiKeyStore.defaultModelFor(provider)
+                    else -> apiKeyStore.getSelectedModel(provider)
                 }
                 val fallbackModels = discoveredChain.filter { it != primaryModel }
                 var activeModelId = primaryModel
@@ -187,6 +190,14 @@ class TranslationForegroundService : Service() {
                     LogLevel.INFO,
                     provider.shortBadge,
                     when {
+                        provider == AiProvider.LOCAL_AI -> {
+                            val mode = apiKeyStore.getLocalAiRunMode()
+                            if (mode == com.example.data.LocalAiRunMode.EMBEDDED) {
+                                "وضع AI محلي (مدمج داخل التطبيق) — النموذج وحده مع حماية أكواد RPG Maker فقط."
+                            } else {
+                                "وضع AI محلي (خادم محلي: ${apiKeyStore.getLocalAiServerUrl()}) — النموذج وحده مع حماية أكواد RPG Maker فقط."
+                            }
+                        }
                         provider == AiProvider.LOCAL ->
                             if (primaryModel == com.example.engine.LocalTranslatorEngine.MODE_DICT_ONLY) {
                                 "الوضع المحلي المستقل: المعجم المحلي فقط (بدون نت وبدون تحميل)."
@@ -215,9 +226,9 @@ class TranslationForegroundService : Service() {
                     hasJsonInQueue &&
                     targetLanguage == TargetLanguage.ARABIC
 
-                // Optional automatic Pre-Pass Auto-Glossary (AI + RPG Maker JSON only; never blocks .txt or non-AI!)
-                var glossary: List<GlossaryEntry> = repository.readGlossary()
-                if (glossary.isEmpty() && shouldBuildGlossary) {
+                // Optional automatic Pre-Pass Auto-Glossary (AI API + RPG Maker JSON only; never for LOCAL_AI/LOCAL/STANDARD/.txt!)
+                var glossary: List<GlossaryEntry> = if (provider == AiProvider.LOCAL_AI) emptyList() else repository.readGlossary()
+                if (provider != AiProvider.LOCAL_AI && glossary.isEmpty() && shouldBuildGlossary) {
                     val jsonCandidates = queue.filter { it.isJson && FileStatus.fromRaw(it.status) != FileStatus.ERROR }
                         .filter {
                             val base = RpgmJsonParser.normalizeBaseName(it.fileName)
@@ -261,6 +272,7 @@ class TranslationForegroundService : Service() {
                     }
                 } else if (glossary.isEmpty() && orderedQueue.isNotEmpty()) {
                     val skipReason = when {
+                        provider == AiProvider.LOCAL_AI -> "تخطي القاموس التلقائي وأدوات الجودة (AI محلي يعمل بالنموذج وحده مع حماية الأكواد فقط)."
                         provider == AiProvider.LOCAL -> "تخطي القاموس التلقائي (المترجم المحلي المستقل يعمل مباشرة بدون ذكاء اصطناعي خارجي)."
                         !provider.requiresApiKey -> "تخطي القاموس التلقائي (المترجم القياسي يعمل مباشرة بدون قاموس)."
                         !hasJsonInQueue -> "تخطي القاموس التلقائي لترجمة ملفات TXT مباشرة."
@@ -270,7 +282,7 @@ class TranslationForegroundService : Service() {
                     if (skipReason != null) {
                         AppRuntime.appendLog(LogLevel.INFO, "النظام", skipReason)
                     }
-                } else if (glossary.isNotEmpty()) {
+                } else if (provider != AiProvider.LOCAL_AI && glossary.isNotEmpty()) {
                     AppRuntime.appendLog(
                         LogLevel.INFO,
                         "قاموس المصطلحات",
@@ -369,7 +381,7 @@ class TranslationForegroundService : Service() {
         val targetLanguage = TargetLanguage.fromCode(meta?.targetLanguage ?: TargetLanguage.ARABIC.code)
         val includeScriptSetNames = apiKeyStore.isScriptSetNameEnabled()
         val enableProofreading = provider.requiresApiKey && apiKeyStore.isProofreadingEnabled()
-        val batchSize = apiKeyStore.getBatchSize()
+        val batchSize = if (provider == AiProvider.LOCAL_AI) 1 else apiKeyStore.getBatchSize()
 
         val entity = repository.getFileByPath(filePath) ?: return true
         val originalContent = repository.readOriginalText(entity.originalFileRef)
@@ -543,7 +555,7 @@ class TranslationForegroundService : Service() {
                     totalEntries = entries.size
                 )
 
-                if (batchIdx < batches.lastIndex) {
+                if (batchIdx < batches.lastIndex && provider != AiProvider.LOCAL_AI) {
                     val delayMs = apiKeyStore.getBatchDelayMs()
                     if (delayMs > 0L) {
                         delay(delayMs)

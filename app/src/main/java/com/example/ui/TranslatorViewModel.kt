@@ -14,6 +14,10 @@ import com.example.data.FileStatus
 import com.example.data.GlossaryEntry
 import com.example.data.ImportedFileOutcome
 import com.example.data.ImportedFilePayload
+import com.example.data.LocalAiImportState
+import com.example.data.LocalAiRunMode
+import com.example.data.LocalAiServerStatus
+import com.example.data.LocalAiUiState
 import com.example.data.LogLevel
 import com.example.data.ParseResult
 import com.example.data.PostRuleImportPreview
@@ -25,6 +29,7 @@ import com.example.data.TargetLanguage
 import com.example.data.TmOrigin
 import com.example.engine.GeminiTranslatorEngine
 import com.example.engine.GlossaryTxtParser
+import com.example.engine.LocalAiTranslatorEngine
 import com.example.engine.LocalModelState
 import com.example.engine.LocalTranslatorEngine
 import com.example.engine.PlainTextParser
@@ -36,6 +41,7 @@ import com.example.service.AppRuntime
 import com.example.service.TranslationForegroundService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -106,7 +112,8 @@ data class TranslatorUiState(
     val reviewItems: List<ReviewItem> = emptyList(),
     val reviewLoading: Boolean = false,
     val reviewError: String? = null,
-    val reviewUndoCount: Int = 0
+    val reviewUndoCount: Int = 0,
+    val localAiState: LocalAiUiState = LocalAiUiState()
 ) {
     val completedCount: Int
         get() = files.count { FileStatus.fromRaw(it.status) == FileStatus.COMPLETED }
@@ -177,8 +184,11 @@ class TranslatorViewModel(
     private val repository = AppRuntime.getRepository(appContext)
     private val localQualityRepo = AppRuntime.getLocalQualityRepository(appContext)
     private val apiKeyStore = AppRuntime.getApiKeyStore(appContext)
+    private val localModelStorage = AppRuntime.getLocalModelStorage(appContext)
     private val translatorEngine = AppRuntime.translatorEngine
 
+    private var localAiImportJob: Job? = null
+    private var localAiTestJob: Job? = null
     private val reviewUndoStack = ArrayDeque<ReviewEditUndoRecord>()
     private var reviewExpectedSha256: String? = null
 
@@ -216,8 +226,10 @@ class TranslatorViewModel(
     init {
         observeState()
         observeLocalQualityAssets()
+        observeLocalAiState()
         observeServiceMessages()
         refreshLocalModelStatus()
+        initLocalAiState()
     }
 
     private fun observeLocalQualityAssets() {
@@ -383,7 +395,7 @@ class TranslatorViewModel(
         val hasSelected = when (provider) {
             AiProvider.GEMINI -> hasGemini
             AiProvider.OPENAI -> hasOpenAi
-            AiProvider.STANDARD, AiProvider.LOCAL -> true
+            AiProvider.STANDARD, AiProvider.LOCAL, AiProvider.LOCAL_AI -> true
         }
         val selectedModel = apiKeyStore.getSelectedModel(provider)
         val autoMode = apiKeyStore.isAutoModelEnabled(provider)
@@ -414,6 +426,8 @@ class TranslatorViewModel(
         AppRuntime.appendLog(LogLevel.INFO, "النظام", "تم تبديل المزوّد إلى: ${provider.displayName}")
         if (provider == AiProvider.LOCAL) {
             refreshLocalModelStatus()
+        } else if (provider == AiProvider.LOCAL_AI) {
+            refreshLocalAiRamAndModel()
         }
     }
 
@@ -428,7 +442,7 @@ class TranslatorViewModel(
             val saved = when (provider) {
                 AiProvider.GEMINI -> hasGemini
                 AiProvider.OPENAI -> hasOpenAi
-                AiProvider.STANDARD, AiProvider.LOCAL -> true
+                AiProvider.STANDARD, AiProvider.LOCAL, AiProvider.LOCAL_AI -> true
             }
             val selectedModel = apiKeyStore.getSelectedModel(provider)
             val autoMode = apiKeyStore.isAutoModelEnabled(provider)
@@ -457,7 +471,10 @@ class TranslatorViewModel(
                     showApiKeySheet = false
                 )
             }
-            if (provider == AiProvider.LOCAL) {
+            if (provider == AiProvider.LOCAL_AI) {
+                val modeLabel = apiKeyStore.getLocalAiRunMode().arabicLabel
+                emitMessage("تم تفعيل AI محلي ($modeLabel)")
+            } else if (provider == AiProvider.LOCAL) {
                 emitMessage("تم تفعيل المترجم المحلي المستقل داخل التطبيق")
             } else if (!provider.requiresApiKey) {
                 emitMessage("تم تفعيل المترجم القياسي المجاني (بدون AI)")
@@ -483,7 +500,7 @@ class TranslatorViewModel(
         val activeHasKey = when (active) {
             AiProvider.GEMINI -> hasGemini
             AiProvider.OPENAI -> hasOpenAi
-            AiProvider.STANDARD, AiProvider.LOCAL -> true
+            AiProvider.STANDARD, AiProvider.LOCAL, AiProvider.LOCAL_AI -> true
         }
         _uiState.update {
             it.copy(
@@ -1044,6 +1061,9 @@ class TranslatorViewModel(
             checkLocalModelThenRun(retryFilePath = null)
             return
         }
+        if (provider == AiProvider.LOCAL_AI && !ensureLocalAiConfiguredBeforeRun()) {
+            return
+        }
         TranslationForegroundService.startAll(appContext)
     }
 
@@ -1060,6 +1080,9 @@ class TranslatorViewModel(
         }
         if (provider == AiProvider.LOCAL && needsLocalModelDownload()) {
             checkLocalModelThenRun(retryFilePath = filePath)
+            return
+        }
+        if (provider == AiProvider.LOCAL_AI && !ensureLocalAiConfiguredBeforeRun()) {
             return
         }
         TranslationForegroundService.retryFile(appContext, filePath)
@@ -1426,6 +1449,242 @@ class TranslatorViewModel(
                 emitMessage("تم التراجع عن آخر تعديل")
             }.onFailure { err ->
                 emitMessage(err.message ?: "تعذر التراجع.")
+            }
+        }
+    }
+
+    // --- AI محلي (GGUF Hy-MT2-1.8B) Actions ---
+
+    private fun observeLocalAiState() {
+        viewModelScope.launch {
+            AppRuntime.localAiState.collect { aiState ->
+                _uiState.update { it.copy(localAiState = aiState) }
+            }
+        }
+    }
+
+    private fun initLocalAiState() {
+        val runMode = apiKeyStore.getLocalAiRunMode()
+        val serverUrl = apiKeyStore.getLocalAiServerUrl()
+        val savedPath = apiKeyStore.getLocalAiModelPath()
+        AppRuntime.updateLocalAiState {
+            it.copy(
+                runMode = runMode,
+                serverUrl = serverUrl,
+                ramProfile = localModelStorage.inspectDeviceRam()
+            )
+        }
+        if (apiKeyStore.getActiveProvider() == AiProvider.LOCAL_AI) {
+            val modeModelId = LocalAiTranslatorEngine.modelIdFor(runMode)
+            apiKeyStore.saveSelectedModel(AiProvider.LOCAL_AI, modeModelId, isFallback = false)
+            AppRuntime.updateSnapshot { it.copy(selectedModel = modeModelId) }
+            _uiState.update { it.copy(selectedModel = modeModelId) }
+        }
+        if (!savedPath.isNullOrBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val info = localModelStorage.resolveStoredModel(savedPath)
+                if (info == null) {
+                    apiKeyStore.saveLocalAiModelPath(null)
+                }
+                AppRuntime.updateLocalAiState { it.copy(modelInfo = info) }
+            }
+        }
+    }
+
+    fun refreshLocalAiRamAndModel() {
+        val profile = localModelStorage.inspectDeviceRam()
+        val savedPath = apiKeyStore.getLocalAiModelPath()
+        AppRuntime.updateLocalAiState { it.copy(ramProfile = profile) }
+        if (!savedPath.isNullOrBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val info = localModelStorage.resolveStoredModel(savedPath)
+                if (info == null) {
+                    apiKeyStore.saveLocalAiModelPath(null)
+                }
+                AppRuntime.updateLocalAiState { it.copy(modelInfo = info) }
+            }
+        }
+    }
+
+    fun setLocalAiRunMode(mode: LocalAiRunMode) {
+        apiKeyStore.saveLocalAiRunMode(mode)
+        val modelId = LocalAiTranslatorEngine.modelIdFor(mode)
+        apiKeyStore.saveSelectedModel(AiProvider.LOCAL_AI, modelId, isFallback = false)
+        if (mode == LocalAiRunMode.LOCAL_SERVER) {
+            AppRuntime.releaseLocalAiRuntime()
+        }
+        AppRuntime.updateLocalAiState {
+            it.copy(
+                runMode = mode,
+                testResult = null,
+                testError = null
+            )
+        }
+        if (apiKeyStore.getActiveProvider() == AiProvider.LOCAL_AI) {
+            AppRuntime.updateSnapshot { it.copy(selectedModel = modelId) }
+            _uiState.update { it.copy(selectedModel = modelId) }
+        }
+    }
+
+    fun importLocalAiModel(uri: Uri) {
+        if (localAiImportJob?.isActive == true) return
+        AppRuntime.releaseLocalAiRuntime()
+        localAiImportJob = viewModelScope.launch {
+            AppRuntime.updateLocalAiState {
+                it.copy(
+                    importState = LocalAiImportState.Importing("جاري فحص الملف…", 0L, -1L),
+                    testResult = null,
+                    testError = null
+                )
+            }
+            try {
+                val result = localModelStorage.importModelFromUri(uri) { name, copied, total ->
+                    AppRuntime.updateLocalAiState {
+                        it.copy(importState = LocalAiImportState.Importing(name, copied, total))
+                    }
+                }
+                result.onSuccess { info ->
+                    apiKeyStore.saveLocalAiModelPath(info.absolutePath)
+                    AppRuntime.updateLocalAiState {
+                        it.copy(
+                            modelInfo = info,
+                            importState = LocalAiImportState.Idle,
+                            ramProfile = localModelStorage.inspectDeviceRam()
+                        )
+                    }
+                    AppRuntime.appendLog(
+                        LogLevel.INFO,
+                        "AI محلي",
+                        "تم استيراد النموذج ${info.fileName} (${info.sizeGbLabel} · معمارية: ${info.architecture})."
+                    )
+                    if (!info.isArchitectureKnownSupported) {
+                        emitMessage("تم الاستيراد — تنبيه: معمارية ${info.architecture} قد تحتاج وضع الخادم المحلي (Termux).")
+                    } else {
+                        emitMessage("تم استيراد النموذج ${info.fileName} بنجاح")
+                    }
+                }.onFailure { err ->
+                    val msg = err.message ?: "تعذر استيراد ملف النموذج."
+                    AppRuntime.updateLocalAiState {
+                        it.copy(importState = LocalAiImportState.Error(msg))
+                    }
+                    AppRuntime.appendLog(LogLevel.ERROR, "AI محلي", msg)
+                    emitMessage(msg)
+                }
+            } catch (_: CancellationException) {
+                AppRuntime.updateLocalAiState { it.copy(importState = LocalAiImportState.Idle) }
+                emitMessage("تم إلغاء استيراد النموذج.")
+            }
+        }
+    }
+
+    fun cancelLocalAiImport() {
+        localAiImportJob?.cancel()
+        localAiImportJob = null
+        AppRuntime.updateLocalAiState { it.copy(importState = LocalAiImportState.Idle) }
+    }
+
+    fun deleteLocalAiModel() {
+        localAiImportJob?.cancel()
+        AppRuntime.releaseLocalAiRuntime()
+        val existingPath = apiKeyStore.getLocalAiModelPath()
+        viewModelScope.launch(Dispatchers.IO) {
+            localModelStorage.deleteStoredModel(existingPath)
+            apiKeyStore.saveLocalAiModelPath(null)
+            AppRuntime.updateLocalAiState {
+                it.copy(
+                    modelInfo = null,
+                    importState = LocalAiImportState.Idle,
+                    isModelLoadedInMemory = false,
+                    testResult = null,
+                    testError = null
+                )
+            }
+            AppRuntime.appendLog(LogLevel.INFO, "AI محلي", "تم حذف ملف النموذج المحلي وتحرير مساحة التخزين.")
+            emitMessage("تم حذف ملف النموذج وتحرير المساحة.")
+        }
+    }
+
+    fun updateLocalAiServerUrl(rawUrl: String) {
+        apiKeyStore.saveLocalAiServerUrl(rawUrl)
+        AppRuntime.updateLocalAiState {
+            it.copy(
+                serverUrl = rawUrl,
+                serverStatus = LocalAiServerStatus.Unknown
+            )
+        }
+    }
+
+    fun testLocalAiServerConnection(rawUrl: String? = null) {
+        val urlToCheck = (rawUrl ?: apiKeyStore.getLocalAiServerUrl()).trim()
+        apiKeyStore.saveLocalAiServerUrl(urlToCheck)
+        AppRuntime.updateLocalAiState {
+            it.copy(
+                serverUrl = urlToCheck,
+                serverStatus = LocalAiServerStatus.Checking
+            )
+        }
+        viewModelScope.launch {
+            val status = AppRuntime.getLocalServerRuntime(appContext).checkHealth()
+            AppRuntime.updateLocalAiState { it.copy(serverStatus = status) }
+            when (status) {
+                is LocalAiServerStatus.Connected -> emitMessage("تم الاتصال بالخادم المحلي: ${status.modelName}")
+                is LocalAiServerStatus.Error -> emitMessage(status.message)
+                else -> Unit
+            }
+        }
+    }
+
+    fun runLocalAiQuickTest() {
+        if (localAiTestJob?.isActive == true) return
+        val targetLang = _uiState.value.currentLanguage
+        val sample = "Hello, brave hero! Welcome to our village."
+        AppRuntime.updateLocalAiState {
+            it.copy(isTesting = true, testResult = null, testError = null)
+        }
+        localAiTestJob = viewModelScope.launch {
+            val engine = AppRuntime.getLocalAiEngine(appContext)
+            val result = engine.testSampleTranslation(
+                sourceText = sample,
+                targetLanguage = targetLang,
+                onLog = { lvl, msg -> AppRuntime.appendLog(lvl, "AI محلي", msg) }
+            )
+            result.onSuccess { output ->
+                AppRuntime.updateLocalAiState {
+                    it.copy(isTesting = false, testResult = output, testError = null)
+                }
+            }.onFailure { err ->
+                val msg = err.message ?: "تعذر تنفيذ اختبار الترجمة."
+                AppRuntime.updateLocalAiState {
+                    it.copy(isTesting = false, testResult = null, testError = msg)
+                }
+            }
+        }
+    }
+
+    private fun ensureLocalAiConfiguredBeforeRun(): Boolean {
+        val mode = apiKeyStore.getLocalAiRunMode()
+        return when (mode) {
+            LocalAiRunMode.EMBEDDED -> {
+                val modelPath = apiKeyStore.getLocalAiModelPath()
+                val modelValid = !modelPath.isNullOrBlank() && java.io.File(modelPath).exists()
+                if (!modelValid) {
+                    _uiState.update { it.copy(showApiKeySheet = true) }
+                    emitMessage("يرجى استيراد ملف نموذج GGUF أو ZIP أولاً من إعدادات «AI محلي».")
+                    false
+                } else {
+                    true
+                }
+            }
+
+            LocalAiRunMode.LOCAL_SERVER -> {
+                val url = apiKeyStore.getLocalAiServerUrl().trim()
+                if (url.isBlank()) {
+                    _uiState.update { it.copy(showApiKeySheet = true) }
+                    emitMessage("يرجى إدخال رابط الخادم المحلي (llama-server) أولاً.")
+                    false
+                } else {
+                    true
+                }
             }
         }
     }
