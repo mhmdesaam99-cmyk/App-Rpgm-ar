@@ -306,8 +306,9 @@ class LocalServerLlamaRuntime(
         val response = try {
             TranslationPromptHelper.awaitCall(client.newCall(request))
         } catch (e: IOException) {
+            val detail = e.message?.take(140)?.let { " ($it)" }.orEmpty()
             throw FatalTranslationException(
-                "تعذر الاتصال بالخادم المحلي ($baseUrl). تأكد من تشغيل llama-server في Termux وأن الرابط صحيح."
+                "تعذر الاتصال بالخادم المحلي ($baseUrl)$detail. تأكد من تشغيل llama-server في Termux وأن الرابط صحيح."
             )
         }
 
@@ -337,19 +338,30 @@ class LocalServerLlamaRuntime(
                 val modelName = parseFirstModelName(modelsRes.body) ?: "llama-server"
                 return LocalAiServerStatus.Connected(baseUrl, modelName)
             }
+            if (modelsRes.code == 503) {
+                return LocalAiServerStatus.Error(
+                    "الخادم المحلي يعمل لكن النموذج لا يزال قيد التحميل (HTTP 503). انتظر لحظة ثم أعد الفحص."
+                )
+            }
 
             val healthReq = Request.Builder().url("$baseUrl/health").get().build()
             val healthRes = TranslationPromptHelper.awaitCall(healthClient.newCall(healthReq))
-            if (healthRes.code in 200..299) {
-                LocalAiServerStatus.Connected(baseUrl, "llama-server (جاهز)")
-            } else {
-                LocalAiServerStatus.Error(
-                    "الخادم المحلي استجاب برمز ${healthRes.code}. تأكد أن النموذج أنهى التحميل."
-                )
+            when {
+                healthRes.code in 200..299 ->
+                    LocalAiServerStatus.Connected(baseUrl, "llama-server (جاهز)")
+                healthRes.code == 503 ->
+                    LocalAiServerStatus.Error(
+                        "الخادم المحلي يعمل لكن النموذج لا يزال قيد التحميل (HTTP 503). انتظر لحظة ثم أعد الفحص."
+                    )
+                else ->
+                    LocalAiServerStatus.Error(
+                        "الخادم المحلي استجاب برمز ${healthRes.code}. تأكد أن النموذج أنهى التحميل."
+                    )
             }
-        } catch (_: IOException) {
+        } catch (e: IOException) {
+            val detail = e.message?.take(120)?.let { " ($it)" }.orEmpty()
             LocalAiServerStatus.Error(
-                "لا يمكن الوصول إلى $baseUrl — شغّل llama-server داخل Termux أولاً ثم أعد الفحص."
+                "لا يمكن الوصول إلى $baseUrl$detail — شغّل llama-server داخل Termux أولاً ثم أعد الفحص."
             )
         } catch (e: Exception) {
             LocalAiServerStatus.Error("فشل فحص الخادم المحلي: ${e.message ?: "خطأ غير معروف"}")

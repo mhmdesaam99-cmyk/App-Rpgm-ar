@@ -104,6 +104,7 @@ class LocalAiTranslatorEngine(
 
         val translated = mutableMapOf<Int, String>()
         val keptOriginalIds = mutableSetOf<Int>()
+        val escapeMismatchIds = mutableSetOf<Int>()
 
         for (entry in batch) {
             val original = entry.text
@@ -118,7 +119,7 @@ class LocalAiTranslatorEngine(
                 continue
             }
 
-            val resultText = translateSingleEntryProtected(
+            val outcome = translateSingleEntryProtected(
                 runtime = runtime,
                 original = original,
                 targetLanguage = targetLanguage,
@@ -127,19 +128,31 @@ class LocalAiTranslatorEngine(
                 onLog = onLog
             )
 
-            if (resultText == null) {
-                translated[entry.id] = original
-                keptOriginalIds.add(entry.id)
-            } else {
-                translated[entry.id] = resultText
+            when (outcome) {
+                is EntryOutcome.Success -> translated[entry.id] = outcome.text
+                EntryOutcome.EscapeMismatch -> {
+                    translated[entry.id] = original
+                    keptOriginalIds.add(entry.id)
+                    escapeMismatchIds.add(entry.id)
+                }
+                EntryOutcome.TransientError -> {
+                    translated[entry.id] = original
+                    keptOriginalIds.add(entry.id)
+                }
             }
         }
 
         return BatchTranslationResult(
             translated = translated,
             keptOriginalIds = keptOriginalIds,
-            escapeMismatchIds = keptOriginalIds
+            escapeMismatchIds = escapeMismatchIds
         )
+    }
+
+    private sealed interface EntryOutcome {
+        data class Success(val text: String) : EntryOutcome
+        data object EscapeMismatch : EntryOutcome
+        data object TransientError : EntryOutcome
     }
 
     private suspend fun translateSingleEntryProtected(
@@ -149,7 +162,7 @@ class LocalAiTranslatorEngine(
         validateEscapeCodes: Boolean,
         entryId: Int,
         onLog: (LogLevel, String) -> Unit
-    ): String? {
+    ): EntryOutcome {
         // Strictly pass EMPTY glossary — AI محلي runs model alone + escape-code protection only
         val hasCodes = EscapeCodeMasker.hasControlCodes(original)
         val estimatedMaxTokens = (original.length * 3).coerceIn(96, 768)
@@ -170,7 +183,7 @@ class LocalAiTranslatorEngine(
             throw e
         } catch (e: Exception) {
             onLog(LogLevel.WARN, "تخطي السطر #$entryId مؤقتاً وإبقاؤه أصلياً: ${e.message}")
-            return null
+            return EntryOutcome.TransientError
         }
 
         if (rawAttempt1.isNotBlank()) {
@@ -185,7 +198,7 @@ class LocalAiTranslatorEngine(
                 !EscapeCodeMasker.hasUnrestoredSafeTokens(candidate1) &&
                 (!validateEscapeCodes || EscapeCodeValidator.validate(original, candidate1).isValid)
             ) {
-                return candidate1
+                return EntryOutcome.Success(candidate1)
             }
         }
 
@@ -204,7 +217,7 @@ class LocalAiTranslatorEngine(
             if (rawAttempt2.isNotBlank() &&
                 EscapeCodeValidator.validate(original, rawAttempt2).isValid
             ) {
-                return rawAttempt2
+                return EntryOutcome.Success(rawAttempt2)
             }
         }
 
@@ -212,7 +225,7 @@ class LocalAiTranslatorEngine(
             LogLevel.WARN,
             "أُبقي السطر #$entryId أصلياً لحماية رموز التحكم بعد تعذر تطابقها من النموذج."
         )
-        return null
+        return EntryOutcome.EscapeMismatch
     }
 
     private fun hasTranslatableLetters(text: String): Boolean {

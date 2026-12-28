@@ -265,7 +265,13 @@ class LocalTranslatorEngine(
             )
             try {
                 val conditions = DownloadConditions.Builder().build()
-                awaitTask(translator.downloadModelIfNeeded(conditions))
+                val ok = withTimeoutOrNull(MLKIT_DOWNLOAD_TIMEOUT_MS) {
+                    awaitTask(translator.downloadModelIfNeeded(conditions))
+                    true
+                } ?: false
+                if (!ok) {
+                    throw IllegalStateException("انتهت مهلة تحميل حزمة اللغة من خدمات Google Play")
+                }
                 onLog(LogLevel.INFO, "تم تحميل حزمة اللغة المحلية بنجاح — ستعمل الآن بدون إنترنت.")
             } catch (e: CancellationException) {
                 throw e
@@ -676,6 +682,7 @@ class LocalTranslatorEngine(
     companion object {
         private const val TAG = "LocalTranslatorEngine"
         private const val MLKIT_CALL_TIMEOUT_MS = 12_000L
+        private const val MLKIT_DOWNLOAD_TIMEOUT_MS = 90_000L
 
         const val MODE_MLKIT = "local_mlkit"
         const val MODE_DICT_ONLY = "local_dict_only"
