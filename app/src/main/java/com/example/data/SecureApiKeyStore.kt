@@ -241,7 +241,7 @@ class SecureApiKeyStore(context: Context) {
         hideFlowAndWait = prefs.getBoolean(KEY_FILTER_HIDE_FLOW_WAIT, true),
         hideSpeakerTags = prefs.getBoolean(KEY_FILTER_HIDE_SPEAKER_TAGS, true),
         hidePluginAndPlaceholders = prefs.getBoolean(KEY_FILTER_HIDE_PLUGINS, true),
-        hideNewlineEscapes = prefs.getBoolean(KEY_FILTER_HIDE_NEWLINES, true)
+        hideNewlineEscapes = prefs.getBoolean(KEY_FILTER_HIDE_NEWLINES, false)
     )
 
     fun saveExtractionFilter(config: ExtractionFilterConfig) {

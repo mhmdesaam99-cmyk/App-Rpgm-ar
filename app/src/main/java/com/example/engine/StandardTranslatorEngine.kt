@@ -97,10 +97,18 @@ class StandardTranslatorEngine(
         val maskedItems = batch.map {
             it to EscapeCodeMasker.maskWithFilterAndGlossary(it.text, activeFilter, glossary)
         }
+        val outboundItems = maskedItems.filter { it.second.text.isNotBlank() }
         val translated = linkedMapOf<Int, String>()
         val keptOriginal = linkedSetOf<Int>()
         val escapeMismatchIds = linkedSetOf<Int>()
         var lastError: Exception? = null
+
+        if (outboundItems.isEmpty()) {
+            for ((entry, masked) in maskedItems) {
+                translated[entry.id] = masked.fixedPrefix + masked.fixedSuffix
+            }
+            return BatchTranslationResult(translated, keptOriginal)
+        }
 
         for ((idx, engineId) in engineChain.withIndex()) {
             if (idx > 0) {
@@ -110,26 +118,39 @@ class StandardTranslatorEngine(
             }
             try {
                 val rawMap = when (engineId) {
-                    ENGINE_GOOGLE -> translateViaGoogle(targetLanguage, maskedItems, onLog)
-                    ENGINE_BING -> translateViaBing(targetLanguage, maskedItems)
-                    ENGINE_MYMEMORY -> translateViaMyMemory(targetLanguage, maskedItems)
-                    ENGINE_LINGVA -> translateViaLingva(targetLanguage, maskedItems)
+                    ENGINE_GOOGLE -> translateViaGoogle(targetLanguage, outboundItems, onLog)
+                    ENGINE_BING -> translateViaBing(targetLanguage, outboundItems)
+                    ENGINE_MYMEMORY -> translateViaMyMemory(targetLanguage, outboundItems)
+                    ENGINE_LINGVA -> translateViaLingva(targetLanguage, outboundItems)
                     else -> continue
                 }
 
                 for ((entry, masked) in maskedItems) {
+                    if (masked.text.isBlank()) {
+                        translated[entry.id] = masked.fixedPrefix + masked.fixedSuffix
+                        continue
+                    }
                     val rawTranslated = rawMap[entry.id]
                     if (rawTranslated.isNullOrBlank()) {
                         translated[entry.id] = entry.text
                         keptOriginal.add(entry.id)
                         continue
                     }
-                    val restored = EscapeCodeMasker.unmaskWithFilter(
+                    val unmasked = EscapeCodeMasker.unmaskWithFilter(
                         translated = rawTranslated,
-                        tokens = masked.tokens,
+                        masked = masked,
                         pattern = activeFilter.inlinePattern
-                    ).text
-                    if (validateEscapeCodes && !EscapeCodeValidator.validate(entry.text, restored).isValid) {
+                    )
+                    val restored = unmasked.text
+                    if (!unmasked.isClean) {
+                        onLog(
+                            LogLevel.WARN,
+                            "تعذر استعادة أحد الرموز المخفية في السطر #${entry.id} عبر ${displayLabelFor(engineId)} — أُبقي النص الأصلي لحماية اللعبة."
+                        )
+                        translated[entry.id] = entry.text
+                        keptOriginal.add(entry.id)
+                        escapeMismatchIds.add(entry.id)
+                    } else if (validateEscapeCodes && !EscapeCodeValidator.validate(entry.text, restored).isValid) {
                         val check = EscapeCodeValidator.validate(entry.text, restored)
                         onLog(
                             LogLevel.WARN,

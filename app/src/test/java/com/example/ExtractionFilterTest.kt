@@ -35,17 +35,17 @@ class ExtractionFilterTest {
         )
 
         val masked = EscapeCodeMasker.maskWithFilter(input, onlyColorsAndVars)
+        assertEquals("""\c[18]""", masked.fixedPrefix)
         assertFalse(masked.text.contains("""\c[18]"""))
         assertFalse(masked.text.contains("""\n[1]"""))
         assertTrue(masked.text.contains("""\n<Guard>"""))
         assertTrue(masked.text.contains("""\!"""))
         assertTrue(masked.text.contains("%1"))
         assertTrue(masked.text.contains("QX0XQ"))
-        assertTrue(masked.text.contains("QX1XQ"))
 
         val unmasked = EscapeCodeMasker.unmaskWithFilter(
             translated = masked.text.replace("Wait", "انتظر"),
-            tokens = masked.tokens,
+            masked = masked,
             pattern = onlyColorsAndVars.inlinePattern
         )
         assertTrue(unmasked.isClean)
@@ -65,13 +65,13 @@ class ExtractionFilterTest {
         val input = """\c[18]\n[1] took the Sword."""
         val masked = EscapeCodeMasker.maskWithFilterAndGlossary(input, filter, glossary)
 
+        assertEquals("""\c[18]""", masked.fixedPrefix)
         assertTrue(masked.text.contains("@@0@@"))
         assertTrue(masked.text.contains("@@1@@"))
-        assertTrue(masked.text.contains("@@2@@"))
         assertFalse(masked.text.contains("Sword"))
 
         val simulated = masked.text.replace("took the", "أخذ")
-        val restored = EscapeCodeMasker.unmaskWithFilter(simulated, masked.tokens, filter.inlinePattern)
+        val restored = EscapeCodeMasker.unmaskWithFilter(simulated, masked, filter.inlinePattern)
         assertTrue(restored.isClean)
         assertEquals("""\c[18]\n[1] أخذ السيف.""", restored.text)
         assertTrue(EscapeCodeValidator.validate(input, restored.text).isValid)
@@ -123,5 +123,159 @@ class ExtractionFilterTest {
         )
         store.saveExtractionFilter(custom)
         assertEquals(custom, store.getExtractionFilter())
+    }
+
+    @Test
+    fun defaultConfig_preservesRealNewlinesInDialogueBlocks() {
+        val defaults = ExtractionFilterConfig()
+        assertFalse(defaults.hideNewlineEscapes)
+        val input = "First line.\nSecond line."
+        val masked = EscapeCodeMasker.maskWithFilter(input, defaults)
+        assertEquals(input, masked.text)
+        assertTrue(masked.tokens.isEmpty())
+    }
+
+    @Test
+    fun uncheckingNamesAndVars_doesNotGetSwallowedByPlugins() {
+        val input = """\n[1] \v[2] \p[3] \BST[1,foo] <color=red>Hi</color> %1"""
+        val filter = ExtractionFilterConfig(
+            hideNamesAndVars = false,
+            hideColorsAndStyles = false,
+            hideSpeakerTags = false,
+            hideFlowAndWait = false,
+            hideNewlineEscapes = false,
+            hidePluginAndPlaceholders = true
+        )
+        val masked = EscapeCodeMasker.maskWithFilter(input, filter)
+        assertTrue(masked.text.contains("""\n[1]"""))
+        assertTrue(masked.text.contains("""\v[2]"""))
+        assertTrue(masked.text.contains("""\p[3]"""))
+        assertFalse(masked.text.contains("""\BST[1,foo]"""))
+        assertFalse(masked.text.contains("<color=red>"))
+        assertFalse(masked.text.contains("</color>"))
+        assertFalse(masked.text.contains("%1"))
+        val unmasked = EscapeCodeMasker.unmaskWithFilter(masked.text, masked, filter.inlinePattern)
+        assertTrue(unmasked.isClean)
+        assertEquals(input, unmasked.text)
+    }
+
+    @Test
+    fun uncheckingColorsAndStyles_doesNotGetSwallowedByPlugins_butNewpluginDoes() {
+        val input = """\c[18] \i[5] \ii[2] \IA[1] \is[1] \m[3] \newplugin[1]"""
+        val filter = ExtractionFilterConfig(
+            hideNamesAndVars = false,
+            hideColorsAndStyles = false,
+            hideSpeakerTags = false,
+            hideFlowAndWait = false,
+            hideNewlineEscapes = false,
+            hidePluginAndPlaceholders = true
+        )
+        val masked = EscapeCodeMasker.maskWithFilter(input, filter)
+        assertTrue(masked.text.contains("""\c[18]"""))
+        assertTrue(masked.text.contains("""\i[5]"""))
+        assertTrue(masked.text.contains("""\ii[2]"""))
+        assertTrue(masked.text.contains("""\IA[1]"""))
+        assertTrue(masked.text.contains("""\is[1]"""))
+        assertTrue(masked.text.contains("""\m[3]"""))
+        assertFalse(masked.text.contains("""\newplugin[1]"""))
+        val unmasked = EscapeCodeMasker.unmaskWithFilter(masked.text, masked, filter.inlinePattern)
+        assertTrue(unmasked.isClean)
+        assertEquals(input, unmasked.text)
+    }
+
+    @Test
+    fun uncheckingSpeakerTags_doesNotGetSwallowedByPlugins() {
+        val input = """\n<Guard> \nd<Soldier> \nt<King> <color=gold>Hey</color>"""
+        val filter = ExtractionFilterConfig(
+            hideNamesAndVars = false,
+            hideColorsAndStyles = false,
+            hideSpeakerTags = false,
+            hideFlowAndWait = false,
+            hideNewlineEscapes = false,
+            hidePluginAndPlaceholders = true
+        )
+        val masked = EscapeCodeMasker.maskWithFilter(input, filter)
+        assertTrue(masked.text.contains("""\n<Guard>"""))
+        assertTrue(masked.text.contains("""\nd<Soldier>"""))
+        assertTrue(masked.text.contains("""\nt<King>"""))
+        assertFalse(masked.text.contains("<color=gold>"))
+        assertFalse(masked.text.contains("</color>"))
+        val unmasked = EscapeCodeMasker.unmaskWithFilter(masked.text, masked, filter.inlinePattern)
+        assertTrue(unmasked.isClean)
+        assertEquals(input, unmasked.text)
+    }
+
+    @Test
+    fun filterGlossaryForBatch_matchesActorEscapeKeysFromOriginalEntriesWhenLargeGlossary() {
+        val glossary = buildList {
+            add(GlossaryEntry("""\n[1]""", "Hero", "البطل"))
+            repeat(150) { i ->
+                add(GlossaryEntry("term_$i", "term_$i", "مصطلح_$i"))
+            }
+        }
+        val originalBatch = listOf(
+            com.example.data.ExtractedEntry(id = 1, text = """\n[1] said hello!""", path = emptyList())
+        )
+        val filtered = com.example.engine.TranslationPromptHelper.filterGlossaryForBatch(glossary, originalBatch)
+        assertEquals(1, filtered.size)
+        assertEquals("""\n[1]""", filtered.first().key)
+    }
+
+    @Test
+    fun pureTagOnly_skipsHtmlPluginOnlyLinesEvenWhenHideTagsDisabled() {
+        val filter = ExtractionFilterConfig(hideTags = false)
+        assertTrue(filter.isPureTagOnly("<color=red></color>"))
+        assertTrue(filter.isPureTagOnly("""\c[18]\n[1]"""))
+        assertFalse(filter.isPureTagOnly("<color=red>Hello</color>"))
+    }
+
+    @Test
+    fun realGameLine_leadingSpeakerAndColorHeldOutsideTranslatorAndRestoredVerbatim() {
+        val input = """\n<\n[9]>I'm still here you know?"""
+        val filter = ExtractionFilterConfig()
+        val masked = EscapeCodeMasker.maskWithFilter(input, filter)
+
+        assertEquals("""\n<\n[9]>""", masked.fixedPrefix)
+        assertEquals("I'm still here you know?", masked.text)
+        assertTrue(masked.tokens.isEmpty())
+
+        val unmasked = EscapeCodeMasker.unmaskWithFilter("ما زلت هنا كما تعلم؟", masked, filter.inlinePattern)
+        assertTrue(unmasked.isClean)
+        assertEquals("""\n<\n[9]>ما زلت هنا كما تعلم؟""", unmasked.text)
+        assertTrue(EscapeCodeValidator.validate(input, unmasked.text).isValid)
+    }
+
+    @Test
+    fun realGameLine_inlineTokenAdjacentToApostropheIsPaddedThenRestoredWithoutExtraSpace() {
+        val input = """\n<\n[1]>That's it... I just give the horse some of \n[17]'s \ii[4]."""
+        val filter = ExtractionFilterConfig()
+        val masked = EscapeCodeMasker.maskWithFilter(input, filter)
+
+        assertEquals("""\n<\n[1]>""", masked.fixedPrefix)
+        assertTrue(masked.text.contains("QX0XQ 's QX1XQ."))
+        assertFalse(masked.text.contains("QX0XQ's"))
+
+        val unmasked = EscapeCodeMasker.unmaskWithFilter(
+            masked.text.replace("That's it...", "هذا هو..."),
+            masked,
+            filter.inlinePattern
+        )
+        assertTrue(unmasked.isClean)
+        assertEquals("""\n<\n[1]>هذا هو... I just give the horse some of \n[17]'s \ii[4].""", unmasked.text)
+        assertTrue(EscapeCodeValidator.validate(input, unmasked.text).isValid)
+    }
+
+    @Test
+    fun reviewDisplay_hidesTagsWhenEnabledAndIsolatesLtrWhenShown() {
+        val text = """\n<\n[1]>\c[1]ماذا... لقد فقدت المفتاح...\|"""
+        val filter = ExtractionFilterConfig()
+
+        val hidden = EscapeCodeMasker.formatForReviewDisplay(text, hideTags = true, filter = filter)
+        assertEquals("ماذا... لقد فقدت المفتاح...", hidden)
+
+        val shown = EscapeCodeMasker.formatForReviewDisplay(text, hideTags = false, filter = filter)
+        assertTrue(shown.contains("\u2066\\n<\\n[1]>\u2069"))
+        assertTrue(shown.contains("\u2066\\c[1]\u2069"))
+        assertTrue(shown.contains("\u2066\\|\u2069"))
     }
 }

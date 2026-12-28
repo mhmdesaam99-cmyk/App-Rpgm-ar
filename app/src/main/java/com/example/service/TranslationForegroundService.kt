@@ -532,73 +532,71 @@ class TranslationForegroundService : Service() {
                     emptyMap()
                 }
                 val outboundBatch = if (maskExternally) {
-                    batch.map { entry ->
+                    batch.mapNotNull { entry ->
                         val masked = masksById[entry.id]
-                        if (masked != null) entry.copy(text = masked.text) else entry
+                        if (masked != null && masked.text.isBlank()) null
+                        else if (masked != null) entry.copy(text = masked.text) else entry
                     }
                 } else {
                     batch
                 }
 
-                val result = engine.translateBatchWithFallback(
-                    apiKey = apiKey,
-                    targetLanguage = targetLanguage,
-                    batch = outboundBatch,
-                    modelId = currentModel,
-                    fallbackModels = fallbackModels.filter { it != currentModel },
-                    glossary = glossary,
-                    validateEscapeCodes = !maskExternally,
-                    onSplittingStatus = { splitting ->
-                        AppRuntime.updateSnapshot { it.copy(isSplittingFallback = splitting) }
-                    },
-                    onRateLimitWaitSeconds = { waitSec ->
-                        AppRuntime.updateSnapshot { it.copy(rateLimitWaitSeconds = waitSec) }
-                        AppRuntime.emitMessage(getString(R.string.rate_limit_retrying_fmt, waitSec))
-                    },
-                    onModelSwitched = { nextModel ->
-                        currentModel = nextModel
-                        onModelSwitched(nextModel)
-                    },
-                    onLog = { lvl, msg -> AppRuntime.appendLog(lvl, entity.fileName, msg) }
-                )
-                AppRuntime.updateSnapshot { it.copy(rateLimitWaitSeconds = null) }
-
-                // Optional fast second-pass Arabic proofreading on clean translated entries
-                val proofreadMap = if (enableProofreading && targetLanguage == TargetLanguage.ARABIC) {
-                    val cleanEntries = outboundBatch.filter { it.id !in result.keptOriginalIds }
-                    if (cleanEntries.isNotEmpty()) {
-                        AppRuntime.updateSnapshot { it.copy(isProofreading = true) }
-                        val proofed = engine.proofreadBatch(
-                            apiKey = apiKey,
-                            targetLanguage = targetLanguage,
-                            items = cleanEntries,
-                            draftTranslations = result.translated,
-                            glossary = glossary,
-                            modelChain = listOf(currentModel) + fallbackModels.filter { it != currentModel },
-                            onLog = { lvl, msg -> AppRuntime.appendLog(lvl, "${entity.fileName} (تدقيق)", msg) }
-                        )
-                        AppRuntime.updateSnapshot { it.copy(isProofreading = false) }
-                        proofed
-                    } else {
-                        result.translated
-                    }
+                val outboundGlossary = if (maskExternally) {
+                    com.example.engine.TranslationPromptHelper.filterGlossaryForBatch(glossary, batch)
                 } else {
-                    result.translated
+                    glossary
                 }
 
+                val result = if (outboundBatch.isEmpty()) {
+                    com.example.engine.BatchTranslationResult(
+                        translated = batch.associate { it.id to it.text },
+                        keptOriginalIds = emptySet()
+                    )
+                } else {
+                    engine.translateBatchWithFallback(
+                        apiKey = apiKey,
+                        targetLanguage = targetLanguage,
+                        batch = outboundBatch,
+                        modelId = currentModel,
+                        fallbackModels = fallbackModels.filter { it != currentModel },
+                        glossary = outboundGlossary,
+                        validateEscapeCodes = !maskExternally,
+                        onSplittingStatus = { splitting ->
+                            AppRuntime.updateSnapshot { it.copy(isSplittingFallback = splitting) }
+                        },
+                        onRateLimitWaitSeconds = { waitSec ->
+                            AppRuntime.updateSnapshot { it.copy(rateLimitWaitSeconds = waitSec) }
+                            AppRuntime.emitMessage(getString(R.string.rate_limit_retrying_fmt, waitSec))
+                        },
+                        onModelSwitched = { nextModel ->
+                            currentModel = nextModel
+                            onModelSwitched(nextModel)
+                        },
+                        onLog = { lvl, msg -> AppRuntime.appendLog(lvl, entity.fileName, msg) }
+                    )
+                }
+                AppRuntime.updateSnapshot { it.copy(rateLimitWaitSeconds = null) }
+
+                // Restore masked tags & validate BEFORE proofreading so the proofreader sees real
+                // RPG Maker codes (matching its prompt) rather than QX0XQ / @@0@@ placeholders.
                 val extraWarningRepIds = mutableSetOf<Int>()
-                val finalBatchMap = if (maskExternally) {
+                val unmaskedDraftMap = if (maskExternally) {
                     buildMap<Int, String> {
-                        for ((repId, translatedText) in proofreadMap) {
-                            val origEntry = originalById[repId]
+                        for (origEntry in batch) {
+                            val repId = origEntry.id
                             val mask = masksById[repId]
-                            if (origEntry == null || mask == null || repId in result.keptOriginalIds) {
-                                put(repId, origEntry?.text ?: translatedText)
+                            if (mask != null && mask.text.isBlank()) {
+                                put(repId, mask.fixedPrefix + mask.fixedSuffix)
+                                continue
+                            }
+                            val translatedText = result.translated[repId]
+                            if (translatedText == null || mask == null || repId in result.keptOriginalIds) {
+                                put(repId, origEntry.text)
                                 continue
                             }
                             val unmasked = com.example.engine.EscapeCodeMasker.unmaskWithFilter(
                                 translated = translatedText,
-                                tokens = mask.tokens,
+                                masked = mask,
                                 pattern = extractionFilter.inlinePattern
                             )
                             val candidate = extractionFilter.formatTextSafely(unmasked.text)
@@ -618,7 +616,51 @@ class TranslationForegroundService : Service() {
                             }
                         }
                     }
-                } else if (extractionFilter.fixLineFormatting) {
+                } else {
+                    result.translated
+                }
+
+                // Optional fast second-pass Arabic proofreading on clean translated entries
+                val proofreadMap = if (enableProofreading && targetLanguage == TargetLanguage.ARABIC) {
+                    val skippedIds = result.keptOriginalIds + extraWarningRepIds
+                    val cleanEntries = batch.filter { it.id !in skippedIds }
+                    if (cleanEntries.isNotEmpty()) {
+                        AppRuntime.updateSnapshot { it.copy(isProofreading = true) }
+                        val proofed = engine.proofreadBatch(
+                            apiKey = apiKey,
+                            targetLanguage = targetLanguage,
+                            items = cleanEntries,
+                            draftTranslations = unmaskedDraftMap,
+                            glossary = outboundGlossary,
+                            modelChain = listOf(currentModel) + fallbackModels.filter { it != currentModel },
+                            onLog = { lvl, msg -> AppRuntime.appendLog(lvl, "${entity.fileName} (تدقيق)", msg) }
+                        )
+                        AppRuntime.updateSnapshot { it.copy(isProofreading = false) }
+                        if (maskExternally) {
+                            proofed.mapValues { (repId, text) ->
+                                val origEntry = originalById[repId]
+                                val fallbackValid = unmaskedDraftMap[repId] ?: origEntry?.text ?: text
+                                if (origEntry == null || repId in skippedIds) {
+                                    fallbackValid
+                                } else {
+                                    val candidate = extractionFilter.formatTextSafely(text)
+                                    val valid = com.example.engine.EscapeCodeValidator
+                                        .validate(origEntry.text, candidate)
+                                        .isValid && !com.example.engine.EscapeCodeMasker.hasUnrestoredSafeTokens(candidate)
+                                    if (valid) candidate else fallbackValid
+                                }
+                            }
+                        } else {
+                            proofed
+                        }
+                    } else {
+                        unmaskedDraftMap
+                    }
+                } else {
+                    unmaskedDraftMap
+                }
+
+                val finalBatchMap = if (!maskExternally && extractionFilter.fixLineFormatting) {
                     proofreadMap.mapValues { (repId, text) ->
                         if (repId in result.keptOriginalIds) text else extractionFilter.formatTextSafely(text)
                     }

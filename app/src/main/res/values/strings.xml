@@ -361,4 +361,9 @@
     <string name="extract_filter_scripts_desc">تنبيه: يخص أسماء .setName(...) داخل أوامر السكربت فقط — اتركه متوقفاً إن لم تكن بحاجته.</string>
     <string name="extract_filter_reset">إعادة الافتراضي</string>
     <string name="extract_filter_step_hint">1. اضبط الفلتر أدناه ثم 2. اختر مجلد data أو ملف ZIP</string>
+    <string name="workspace_filter_action">الفلتر</string>
+    <string name="extract_filter_preview_protected_fmt">محمي خارج الترجمة: %1$s</string>
+    <string name="extract_filter_preview_sent_label">يُرسل للمترجم:</string>
+    <string name="review_hide_tags_chip">إخفاء الرموز</string>
+    <string name="review_hide_tags_note">الرموز مخفية للعرض فقط وتبقى محفوظة بالكامل داخل ملف اللعبة.</string>
 </resources>

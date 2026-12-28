@@ -522,13 +522,19 @@ class LocalTranslatorEngine(
         val activeFilter = extractionFilterProvider()
         val masked = EscapeCodeMasker.maskWithFilterAndGlossary(original, activeFilter, safeGlossary)
 
-        // Case A: zero control codes and zero user glossary matches → send raw clean text
+        // Pure tag line after holding aside leading/trailing active tags → return verbatim
+        if (masked.text.isBlank()) {
+            return NeuralLineOutcome.Skipped(masked.fixedPrefix + masked.fixedSuffix)
+        }
+
+        // Case A: zero inline tokens inside body (leading/trailing tags may still be held aside)
         if (masked.tokens.isEmpty()) {
-            val raw = translateFn(original)
-            val candidate = if (targetLanguage == TargetLanguage.ARABIC) polishArabicText(raw) else raw
-            if (EscapeCodeMasker.hasUnrestoredSafeTokens(candidate)) {
+            val raw = translateFn(masked.text)
+            val bodyCandidate = if (targetLanguage == TargetLanguage.ARABIC) polishArabicText(raw) else raw
+            if (EscapeCodeMasker.hasUnrestoredSafeTokens(bodyCandidate)) {
                 return NeuralLineOutcome.MismatchFallback("بقايا مؤقتات غير متوقعة", isEscapeMismatch = false)
             }
+            val candidate = masked.fixedPrefix + bodyCandidate + masked.fixedSuffix
             if (validateEscapeCodes) {
                 val check = EscapeCodeValidator.validate(original, candidate)
                 if (!check.isValid) {
@@ -538,22 +544,24 @@ class LocalTranslatorEngine(
             return NeuralLineOutcome.Translated(candidate, LineHitSource.ENGINE)
         }
 
-        // Case B: control codes and/or user glossary matches → selected inline pattern tokens
+        // Case B: inline control codes and/or user glossary matches → selected inline pattern tokens
         val rawMasked = translateFn(masked.text)
-        val unmasked = EscapeCodeMasker.unmaskWithFilter(rawMasked, masked.tokens, activeFilter.inlinePattern)
-        val candidate = if (targetLanguage == TargetLanguage.ARABIC) {
-            polishArabicText(unmasked.text)
+        val unmaskedBody = EscapeCodeMasker.unmaskBodyWithFilter(rawMasked, masked, activeFilter.inlinePattern)
+        val polishedBody = if (targetLanguage == TargetLanguage.ARABIC) {
+            polishArabicText(unmaskedBody.text)
         } else {
-            unmasked.text
+            unmaskedBody.text
         }
+        val candidate = masked.fixedPrefix + polishedBody + masked.fixedSuffix
         val escapeValid = !validateEscapeCodes || EscapeCodeValidator.validate(original, candidate).isValid
-        if (unmasked.isClean && escapeValid) {
+        if (unmaskedBody.isClean && escapeValid) {
             return NeuralLineOutcome.Translated(candidate, LineHitSource.ENGINE)
         }
 
-        // Fallback #1: Translate cleanly with ZERO placeholders by splitting around control codes
-        val fallbackCandidate = if (EscapeCodeMasker.hasControlCodes(original)) {
-            translateSegmentsWithoutPlaceholders(original, targetLanguage, translateFn)
+        // Fallback #1: Translate cleanly with ZERO placeholders by splitting around active filter codes
+        val activeTagRegex = if (activeFilter.hideTags) activeFilter.buildActiveTagRegex() else null
+        val fallbackCandidate = if (activeTagRegex != null && activeTagRegex.containsMatchIn(original)) {
+            translateSegmentsWithoutPlaceholders(original, targetLanguage, activeTagRegex, translateFn)
         } else {
             val rawClean = translateFn(original)
             if (targetLanguage == TargetLanguage.ARABIC) polishArabicText(rawClean) else rawClean
@@ -574,9 +582,10 @@ class LocalTranslatorEngine(
     private suspend fun translateSegmentsWithoutPlaceholders(
         original: String,
         targetLanguage: TargetLanguage,
+        controlCodeRegex: Regex,
         translateFn: suspend (String) -> String
     ): String {
-        val segments = EscapeCodeMasker.splitAroundControlCodes(original)
+        val segments = EscapeCodeMasker.splitAroundControlCodes(original, controlCodeRegex)
         return buildString {
             for (segment in segments) {
                 when (segment) {

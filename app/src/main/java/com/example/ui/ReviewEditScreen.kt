@@ -70,9 +70,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
+import com.example.data.ExtractionFilterConfig
 import com.example.data.FileQueueEntity
 import com.example.data.ReviewFilter
 import com.example.data.ReviewItem
+import com.example.engine.EscapeCodeMasker
 import com.example.engine.EscapeCodeValidator
 import com.example.ui.theme.MonoCodeFamily
 import com.example.ui.theme.SlateBg
@@ -93,10 +95,12 @@ fun ReviewEditDialogScreen(
     undoCount: Int,
     onSaveEdit: (entryId: Int, newText: String, restoreAutoOriginal: Boolean) -> Unit,
     onUndo: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    extractionFilter: ExtractionFilterConfig = ExtractionFilterConfig()
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(ReviewFilter.ALL) }
+    var hideTagsInPreview by remember(extractionFilter.hideTags) { mutableStateOf(extractionFilter.hideTags) }
     var editingItem by remember { mutableStateOf<ReviewItem?>(null) }
     var draftText by remember { mutableStateOf("") }
     var showDiscardConfirm by remember { mutableStateOf(false) }
@@ -250,6 +254,20 @@ fun ReviewEditDialogScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(vertical = 2.dp)
                 ) {
+                    item(key = "toggle_hide_tags") {
+                        FilterChip(
+                            selected = hideTagsInPreview,
+                            onClick = { hideTagsInPreview = !hideTagsInPreview },
+                            label = { Text(stringResource(R.string.review_hide_tags_chip)) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                                selectedLabelColor = MaterialTheme.colorScheme.primary
+                            ),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("review_toggle_hide_tags")
+                        )
+                    }
                     items(ReviewFilter.entries, key = { it.name }) { filter ->
                         val count = filterCounts[filter] ?: 0
                         FilterChip(
@@ -265,6 +283,15 @@ fun ReviewEditDialogScreen(
                                 .testTag("review_filter_${filter.name.lowercase()}")
                         )
                     }
+                }
+
+                if (hideTagsInPreview) {
+                    Text(
+                        text = stringResource(R.string.review_hide_tags_note),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
                 }
 
                 when {
@@ -307,6 +334,8 @@ fun ReviewEditDialogScreen(
                             items(filteredItems, key = { it.id }) { item ->
                                 ReviewEntryCard(
                                     item = item,
+                                    hideTags = hideTagsInPreview,
+                                    extractionFilter = extractionFilter,
                                     onClick = {
                                         editingItem = item
                                         draftText = item.currentText
@@ -484,8 +513,16 @@ fun ReviewEditDialogScreen(
 @Composable
 private fun ReviewEntryCard(
     item: ReviewItem,
+    hideTags: Boolean,
+    extractionFilter: ExtractionFilterConfig,
     onClick: () -> Unit
 ) {
+    val displaySource = remember(item.sourceText, hideTags, extractionFilter) {
+        EscapeCodeMasker.formatForReviewDisplay(item.sourceText, hideTags, extractionFilter)
+    }
+    val displayCurrent = remember(item.currentText, hideTags, extractionFilter) {
+        EscapeCodeMasker.formatForReviewDisplay(item.currentText, hideTags, extractionFilter)
+    }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -535,7 +572,7 @@ private fun ReviewEntryCard(
             }
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 Text(
-                    text = item.sourceText,
+                    text = displaySource,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 4,
@@ -544,7 +581,7 @@ private fun ReviewEntryCard(
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
             Text(
-                text = item.currentText,
+                text = displayCurrent,
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 5,

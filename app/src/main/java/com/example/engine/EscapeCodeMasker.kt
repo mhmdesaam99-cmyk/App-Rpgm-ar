@@ -12,7 +12,11 @@ object EscapeCodeMasker {
 
     data class MaskedText(
         val text: String,
-        val tokens: List<String>
+        val tokens: List<String>,
+        val fixedPrefix: String = "",
+        val fixedSuffix: String = "",
+        val paddedBefore: List<Boolean> = emptyList(),
+        val paddedAfter: List<Boolean> = emptyList()
     )
 
     sealed interface Segment {
@@ -55,11 +59,14 @@ object EscapeCodeMasker {
      * Splits text into alternating plain-text and verbatim RPG Maker control-code segments
      * so lines can be translated segment-by-segment with zero placeholders when needed.
      */
-    fun splitAroundControlCodes(input: String): List<Segment> {
+    fun splitAroundControlCodes(
+        input: String,
+        controlCodeRegex: Regex = CONTROL_CODE_REGEX
+    ): List<Segment> {
         if (input.isEmpty()) return emptyList()
         val segments = mutableListOf<Segment>()
         var cursor = 0
-        for (match in CONTROL_CODE_REGEX.findAll(input)) {
+        for (match in controlCodeRegex.findAll(input)) {
             if (match.range.first > cursor) {
                 segments.add(Segment.Text(input.substring(cursor, match.range.first)))
             }
@@ -229,6 +236,15 @@ object EscapeCodeMasker {
     /**
      * Single-pass, collision-free masking combining [filter]'s selected RPG Maker tag categories
      * and optional user [glossary] terms using [filter.inlinePattern].
+     *
+     * Key protections:
+     * 1. Pure leading/trailing active-tag runs (e.g. `\n<\n[1]>\c[1]` or trailing `\|`) are
+     *    held aside in [MaskedText.fixedPrefix] / [MaskedText.fixedSuffix] and never sent to the
+     *    translator at all.
+     * 2. Mid-sentence tokens immediately adjacent to words, apostrophes, or other tokens get a
+     *    temporary padding space (tracked in [MaskedText.paddedBefore] / [MaskedText.paddedAfter])
+     *    so translators never see garbled words like `QX0XQI'm` or `QX0XQQX1XQ`.
+     *    Those synthetic spaces are removed verbatim during [unmaskWithFilter].
      */
     fun maskWithFilterAndGlossary(
         input: String,
@@ -237,19 +253,88 @@ object EscapeCodeMasker {
     ): MaskedText {
         if (input.isEmpty()) return MaskedText(input, emptyList())
         val activeRegex = if (filter.hideTags) filter.buildActiveTagRegex() else null
-        val tokens = mutableListOf<String>()
-        val tokenFormat: (Int) -> String = { filter.inlinePattern.formatToken(it) }
-        var current = if (activeRegex != null) {
-            activeRegex.replace(input) { match ->
-                val index = tokens.size
-                tokens.add(match.value)
-                tokenFormat(index)
+
+        val isPureTagsOnly = activeRegex != null && activeRegex.replace(input, "").none { it.isLetter() }
+        var start = 0
+        if (activeRegex != null) {
+            while (start < input.length) {
+                val match = activeRegex.find(input, start) ?: break
+                if (match.range.first != start) break
+                if (!isPureTagsOnly && !isStructuralFrameTag(match.value)) break
+                start = match.range.last + 1
             }
-        } else {
-            input
+        }
+        val fixedPrefix = input.substring(0, start)
+
+        var end = input.length
+        if (activeRegex != null && start < end) {
+            val middleMatches = activeRegex.findAll(input.substring(start, end)).toList()
+            var idx = middleMatches.lastIndex
+            while (idx >= 0) {
+                val m = middleMatches[idx]
+                val absStart = start + m.range.first
+                val absEnd = start + m.range.last + 1
+                if (absEnd == end && (isPureTagsOnly || isStructuralFrameTag(m.value))) {
+                    end = absStart
+                    idx--
+                } else {
+                    break
+                }
+            }
+        }
+        val fixedSuffix = input.substring(end)
+        val body = input.substring(start, end)
+        if (body.isEmpty()) {
+            return MaskedText(
+                text = "",
+                tokens = emptyList(),
+                fixedPrefix = fixedPrefix,
+                fixedSuffix = fixedSuffix
+            )
         }
 
-        if (glossary.isEmpty()) return MaskedText(current, tokens)
+        val tokens = mutableListOf<String>()
+        val paddedBefore = mutableListOf<Boolean>()
+        val paddedAfter = mutableListOf<Boolean>()
+        val tokenFormat: (Int) -> String = { filter.inlinePattern.formatToken(it) }
+
+        val afterTags = if (activeRegex != null) {
+            val sb = StringBuilder(body.length + 16)
+            var cursor = 0
+            for (match in activeRegex.findAll(body)) {
+                if (match.range.first > cursor) {
+                    sb.append(body, cursor, match.range.first)
+                }
+                val needBefore = sb.isNotEmpty() && needsTokenPadding(sb.last())
+                val nextChar = if (match.range.last + 1 < body.length) body[match.range.last + 1] else null
+                val needAfter = nextChar != null && needsTokenPadding(nextChar)
+                if (needBefore) sb.append(' ')
+                val index = tokens.size
+                tokens.add(match.value)
+                paddedBefore.add(needBefore)
+                paddedAfter.add(needAfter)
+                sb.append(tokenFormat(index))
+                if (needAfter) sb.append(' ')
+                cursor = match.range.last + 1
+            }
+            if (cursor < body.length) {
+                sb.append(body, cursor, body.length)
+            }
+            sb.toString()
+        } else {
+            body
+        }
+
+        if (glossary.isEmpty()) {
+            return MaskedText(
+                text = afterTags,
+                tokens = tokens,
+                fixedPrefix = fixedPrefix,
+                fixedSuffix = fixedSuffix,
+                paddedBefore = paddedBefore,
+                paddedAfter = paddedAfter
+            )
+        }
 
         val usableTerms = glossary
             .mapNotNull { entry ->
@@ -263,7 +348,16 @@ object EscapeCodeMasker {
             .distinctBy { it.first.lowercase() }
             .sortedByDescending { it.first.length }
 
-        if (usableTerms.isEmpty()) return MaskedText(current, tokens)
+        if (usableTerms.isEmpty()) {
+            return MaskedText(
+                text = afterTags,
+                tokens = tokens,
+                fixedPrefix = fixedPrefix,
+                fixedSuffix = fixedSuffix,
+                paddedBefore = paddedBefore,
+                paddedAfter = paddedAfter
+            )
+        }
 
         val lookup = usableTerms.associate { it.first.lowercase() to it.second }
         val patternParts = buildList {
@@ -276,7 +370,7 @@ object EscapeCodeMasker {
             }
         }
         val combinedRegex = Regex(patternParts.joinToString("|"), RegexOption.IGNORE_CASE)
-        current = combinedRegex.replace(current) { match ->
+        val current = combinedRegex.replace(afterTags) { match ->
             val value = match.value
             if (filter.inlinePattern.isToken(value)) {
                 value
@@ -284,10 +378,111 @@ object EscapeCodeMasker {
                 val target = lookup[value.lowercase()] ?: return@replace value
                 val idx = tokens.size
                 tokens.add(target)
+                paddedBefore.add(false)
+                paddedAfter.add(false)
                 tokenFormat(idx)
             }
         }
-        return MaskedText(current, tokens)
+        return MaskedText(
+            text = current,
+            tokens = tokens,
+            fixedPrefix = fixedPrefix,
+            fixedSuffix = fixedSuffix,
+            paddedBefore = paddedBefore,
+            paddedAfter = paddedAfter
+        )
+    }
+
+    private val STRUCTURAL_FRAME_TAG_REGEX = Regex(
+        """^(?:\\[nN](?:[dDtTaAgGpP])?<[^>]*>|\\[cCiI]\[\d+\]|\\(?:fi|fb|fr|fn|fs|auto|nw|nc)|\\[cC{}]|\\[.!|<>^$*#\\]|\r?\n|\\n)$"""
+    )
+
+    private fun isStructuralFrameTag(tag: String): Boolean =
+        STRUCTURAL_FRAME_TAG_REGEX.matches(tag)
+
+    private fun needsTokenPadding(ch: Char): Boolean =
+        ch.isLetterOrDigit() || ch == '\'' || ch == '’' || ch == '\\' || ch == '<' || ch == '>' || ch == '@' || ch == '%'
+
+    /**
+     * Restores placeholders inside the translated body only (without re-attaching
+     * [MaskedText.fixedPrefix] / [MaskedText.fixedSuffix]), removing any synthetic padding spaces
+     * added during [maskWithFilterAndGlossary].
+     */
+    fun unmaskBodyWithFilter(
+        translatedBody: String,
+        masked: MaskedText,
+        pattern: com.example.data.HideTagInlinePattern
+    ): SafeUnmaskResult {
+        val tokens = masked.tokens
+        if (tokens.isEmpty()) {
+            val leftovers = when (pattern) {
+                com.example.data.HideTagInlinePattern.SAFE_QX -> hasUnrestoredSafeTokens(translatedBody)
+                com.example.data.HideTagInlinePattern.COMPACT_AT -> RESTORE_TOKEN_REGEX.containsMatchIn(translatedBody)
+            }
+            return SafeUnmaskResult(text = translatedBody, allRestored = true, hasLeftovers = leftovers)
+        }
+        if (translatedBody.isEmpty()) {
+            return SafeUnmaskResult(text = "", allRestored = false, hasLeftovers = false)
+        }
+
+        val tokenRegex = when (pattern) {
+            com.example.data.HideTagInlinePattern.SAFE_QX -> SAFE_TOKEN_REGEX
+            com.example.data.HideTagInlinePattern.COMPACT_AT -> RESTORE_TOKEN_REGEX
+        }
+
+        val restoredIndices = mutableSetOf<Int>()
+        val sb = StringBuilder(translatedBody.length + 16)
+        var cursor = 0
+        for (match in tokenRegex.findAll(translatedBody)) {
+            val idx = match.groupValues[1].toIntOrNull()
+            if (idx != null && idx in tokens.indices) {
+                val slice = translatedBody.substring(cursor, match.range.first)
+                val padBefore = masked.paddedBefore.getOrNull(idx) == true
+                if (padBefore && slice.endsWith(' ')) {
+                    sb.append(slice, 0, slice.length - 1)
+                } else {
+                    sb.append(slice)
+                }
+                restoredIndices.add(idx)
+                sb.append(tokens[idx])
+                cursor = match.range.last + 1
+                val padAfter = masked.paddedAfter.getOrNull(idx) == true
+                if (padAfter && cursor < translatedBody.length && translatedBody[cursor] == ' ') {
+                    cursor++
+                }
+            } else {
+                sb.append(translatedBody, cursor, match.range.last + 1)
+                cursor = match.range.last + 1
+            }
+        }
+        if (cursor < translatedBody.length) {
+            sb.append(translatedBody, cursor, translatedBody.length)
+        }
+        val restored = sb.toString()
+        val hasLeftovers = when (pattern) {
+            com.example.data.HideTagInlinePattern.SAFE_QX -> hasUnrestoredSafeTokens(restored)
+            com.example.data.HideTagInlinePattern.COMPACT_AT -> RESTORE_TOKEN_REGEX.containsMatchIn(restored)
+        }
+        return SafeUnmaskResult(
+            text = restored,
+            allRestored = restoredIndices.size == tokens.size,
+            hasLeftovers = hasLeftovers
+        )
+    }
+
+    /**
+     * Full restoration for [MaskedText]: restores body placeholders (stripping synthetic padding
+     * spaces) and re-attaches [MaskedText.fixedPrefix] and [MaskedText.fixedSuffix] verbatim.
+     */
+    fun unmaskWithFilter(
+        translated: String,
+        masked: MaskedText,
+        pattern: com.example.data.HideTagInlinePattern
+    ): SafeUnmaskResult {
+        val bodyResult = unmaskBodyWithFilter(translated, masked, pattern)
+        return bodyResult.copy(
+            text = masked.fixedPrefix + bodyResult.text + masked.fixedSuffix
+        )
     }
 
     /**
@@ -326,5 +521,42 @@ object EscapeCodeMasker {
                 )
             }
         }
+    }
+
+    /**
+     * Wraps every RPG Maker control code in Unicode Left-to-Right Isolate (`U+2066`..`U+2069`)
+     * for display-only rendering inside RTL Arabic text so tags like `\n<\n[1]>\c[1]` never flip
+     * backwards visually. NEVER call this on saved JSON or translator output.
+     */
+    fun isolateEscapeCodesLtr(text: String): String {
+        if (text.isEmpty() || !hasControlCodes(text)) return text
+        return CONTROL_CODE_REGEX.replace(text) { match ->
+            "\u2066${match.value}\u2069"
+        }
+    }
+
+    /**
+     * Formats text strictly for read-only display in the Review & Edit card list:
+     * - When [hideTags] is `true`, removes tags matched by [filter] (keeping real `\n` breaks
+     *   intact so multi-line dialogue stays readable) and collapses accidental double spaces.
+     * - When [hideTags] is `false`, wraps control codes in LTR isolates so RTL Arabic never
+     *   scrambles tag display order.
+     */
+    fun formatForReviewDisplay(
+        text: String,
+        hideTags: Boolean,
+        filter: com.example.data.ExtractionFilterConfig
+    ): String {
+        if (text.isEmpty()) return text
+        if (!hideTags) return isolateEscapeCodesLtr(text)
+        val displayFilter = filter.copy(hideTags = true, hideNewlineEscapes = false)
+        val regex = displayFilter.buildActiveTagRegex() ?: return isolateEscapeCodesLtr(text)
+        return regex.replace(text, " ")
+            .lines()
+            .joinToString("\n") { line ->
+                line.replace(Regex("""[ \t]{2,}"""), " ").trim()
+            }
+            .trim()
+            .ifEmpty { isolateEscapeCodesLtr(text) }
     }
 }

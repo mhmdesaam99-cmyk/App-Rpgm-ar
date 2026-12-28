@@ -80,12 +80,12 @@ fun ExtractionFilterCard(
             ""
         }
     }
-    val previewMasked = remember(filter) {
+    val previewMaskResult = remember(filter) {
         val formatted = filter.formatTextSafely(ExtractionFilterConfig.SAMPLE_PREVIEW_INPUT)
         if (filter.hideTags) {
-            EscapeCodeMasker.maskWithFilter(formatted, filter).text
+            EscapeCodeMasker.maskWithFilter(formatted, filter)
         } else {
-            formatted
+            EscapeCodeMasker.MaskedText(formatted, emptyList())
         }
     }
 
@@ -301,9 +301,28 @@ fun ExtractionFilterCard(
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
+                            val protectedLabel = buildString {
+                                if (previewMaskResult.fixedPrefix.isNotEmpty()) append(previewMaskResult.fixedPrefix)
+                                if (previewMaskResult.fixedSuffix.isNotEmpty()) {
+                                    if (isNotEmpty()) append("  …  ")
+                                    append(previewMaskResult.fixedSuffix)
+                                }
+                            }
+                            if (protectedLabel.isNotEmpty()) {
+                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.extract_filter_preview_protected_fmt,
+                                            protectedLabel.replace("\n", " ↵ ")
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
                             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                 Text(
-                                    text = previewMasked.replace("\n", " ↵ "),
+                                    text = previewMaskResult.text.replace("\n", " ↵ "),
                                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                                     color = MaterialTheme.colorScheme.onSurface
                                 )

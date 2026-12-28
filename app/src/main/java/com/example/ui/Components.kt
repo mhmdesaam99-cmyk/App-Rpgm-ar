@@ -47,6 +47,7 @@ import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Pause
@@ -531,6 +532,7 @@ fun ControlsBarCard(
     isProviderReady: Boolean = true,
     onSwitchProviderClick: (() -> Unit)? = null,
     onOpenProviderSettingsClick: (() -> Unit)? = null,
+    onOpenFilterClick: (() -> Unit)? = null,
     onLanguageSelected: (TargetLanguage) -> Unit,
     onAutoDownloadToggled: (Boolean) -> Unit,
     onPickOutputFolder: () -> Unit,
@@ -628,6 +630,47 @@ fun ControlsBarCard(
                             )
                             Text(
                                 text = stringResource(R.string.provider_switch_action),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+
+                if (onOpenFilterClick != null) {
+                    Surface(
+                        onClick = onOpenFilterClick,
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (uiState.extractionFilter.hideTags) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (uiState.extractionFilter.hideTags) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            }
+                        ),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("workspace_open_filter_chip")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FilterList,
+                                contentDescription = stringResource(R.string.workspace_filter_action),
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.workspace_filter_action),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary
                             )

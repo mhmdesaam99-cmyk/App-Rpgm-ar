@@ -92,7 +92,8 @@ import com.example.ui.theme.TextPrimary
 private enum class SharedToolSheet {
     GLOSSARY,
     QUALITY_MEMORY,
-    LOGS
+    LOGS,
+    FILTER
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -468,7 +469,8 @@ fun MainScreen(viewModel: TranslatorViewModel) {
                                             .weight(1f)
                                             .verticalScroll(rememberScrollState())
                                             .padding(horizontal = 16.dp, vertical = 16.dp)
-                                            .widthIn(max = 600.dp),
+                                            .widthIn(max = 600.dp)
+                                            .align(Alignment.CenterHorizontally),
                                         verticalArrangement = Arrangement.spacedBy(14.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally
                                     ) {
@@ -538,6 +540,7 @@ fun MainScreen(viewModel: TranslatorViewModel) {
                                                 isProviderReady = isActiveProviderReady,
                                                 onSwitchProviderClick = viewModel::openProviderHub,
                                                 onOpenProviderSettingsClick = viewModel::openActiveProviderPage,
+                                                onOpenFilterClick = { activeSharedTool = SharedToolSheet.FILTER },
                                                 onLanguageSelected = viewModel::setTargetLanguage,
                                                 onAutoDownloadToggled = { enabled ->
                                                     viewModel.setAutoDownload(enabled) {
@@ -654,6 +657,7 @@ fun MainScreen(viewModel: TranslatorViewModel) {
                         SharedToolSheet.GLOSSARY -> stringResource(R.string.glossary_panel_title)
                         SharedToolSheet.QUALITY_MEMORY -> stringResource(R.string.local_quality_panel_title)
                         SharedToolSheet.LOGS -> stringResource(R.string.logs_panel_title)
+                        SharedToolSheet.FILTER -> stringResource(R.string.extract_filter_title)
                     },
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface
@@ -702,6 +706,12 @@ fun MainScreen(viewModel: TranslatorViewModel) {
                     SharedToolSheet.LOGS -> DiagnosticLogsContent(
                         logs = uiState.logs,
                         onClearLogs = viewModel::clearLogs
+                    )
+
+                    SharedToolSheet.FILTER -> ExtractionFilterCard(
+                        filter = uiState.extractionFilter,
+                        onUpdate = viewModel::updateExtractionFilter,
+                        onReset = viewModel::resetExtractionFilter
                     )
                 }
             }
@@ -758,7 +768,8 @@ fun MainScreen(viewModel: TranslatorViewModel) {
             undoCount = uiState.reviewUndoCount,
             onSaveEdit = viewModel::saveReviewedEdit,
             onUndo = viewModel::undoLastReviewEdit,
-            onClose = viewModel::closeReviewScreen
+            onClose = viewModel::closeReviewScreen,
+            extractionFilter = uiState.extractionFilter
         )
     }
 }

@@ -760,7 +760,7 @@ class TranslatorViewModel(
     fun rescanFile(entity: FileQueueEntity) {
         viewModelScope.launch {
             val originalText = repository.readOriginalText(entity.originalFileRef)
-            val includeSetName = apiKeyStore.isScriptSetNameEnabled()
+            val includeSetName = apiKeyStore.getExtractionFilter().includeScripts || apiKeyStore.isScriptSetNameEnabled()
             val result = withContext(Dispatchers.Default) {
                 if (entity.isTxt) {
                     PlainTextParser.parseEntries(entity.fileName, originalText)
@@ -1435,7 +1435,8 @@ class TranslatorViewModel(
             )
         }
         viewModelScope.launch {
-            val result = repository.loadFileReviewItems(entity, apiKeyStore.isScriptSetNameEnabled())
+            val includeSetName = apiKeyStore.getExtractionFilter().includeScripts || apiKeyStore.isScriptSetNameEnabled()
+            val result = repository.loadFileReviewItems(entity, includeSetName)
             reviewExpectedSha256 = result.originalSha256.ifBlank { null }
             _uiState.update {
                 it.copy(
@@ -1473,7 +1474,7 @@ class TranslatorViewModel(
                 entity = latestEntity,
                 entryId = entryId,
                 newText = newText,
-                includeSetName = apiKeyStore.isScriptSetNameEnabled(),
+                includeSetName = apiKeyStore.getExtractionFilter().includeScripts || apiKeyStore.isScriptSetNameEnabled(),
                 expectedOriginalSha256 = reviewExpectedSha256,
                 markAsUserEdited = !restoreAutoOriginal
             )

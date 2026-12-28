@@ -1930,7 +1930,7 @@ class RpgmCoreLogicTest {
                 }
             }
         )
-        assertEquals(listOf("QX0XQTake the QX1XQ!", "Take the Fire Sword!"), calls)
+        assertEquals(listOf("Take the QX0XQ!", "Take the Fire Sword!"), calls)
         val recoveredText = (recovered as LocalTranslatorEngine.NeuralLineOutcome.Translated).text
         assertEquals("\\c[18]خذ سيف النار!", recoveredText)
         assertFalse(EscapeCodeMasker.hasUnrestoredSafeTokens(recoveredText))

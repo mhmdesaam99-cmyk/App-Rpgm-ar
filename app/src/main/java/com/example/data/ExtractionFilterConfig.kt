@@ -53,7 +53,7 @@ data class ExtractionFilterConfig(
     val hideFlowAndWait: Boolean = true,
     val hideSpeakerTags: Boolean = true,
     val hidePluginAndPlaceholders: Boolean = true,
-    val hideNewlineEscapes: Boolean = true
+    val hideNewlineEscapes: Boolean = false
 ) {
     fun enabledCategoryCount(): Int = listOf(
         hideNamesAndVars,
@@ -82,14 +82,16 @@ data class ExtractionFilterConfig(
             }
             if (hideColorsAndStyles) {
                 add("""\\[cCiI]\[\d+\]""")
-                add("""\\(?:ii|ia|is|m)\[\d+\]""")
+                add("""\\(?i:ii|ia|is|m)\[\d+\]""")
                 add("""\\(?:fi|fb|fr|fn|fs)(?![a-zA-Z])""")
                 add("""\\[cC](?![a-zA-Z\[<])""")
                 add("""\\[{}]""")
             }
             if (hidePluginAndPlaceholders) {
-                add("""\\[a-zA-Z]+\[[^\]]*]""")
-                add("""<[^>\r\n]+>""")
+                // Exclude bracket & angle tags owned by other toggleable categories so unchecking
+                // those chips actually keeps them visible.
+                add("""\\(?!(?:[nNvVpPcCiI]|(?i:ii|ia|is|m))\[)[a-zA-Z]+\[[^\]]*]""")
+                add("""(?<!\\[nN])(?<!\\[nN][dDtTaAgGpP])<[^>\r\n]+>""")
                 add("""%[0-9]+""")
             }
             if (hideFlowAndWait) {
@@ -139,7 +141,7 @@ data class ExtractionFilterConfig(
         const val SAMPLE_PREVIEW_INPUT = "\\c[18]\\n<Guard>\\n[1] Wait..\\! \nNext line %1"
 
         private const val FULL_TAG_FALLBACK_PATTERN =
-            """\\[nN](?:[dDtTaAgGpP])?<[^>]*>|\\[a-zA-Z]+\[[^\]]*]|\\(?:fi|fb|fr|fn|fs|auto|nw|nc)(?![a-zA-Z])|\\[{}.!|<>^$*#\\]|%[0-9]+|\\[cCgG](?![a-zA-Z\[<])|\r?\n|\\n(?![a-zA-Z\[<])"""
+            """\\[nN](?:[dDtTaAgGpP])?<[^>]*>|\\[a-zA-Z]+\[[^\]]*]|<[^>\r\n]+>|\\(?:fi|fb|fr|fn|fs|auto|nw|nc)(?![a-zA-Z])|\\[{}.!|<>^$*#\\]|%[0-9]+|\\[cCgG](?![a-zA-Z\[<])|\r?\n|\\n(?![a-zA-Z\[<])"""
 
         private val TWO_DOT_ELLIPSIS_REGEX = Regex("""(?<!\.)\.\.(?!\.)""")
         private val MULTI_SPACE_REGEX = Regex("""[ \t]{2,}""")
