@@ -4,8 +4,10 @@
 
 **أداة أندرويد عربية لتعريب ألعاب RPG Maker MV / MZ (ملفات `data/*.json` وملفات `.txt`) بمحرك محلي مستقل داخل الجهاز دون الحاجة لمفتاح API أو إنترنت بعد تحميل حزمة اللغة.**
 
-[![تحميل APK](https://img.shields.io/badge/تحميل_التطبيق_مباشرة-APK_لأندرويد-14B8A6?style=for-the-badge&logo=android&logoColor=white)](https://github.com/mhmdesaam99-cmyk/App-Rpgm-ar/releases/latest/download/RPGM-Translator-latest.apk)
-[![صفحة الإصدارات](https://img.shields.io/badge/جميع_الإصدارات-Releases-1E293B?style=for-the-badge&logo=github&logoColor=white)](https://github.com/mhmdesaam99-cmyk/App-Rpgm-ar/releases/latest)
+[![Download APK](https://img.shields.io/badge/Download-APK_Android-14B8A6?style=for-the-badge&logo=android&logoColor=white)](https://github.com/OWNER/REPO/releases/latest/download/RPGM-Translator-latest.apk)
+[![Latest Release](https://img.shields.io/badge/Releases-Latest_Version-1E293B?style=for-the-badge&logo=github&logoColor=white)](https://github.com/OWNER/REPO/releases/latest)
+
+**[اضغط هنا لتحميل التطبيق مباشرة (RPGM-Translator-latest.apk)](https://github.com/OWNER/REPO/releases/latest/download/RPGM-Translator-latest.apk)**
 
 </div>
 
@@ -15,18 +17,18 @@
 
 ## التحميل المباشر (بدون حساب GitHub)
 
-اضغط على زر **«تحميل التطبيق مباشرة (APK)»** بالأعلى، أو انتقل إلى [صفحة أحدث إصدار](https://github.com/mhmdesaam99-cmyk/App-Rpgm-ar/releases/latest) واختر الملف:
+يمكن لأي شخص تحميل أحدث نسخة مباشرة بطريقتين:
 
-- `RPGM-Translator-latest.apk` — أحدث نسخة مبنية تلقائياً.
-- متطلبات التشغيل: **Android 7.0 (API 24)** أو أحدث.
-- الحجم التقريبي: **~43 ميجابايت**.
+1. الضغط على زر **Download APK** بالأعلى (أو [رابط صفحة أحدث إصدار](https://github.com/OWNER/REPO/releases/latest)).
+2. من القائمة الجانبية في صفحة المستودع الرئيسية تحت قسم **Releases** ← اختر **Latest** ← اضغط على ملف `RPGM-Translator-latest.apk`.
+
+- **متطلبات التشغيل:** Android 7.0 (API 24) أو أحدث.
+- **الحجم التقريبي:** ~42 ميجابايت.
 
 ### طريقة التثبيت على الهاتف
-1. قم بتحميل ملف `RPGM-Translator-latest.apk`.
+1. حمّل ملف `RPGM-Translator-latest.apk`.
 2. افتح الملف من مدير الملفات أو إشعارات المتصفح.
-3. إذا طلب منك الهاتف السماح بـ **«تثبيت التطبيقات غير المعروفة»** فوافق، ثم اضغط **تثبيت**.
-
-> **ملاحظة حول التحديثات:** يتم بناء الإصدار ونشره تلقائياً عبر GitHub Actions في كل مرة يتم فيها رفع تحديث جديد على المستودع، وتُحدَّث روابط التحميل هنا تلقائياً لتطابق هذا المستودع.
+3. إذا طلب الهاتف السماح بـ **«تثبيت التطبيقات غير المعروفة»** فوافق، ثم اضغط **تثبيت**.
 
 ---
 

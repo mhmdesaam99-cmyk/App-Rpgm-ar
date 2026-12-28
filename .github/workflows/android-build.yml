@@ -12,6 +12,37 @@ permissions:
   contents: write
 
 jobs:
+  update-readme-links:
+    name: Link README Download Buttons to This Repository
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout target branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 1
+
+      - name: Replace OWNER/REPO placeholder with actual repository URL
+        env:
+          REPO_SLUG: ${{ github.repository }}
+          BRANCH_NAME: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          if [ -f README.md ] && grep -q "OWNER/REPO" README.md; then
+            sed -i "s|OWNER/REPO|${REPO_SLUG}|g" README.md
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add README.md
+            if ! git diff --cached --quiet; then
+              git commit -m "chore: link README download button to ${REPO_SLUG} [skip ci]"
+              git push origin "HEAD:refs/heads/${BRANCH_NAME}"
+              echo "Updated README.md download links to https://github.com/${REPO_SLUG}"
+            fi
+          else
+            echo "README.md already linked or missing OWNER/REPO placeholder."
+          fi
+
   build-and-publish:
     name: Build APK, Run Tests & Publish Release
     runs-on: ubuntu-latest
@@ -108,20 +139,27 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_SHA: ${{ github.sha }}
+          REPO_SLUG: ${{ github.repository }}
           VERSION_NAME: ${{ steps.meta.outputs.version_name }}
         shell: bash
         run: |
-          # Keep a stable "latest" release so the README direct-download link always works without login
+          # Keep the rolling "latest" tag pointed at the newest build safely
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --tags origin refs/tags/latest | grep -q latest; then
+            git tag -f latest "$TARGET_SHA"
+            git push origin refs/tags/latest --force || true
+          fi
+
           if gh release view latest >/dev/null 2>&1; then
-            gh release edit latest \
-              --title "مترجم RPG Maker - أحدث إصدار (v${VERSION_NAME})" \
-              --notes-file release-notes.md \
-              --target "$TARGET_SHA" \
-              --latest
             gh release upload latest \
               release-assets/RPGM-Translator-latest.apk \
               "release-assets/RPGM-Translator-v${VERSION_NAME}.apk" \
               --clobber
+            gh release edit latest \
+              --title "مترجم RPG Maker - أحدث إصدار (v${VERSION_NAME})" \
+              --notes-file release-notes.md \
+              --latest
           else
             gh release create latest \
               release-assets/RPGM-Translator-latest.apk \
@@ -131,6 +169,12 @@ jobs:
               --target "$TARGET_SHA" \
               --latest
           fi
+
+          {
+            echo "### رابط التحميل المباشر العام (بدون تسجيل دخول)"
+            echo "- https://github.com/${REPO_SLUG}/releases/latest/download/RPGM-Translator-latest.apk"
+            echo "- https://github.com/${REPO_SLUG}/releases/latest"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish versioned GitHub Release (on v* tag)
         if: startsWith(github.ref, 'refs/tags/v')
@@ -150,19 +194,4 @@ jobs:
               --title "مترجم RPG Maker ${TAG_NAME}" \
               --notes-file release-notes.md \
               --latest
-          fi
-
-      - name: Auto-link README download button to this repository
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
-        continue-on-error: true
-        env:
-          REPO_SLUG: ${{ github.repository }}
-        shell: bash
-        run: |
-          if [ -f README.md ] && grep -q "OWNER/REPO" README.md; then
-            sed -i "s|OWNER/REPO|${REPO_SLUG}|g" README.md
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add README.md
-            git diff --cached --quiet || (git commit -m "chore: link README download button to latest release [skip ci]" && git push)
           fi
