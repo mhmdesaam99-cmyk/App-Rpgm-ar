@@ -36,6 +36,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.AiProvider
+import com.example.data.SecureApiKeyStore
 import com.example.engine.StandardTranslatorEngine
 import com.example.ui.theme.MonoCodeFamily
 import com.example.ui.theme.StatusCompleted
@@ -261,7 +263,9 @@ fun FreeStandardView(
 
                 BatchSizeChipsRow(
                     batchSize = batchSize,
-                    onBatchSizeSelected = onBatchSizeSelected
+                    onBatchSizeSelected = onBatchSizeSelected,
+                    recommendedMax = SecureApiKeyStore.recommendedMaxBatchSizeFor(AiProvider.STANDARD),
+                    isStandardEngine = true
                 )
 
                 BatchDelayChipsRow(

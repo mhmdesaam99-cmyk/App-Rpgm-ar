@@ -714,11 +714,19 @@ class TranslatorViewModel(
     fun setBatchSize(batchSize: Int, provider: AiProvider = _uiState.value.activeProvider) {
         apiKeyStore.saveBatchSize(provider, batchSize)
         refreshProviderConfigsSnapshot()
-        AppRuntime.appendLog(
-            LogLevel.INFO,
-            provider.shortBadge,
-            "تم ضبط حجم الدفعة لـ ${provider.shortBadge} إلى ${apiKeyStore.getBatchSize(provider)} نص/طلب."
-        )
+        val saved = apiKeyStore.getBatchSize(provider)
+        val recommendedMax = SecureApiKeyStore.recommendedMaxBatchSizeFor(provider)
+        if (provider != AiProvider.LOCAL_AI && saved > recommendedMax) {
+            val msg = "تم ضبط حجم الدفعة لـ ${provider.shortBadge} إلى $saved نص/طلب (تحذير: يتجاوز الحد الموصى به $recommendedMax)."
+            AppRuntime.appendLog(LogLevel.WARN, provider.shortBadge, msg)
+            emitMessage(msg)
+        } else {
+            AppRuntime.appendLog(
+                LogLevel.INFO,
+                provider.shortBadge,
+                "تم ضبط حجم الدفعة لـ ${provider.shortBadge} إلى $saved نص/طلب."
+            )
+        }
     }
 
     fun setScriptSetNameEnabled(enabled: Boolean, provider: AiProvider = _uiState.value.activeProvider) {

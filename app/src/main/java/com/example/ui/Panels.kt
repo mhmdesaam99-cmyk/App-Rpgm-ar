@@ -58,6 +58,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.example.ui.providers.BatchSizeChipsRow
 import com.example.R
 import com.example.data.DiagnosticLogEntry
 import com.example.data.GlossaryEntry
@@ -189,43 +190,10 @@ fun CollapsibleAdvancedOptionsPanel(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                     // Batch Size Selector (prevents output truncation on large maps like Map006)
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = stringResource(R.string.batch_size_label),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            listOf(10, 15, 20, 30).forEach { size ->
-                                val selected = batchSize == size
-                                Surface(
-                                    onClick = { onBatchSizeSelected(size) },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (selected) MaterialTheme.colorScheme.primaryContainer
-                                    else MaterialTheme.colorScheme.surfaceVariant,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (selected) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.outlineVariant
-                                    ),
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("batch_size_$size")
-                                ) {
-                                    Text(
-                                        text = "$size",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-                                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    BatchSizeChipsRow(
+                        batchSize = batchSize,
+                        onBatchSizeSelected = onBatchSizeSelected
+                    )
 
                     // Batch Delay Selector
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

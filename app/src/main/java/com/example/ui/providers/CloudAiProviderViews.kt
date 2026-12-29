@@ -17,13 +17,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -43,6 +46,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,7 +66,10 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AiProvider
 import com.example.data.ProviderConfig
+import com.example.data.SecureApiKeyStore
 import com.example.ui.theme.MonoCodeFamily
+import com.example.ui.theme.StatusWarning
+import com.example.ui.theme.StatusWarningBg
 
 @Composable
 fun GeminiView(
@@ -445,7 +452,9 @@ private fun CloudAiProviderPage(
 
                 BatchSizeChipsRow(
                     batchSize = config.batchSize,
-                    onBatchSizeSelected = onBatchSizeSelected
+                    onBatchSizeSelected = onBatchSizeSelected,
+                    recommendedMax = SecureApiKeyStore.recommendedMaxBatchSizeFor(provider),
+                    isStandardEngine = false
                 )
 
                 BatchDelayChipsRow(
@@ -493,29 +502,79 @@ private fun CloudAiProviderPage(
 @Composable
 internal fun BatchSizeChipsRow(
     batchSize: Int,
-    onBatchSizeSelected: (Int) -> Unit
+    onBatchSizeSelected: (Int) -> Unit,
+    recommendedMax: Int = 30,
+    isStandardEngine: Boolean = false
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = stringResource(R.string.batch_size_label),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+    val minSize = SecureApiKeyStore.MIN_BATCH_SIZE
+    val maxSize = SecureApiKeyStore.MAX_BATCH_SIZE
+    var customInput by remember { mutableStateOf(batchSize.toString()) }
+    var validationError by remember { mutableStateOf<String?>(null) }
+    val limitErrorText = stringResource(R.string.batch_size_limit_error_fmt, minSize, maxSize)
+
+    LaunchedEffect(batchSize) {
+        customInput = batchSize.toString()
+        validationError = null
+    }
+
+    val parsedInput = customInput.trim().toIntOrNull()
+    val showsOverLimitWarning = batchSize > recommendedMax || (parsedInput != null && parsedInput > recommendedMax)
+    val isCurrentOverRecommended = batchSize > recommendedMax
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = stringResource(R.string.batch_size_label),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = if (isCurrentOverRecommended) StatusWarningBg
+                else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                border = BorderStroke(
+                    1.dp,
+                    if (isCurrentOverRecommended) StatusWarning.copy(alpha = 0.65f)
+                    else MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                )
+            ) {
+                Text(
+                    text = "$batchSize",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = if (isCurrentOverRecommended) StatusWarning
+                    else MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                )
+            }
+        }
+
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            listOf(10, 15, 20, 30).forEach { size ->
+            listOf(10, 15, 20, 30, 50, 80, 100).forEach { size ->
                 val selected = batchSize == size
+                val isAboveRecommended = size > recommendedMax
                 Surface(
                     onClick = { onBatchSizeSelected(size) },
                     shape = RoundedCornerShape(10.dp),
-                    color = if (selected) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surfaceVariant,
+                    color = when {
+                        selected && isAboveRecommended -> StatusWarningBg
+                        selected -> MaterialTheme.colorScheme.primaryContainer
+                        else -> MaterialTheme.colorScheme.surfaceVariant
+                    },
                     border = BorderStroke(
                         1.dp,
-                        if (selected) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.outlineVariant
+                        when {
+                            selected && isAboveRecommended -> StatusWarning
+                            selected -> MaterialTheme.colorScheme.primary
+                            isAboveRecommended -> StatusWarning.copy(alpha = 0.35f)
+                            else -> MaterialTheme.colorScheme.outlineVariant
+                        }
                     ),
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
@@ -524,10 +583,189 @@ internal fun BatchSizeChipsRow(
                     Text(
                         text = "$size",
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = when {
+                            selected && isAboveRecommended -> StatusWarning
+                            selected -> MaterialTheme.colorScheme.onPrimaryContainer
+                            isAboveRecommended -> StatusWarning.copy(alpha = 0.85f)
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                     )
+                }
+            }
+        }
+
+        // Custom numeric stepper & direct input (5..100)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                onClick = {
+                    val next = (batchSize - 5).coerceIn(minSize, maxSize)
+                    onBatchSizeSelected(next)
+                },
+                enabled = batchSize > minSize,
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("batch_size_decrease")
+            ) {
+                Box(
+                    modifier = Modifier.size(48.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Remove,
+                        contentDescription = stringResource(R.string.batch_size_decrease_desc),
+                        tint = if (batchSize > minSize) MaterialTheme.colorScheme.onSurface
+                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = customInput,
+                onValueChange = { raw ->
+                    val digitsOnly = raw.filter { it.isDigit() }.take(3)
+                    customInput = digitsOnly
+                    val parsed = digitsOnly.toIntOrNull()
+                    validationError = if (digitsOnly.isNotEmpty() && (parsed == null || parsed < minSize || parsed > maxSize)) {
+                        limitErrorText
+                    } else {
+                        null
+                    }
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("batch_size_custom_input"),
+                label = {
+                    Text(
+                        text = stringResource(R.string.batch_size_custom_label, minSize, maxSize),
+                        maxLines = 1
+                    )
+                },
+                singleLine = true,
+                isError = validationError != null,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = MonoCodeFamily),
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                )
+            )
+
+            Surface(
+                onClick = {
+                    val next = (batchSize + 5).coerceIn(minSize, maxSize)
+                    onBatchSizeSelected(next)
+                },
+                enabled = batchSize < maxSize,
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("batch_size_increase")
+            ) {
+                Box(
+                    modifier = Modifier.size(48.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = stringResource(R.string.batch_size_increase_desc),
+                        tint = if (batchSize < maxSize) MaterialTheme.colorScheme.onSurface
+                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            Surface(
+                onClick = {
+                    val parsed = customInput.trim().toIntOrNull()
+                    if (parsed == null) {
+                        validationError = limitErrorText
+                    } else {
+                        val clamped = parsed.coerceIn(minSize, maxSize)
+                        validationError = null
+                        customInput = clamped.toString()
+                        onBatchSizeSelected(clamped)
+                    }
+                },
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("batch_size_apply_button")
+            ) {
+                Box(
+                    modifier = Modifier
+                        .height(48.dp)
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = stringResource(R.string.batch_size_apply),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+            }
+        }
+
+        if (validationError != null) {
+            Text(
+                text = validationError.orEmpty(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("batch_size_limit_error")
+            )
+        }
+
+        if (showsOverLimitWarning) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = StatusWarningBg,
+                border = BorderStroke(1.dp, StatusWarning.copy(alpha = 0.6f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("batch_size_limit_warning")
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.WarningAmber,
+                        contentDescription = null,
+                        tint = StatusWarning,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = stringResource(R.string.batch_size_warning_title, recommendedMax),
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = StatusWarning
+                        )
+                        Text(
+                            text = stringResource(
+                                if (isStandardEngine) R.string.batch_size_warning_standard_body
+                                else R.string.batch_size_warning_ai_body,
+                                recommendedMax
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
             }
         }

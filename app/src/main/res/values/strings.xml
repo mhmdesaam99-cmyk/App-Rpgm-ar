@@ -139,6 +139,14 @@
     <!-- Advanced Options / Pipeline Toggles -->
     <string name="advanced_options_title">خيارات متقدمة</string>
     <string name="batch_size_label">حجم الدفعة (نصوص/طلب)</string>
+    <string name="batch_size_custom_label">عدد مخصص (%1$d–%2$d)</string>
+    <string name="batch_size_apply">تطبيق</string>
+    <string name="batch_size_decrease_desc">إنقاص حجم الدفعة بمقدار 5</string>
+    <string name="batch_size_increase_desc">زيادة حجم الدفعة بمقدار 5</string>
+    <string name="batch_size_limit_error_fmt">الحد المسموح به هو من %1$d إلى %2$d نص/طلب.</string>
+    <string name="batch_size_warning_title">تحذير: تجاوز الحد الموصى به (%1$d نص/طلب)</string>
+    <string name="batch_size_warning_standard_body">زيادة الدفعة فوق %1$d في المحركات المجانية (Google يقيّد الطلب بنحو 3,800 حرف) قد تسبب تقسيم الدفعة تلقائياً أو حظراً مؤقتاً (HTTP 429) أو ترك بعض الأسطر غير مترجمة.</string>
+    <string name="batch_size_warning_ai_body">زيادة الدفعة فوق %1$d قد تسبب اقتطاع الاستجابة أو فقدان أرقام بعض الأسطر، مما يضطر التطبيق لتقسيم الدفعات وإبطاء الترجمة. كما يبقى حد الأحرف الآمن مفعلاً لكل طلب.</string>
     <string name="toggle_script_setname_title">ترجمة أسماء الشخصيات في السكربتات (.setName)</string>
     <string name="toggle_script_setname_desc">مغلق افتراضياً لحماية الشيفرات — يترجم فقط النصوص داخل .setName("…")</string>
     <string name="toggle_proofread_title">التدقيق اللغوي العربي (مرحلة ثانية)</string>

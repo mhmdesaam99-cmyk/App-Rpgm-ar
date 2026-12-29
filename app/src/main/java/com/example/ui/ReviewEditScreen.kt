@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -169,7 +170,7 @@ fun ReviewEditDialogScreen(
             contentWindowInsets = WindowInsets.safeDrawing,
             topBar = {
                 Surface(color = SlateBg, shadowElevation = 2.dp) {
-                    Column {
+                    Column(modifier = Modifier.statusBarsPadding()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()

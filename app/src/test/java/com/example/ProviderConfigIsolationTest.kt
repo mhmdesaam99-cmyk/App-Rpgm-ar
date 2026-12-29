@@ -5,6 +5,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.AiProvider
 import com.example.data.LocalAiRunMode
 import com.example.data.SecureApiKeyStore
+import com.example.data.ExtractedEntry
+import com.example.engine.GeminiTranslatorEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -153,5 +155,55 @@ class ProviderConfigIsolationTest {
         store.saveLocalAiRunMode(LocalAiRunMode.LOCAL_SERVER)
         store.saveLocalAiServerUrl("http://127.0.0.1:8080")
         assertTrue(store.isProviderConfigured(AiProvider.LOCAL_AI))
+    }
+
+    @Test
+    fun `batch size allows up to 100 clamps out of range and preserves local_ai lock`() {
+        store.saveBatchSize(AiProvider.STANDARD, 60)
+        assertEquals(60, store.getBatchSize(AiProvider.STANDARD))
+
+        store.saveBatchSize(AiProvider.GEMINI, 100)
+        assertEquals(100, store.getBatchSize(AiProvider.GEMINI))
+
+        store.saveBatchSize(AiProvider.OPENAI, 150)
+        assertEquals(SecureApiKeyStore.MAX_BATCH_SIZE, store.getBatchSize(AiProvider.OPENAI))
+
+        store.saveBatchSize(AiProvider.STANDARD, 1)
+        assertEquals(SecureApiKeyStore.MIN_BATCH_SIZE, store.getBatchSize(AiProvider.STANDARD))
+
+        store.saveBatchSize(AiProvider.LOCAL_AI, 80)
+        assertEquals(1, store.getBatchSize(AiProvider.LOCAL_AI))
+    }
+
+    @Test
+    fun `recommendedMaxBatchSizeFor returns expected safe limits per provider`() {
+        assertEquals(30, SecureApiKeyStore.recommendedMaxBatchSizeFor(AiProvider.STANDARD))
+        assertEquals(30, SecureApiKeyStore.recommendedMaxBatchSizeFor(AiProvider.GEMINI))
+        assertEquals(30, SecureApiKeyStore.recommendedMaxBatchSizeFor(AiProvider.OPENAI))
+        assertEquals(50, SecureApiKeyStore.recommendedMaxBatchSizeFor(AiProvider.LOCAL))
+        assertEquals(1, SecureApiKeyStore.recommendedMaxBatchSizeFor(AiProvider.LOCAL_AI))
+    }
+
+    @Test
+    fun `chunkEntriesForTranslation honors large maxItems while still respecting maxChars`() {
+        val shortEntries = (1..80).map { i ->
+            ExtractedEntry(id = i, text = "Hi $i", path = emptyList())
+        }
+        val singleChunk = GeminiTranslatorEngine.chunkEntriesForTranslation(
+            entries = shortEntries,
+            maxItems = 80
+        )
+        assertEquals(1, singleChunk.size)
+        assertEquals(80, singleChunk.first().size)
+
+        val longEntries = (1..80).map { i ->
+            ExtractedEntry(id = i, text = "Dialog line number $i: " + "A".repeat(80), path = emptyList())
+        }
+        val charSplitChunks = GeminiTranslatorEngine.chunkEntriesForTranslation(
+            entries = longEntries,
+            maxItems = 80
+        )
+        assertTrue(charSplitChunks.size > 1)
+        assertEquals(80, charSplitChunks.sumOf { it.size })
     }
 }

@@ -159,14 +159,14 @@ class SecureApiKeyStore(context: Context) {
         else -> prefs.getInt(
             batchSizePrefFor(provider),
             prefs.getInt(KEY_BATCH_SIZE, DEFAULT_BATCH_SIZE)
-        ).coerceIn(5, 50)
+        ).coerceIn(MIN_BATCH_SIZE, MAX_BATCH_SIZE)
     }
 
     fun saveBatchSize(batchSize: Int) = saveBatchSize(getActiveProvider(), batchSize)
 
     fun saveBatchSize(provider: AiProvider, batchSize: Int) {
         if (provider == AiProvider.LOCAL_AI) return
-        val clamped = batchSize.coerceIn(5, 50)
+        val clamped = batchSize.coerceIn(MIN_BATCH_SIZE, MAX_BATCH_SIZE)
         prefs.edit()
             .putInt(batchSizePrefFor(provider), clamped)
             .commit()
@@ -446,6 +446,8 @@ class SecureApiKeyStore(context: Context) {
         const val DEFAULT_LOCAL_SOURCE_LANG = "en"
         const val DEFAULT_BATCH_DELAY_MS = 1_000L
         const val DEFAULT_BATCH_SIZE = 20
+        const val MIN_BATCH_SIZE = 5
+        const val MAX_BATCH_SIZE = 100
 
         private const val KEY_ACTIVE_PROVIDER = "active_ai_provider"
         private const val KEY_CIPHERTEXT = "encrypted_api_key"
@@ -508,6 +510,14 @@ class SecureApiKeyStore(context: Context) {
             AiProvider.STANDARD -> DEFAULT_STANDARD_MODEL
             AiProvider.LOCAL -> DEFAULT_LOCAL_MODEL
             AiProvider.LOCAL_AI -> DEFAULT_LOCAL_AI_MODEL
+        }
+
+        fun recommendedMaxBatchSizeFor(provider: AiProvider): Int = when (provider) {
+            AiProvider.STANDARD -> 30
+            AiProvider.GEMINI -> 30
+            AiProvider.OPENAI -> 30
+            AiProvider.LOCAL -> 50
+            AiProvider.LOCAL_AI -> 1
         }
     }
 }
