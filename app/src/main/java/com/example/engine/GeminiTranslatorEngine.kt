@@ -470,6 +470,49 @@ class GeminiTranslatorEngine(
                     }
                 }
             }
+
+            // Targeted single-item retry for any plain lines returned untranslated in English
+            if (targetLanguage == TargetLanguage.ARABIC) {
+                for (entry in batch) {
+                    if (entry.id in keptOriginal) continue
+                    val currentText = translated[entry.id] ?: continue
+                    if (!PostCorrectionRules.isExactUntranslatedLatinEcho(entry.text, currentText)) continue
+                    val echoHint = "CRITICAL: The previous output left this line untranslated in the source language. Translate it naturally and faithfully into Arabic while preserving all RPG Maker escape codes exactly."
+                    onLog(
+                        LogLevel.WARN,
+                        "السطر #${entry.id} عاد بالإنجليزية دون ترجمة — محاولة إعادة ترجمته منفرداً…"
+                    )
+                    try {
+                        val (retryOutcome, nextIdx) = executeAcrossModelChain(
+                            apiKey = apiKey,
+                            targetLanguage = targetLanguage,
+                            items = listOf(entry),
+                            modelChain = modelChain,
+                            startModelIndex = currentModelIndex,
+                            glossary = glossary,
+                            repairHint = echoHint,
+                            onRateLimitWaitSeconds = onRateLimitWaitSeconds,
+                            onModelSwitched = onModelSwitched,
+                            onLog = onLog
+                        )
+                        currentModelIndex = nextIdx
+                        val retried = (retryOutcome as? ApiCallOutcome.Parsed)?.map?.get(entry.id)
+                        val escapeOk = retried != null && (!validateEscapeCodes || EscapeCodeValidator.validate(entry.text, retried).isValid)
+                        if (retried != null && escapeOk && !PostCorrectionRules.isUntranslatedLatinEcho(entry.text, retried)) {
+                            translated[entry.id] = retried
+                            onLog(LogLevel.INFO, "تمت إعادة ترجمة السطر #${entry.id} بنجاح.")
+                        } else {
+                            keptOriginal.add(entry.id)
+                            onLog(LogLevel.WARN, "السطر #${entry.id} لا يزال بالإنجليزية بعد إعادة المحاولة — تم تمييزه بتنبيه للمراجعة.")
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        keptOriginal.add(entry.id)
+                        onLog(LogLevel.WARN, "تعذرت إعادة ترجمة السطر #${entry.id}: ${e.message}")
+                    }
+                }
+            }
         } finally {
             if (didSplit) {
                 onSplittingStatus(false)

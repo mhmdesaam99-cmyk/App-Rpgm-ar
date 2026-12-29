@@ -479,9 +479,32 @@ class LocalTranslatorEngine(
         }
 
         // Step 6 & 7: Arabic refiner + single-pass post-correction rules
-        val finalCandidate = applyPostPipeline(rawTranslated, targetLanguage, localizePunctuation, postRules)
+        var finalCandidate = applyPostPipeline(rawTranslated, targetLanguage, localizePunctuation, postRules)
 
-        // Step 8: Final strict validation — never auto-save warnings into Translation Memory
+        // Step 7.5: If ML Kit echoed English back unchanged (common on quirky capitalization like
+        // "UGh...my head..."), retry once with normalized spacing/casing, and never cache echoes!
+        if (targetLanguage == TargetLanguage.ARABIC &&
+            PostCorrectionRules.isUntranslatedLatinEcho(original, finalCandidate)
+        ) {
+            val normalizedForRetry = normalizeQuirkyEnglishForRetry(original)
+            if (normalizedForRetry != original) {
+                val retryOutcome = translateChunkWithSafeMasking(
+                    normalizedForRetry,
+                    targetLanguage,
+                    safeGlossary,
+                    validateEscapeCodes,
+                    translateFn
+                )
+                if (retryOutcome is NeuralLineOutcome.Translated) {
+                    val refinedRetry = applyPostPipeline(retryOutcome.text, targetLanguage, localizePunctuation, postRules)
+                    if (!PostCorrectionRules.isUntranslatedLatinEcho(original, refinedRetry)) {
+                        finalCandidate = refinedRetry
+                    }
+                }
+            }
+        }
+
+        // Step 8: Final strict validation — never auto-save warnings or untranslated echoes into TM
         if (EscapeCodeMasker.hasUnrestoredSafeTokens(finalCandidate)) {
             onStats(0, 0, 0, 1)
             return NeuralLineOutcome.MismatchFallback("بقايا مؤقتات غير متوقعة", isEscapeMismatch = false)
@@ -493,10 +516,24 @@ class LocalTranslatorEngine(
                 return NeuralLineOutcome.MismatchFallback(check.formatMismatchSummary(), isEscapeMismatch = true)
             }
         }
+        if (targetLanguage == TargetLanguage.ARABIC &&
+            PostCorrectionRules.isUntranslatedLatinEcho(original, finalCandidate)
+        ) {
+            onStats(0, 0, 0, 1)
+            return NeuralLineOutcome.MismatchFallback("أُعيد النص بالإنجليزية دون ترجمة", isEscapeMismatch = false)
+        }
 
         tmSave?.invoke(original, finalCandidate, TmOrigin.AUTO_MLKIT)
         onStats(0, 0, 1, 0)
         return NeuralLineOutcome.Translated(finalCandidate, LineHitSource.ENGINE)
+    }
+
+    private fun normalizeQuirkyEnglishForRetry(input: String): String {
+        val spacedEllipsis = input.replace(Regex("\\.{3,}(?=[A-Za-z])"), "... ")
+        val fixedCase = spacedEllipsis.replace(Regex("\\b([A-Z]{2})([a-z]{1,})\\b")) { m ->
+            m.groupValues[1].lowercase().replaceFirstChar { it.uppercase() } + m.groupValues[2]
+        }
+        return fixedCase.replace(Regex(" {2,}"), " ")
     }
 
     private fun applyPostPipeline(

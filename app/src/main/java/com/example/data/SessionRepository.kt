@@ -151,7 +151,8 @@ class SessionRepository(
     suspend fun saveImportedSession(
         files: List<ImportedFileOutcome>,
         targetLanguage: String,
-        autoDownload: Boolean
+        autoDownload: Boolean,
+        skipAlreadyArabicFilter: ExtractionFilterConfig? = null
     ) = withContext(Dispatchers.IO) {
         clearAllSessionDataInternal()
         ensureDirs()
@@ -163,14 +164,53 @@ class SessionRepository(
                 .thenBy { it.payload.filePath.lowercase() }
         )
 
+        val detectArabic = skipAlreadyArabicFilter != null &&
+            skipAlreadyArabicFilter.skipAlreadyArabic &&
+            targetLanguage.equals(TargetLanguage.ARABIC.code, ignoreCase = true)
+
         val entities = sorted.mapIndexed { index, outcome ->
             val payload = outcome.payload
             val safeKey = sha256Short(payload.filePath)
             val originalRef = "$safeKey.orig"
             writeBytesAtomic(File(originalsDir, originalRef), payload.rawBytes)
 
+            var checkpointRef: String? = null
+            var preCompletedCount = 0
             val (status, totalEntries, errorMsg) = when (val res = outcome.parseResult) {
-                is ParseResult.Success -> Triple(FileStatus.PENDING, res.entries.size, null)
+                is ParseResult.Success -> {
+                    if (detectArabic && skipAlreadyArabicFilter != null) {
+                        val arabicMap = linkedMapOf<Int, String>()
+                        for (entry in res.entries) {
+                            if (skipAlreadyArabicFilter.isAlreadyTranslatedArabic(entry.text)) {
+                                arabicMap[entry.id] = entry.text
+                            }
+                        }
+                        if (arabicMap.isNotEmpty()) {
+                            preCompletedCount = arabicMap.size
+                            val ref = "$safeKey.ckpt"
+                            val mapObj = JSONObject()
+                            for ((id, text) in arabicMap) {
+                                mapObj.put(id.toString(), text)
+                            }
+                            val ckptJson = JSONObject()
+                                .put("translated", mapObj)
+                                .put("warnings", JSONArray())
+                                .put("userEdited", JSONArray())
+                                .put("autoOriginals", JSONObject())
+                            writeBytesAtomic(
+                                confinedFile(checkpointsDir, ref),
+                                ckptJson.toString().toByteArray(Charsets.UTF_8)
+                            )
+                            checkpointRef = ref
+                        }
+                    }
+                    val fileStatus = if (preCompletedCount >= res.entries.size && res.entries.isNotEmpty()) {
+                        FileStatus.COMPLETED
+                    } else {
+                        FileStatus.PENDING
+                    }
+                    Triple(fileStatus, res.entries.size, null)
+                }
                 is ParseResult.NoText -> Triple(
                     FileStatus.SKIPPED,
                     0,
@@ -191,11 +231,11 @@ class SessionRepository(
                 status = status.rawValue,
                 errorMessage = errorMsg,
                 totalEntries = totalEntries,
-                completedEntries = 0,
+                completedEntries = preCompletedCount,
                 warningCount = 0,
                 originalFileRef = originalRef,
                 translatedFileRef = null,
-                checkpointFileRef = null,
+                checkpointFileRef = checkpointRef,
                 isSelected = status == FileStatus.PENDING
             )
         }

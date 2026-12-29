@@ -85,6 +85,38 @@ class LocalQualityRepository(
         )
     }
 
+    /**
+     * Loads all `USER_EDITED` overrides for [targetLang] in a single SQL query,
+     * keyed by normalized source text. Most recently updated edit wins across source languages.
+     */
+    suspend fun getUserEditedMapForTarget(targetLang: String): Map<String, String> = withContext(Dispatchers.IO) {
+        val dst = targetLang.trim().lowercase()
+        val rows = tmDao.getByTargetLangAndOrigin(dst, TmOrigin.USER_EDITED.rawValue)
+        if (rows.isEmpty()) return@withContext emptyMap()
+        LinkedHashMap<String, String>(rows.size).apply {
+            for (row in rows) {
+                if (row.normalizedSource.isNotEmpty() && row.translation.isNotBlank()) {
+                    put(row.normalizedSource, row.translation)
+                }
+            }
+        }
+    }
+
+    suspend fun deleteUserEditedTmEntry(
+        sourceLang: String,
+        targetLang: String,
+        originalText: String
+    ) = withContext(Dispatchers.IO) {
+        val key = LocalSentenceSplitter.normalizeKey(originalText)
+        if (key.isEmpty()) return@withContext
+        tmDao.deleteByKeyAndOrigin(
+            sourceLang = sourceLang.trim().lowercase(),
+            targetLang = targetLang.trim().lowercase(),
+            normalizedSource = key,
+            expectedOrigin = TmOrigin.USER_EDITED.rawValue
+        )
+    }
+
     suspend fun clearTm() = withContext(Dispatchers.IO) {
         tmDao.clearAll()
     }

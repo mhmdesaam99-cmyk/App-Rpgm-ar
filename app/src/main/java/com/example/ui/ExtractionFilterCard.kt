@@ -348,6 +348,13 @@ fun ExtractionFilterCard(
                         testTag = "filter_skip_pure_tags_checkbox"
                     )
                     FilterCheckboxRow(
+                        title = stringResource(R.string.extract_filter_skip_arabic_title),
+                        subtitle = stringResource(R.string.extract_filter_skip_arabic_desc),
+                        checked = filter.skipAlreadyArabic,
+                        onCheckedChange = { checked -> onUpdate { it.copy(skipAlreadyArabic = checked) } },
+                        testTag = "filter_skip_arabic_checkbox"
+                    )
+                    FilterCheckboxRow(
                         title = stringResource(R.string.extract_filter_fix_format_title),
                         subtitle = stringResource(R.string.extract_filter_fix_format_desc),
                         checked = filter.fixLineFormatting,

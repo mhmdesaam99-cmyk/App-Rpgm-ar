@@ -125,6 +125,7 @@ class StandardTranslatorEngine(
                     else -> continue
                 }
 
+                val echoCandidates = mutableListOf<Pair<ExtractedEntry, EscapeCodeMasker.MaskedText>>()
                 for ((entry, masked) in maskedItems) {
                     if (masked.text.isBlank()) {
                         translated[entry.id] = masked.fixedPrefix + masked.fixedSuffix
@@ -159,8 +160,91 @@ class StandardTranslatorEngine(
                         translated[entry.id] = entry.text
                         keptOriginal.add(entry.id)
                         escapeMismatchIds.add(entry.id)
+                    } else if (targetLanguage == TargetLanguage.ARABIC &&
+                        PostCorrectionRules.isUntranslatedLatinEcho(entry.text, restored)
+                    ) {
+                        translated[entry.id] = restored
+                        echoCandidates.add(entry to masked)
                     } else {
                         translated[entry.id] = restored
+                    }
+                }
+
+                // Attempt targeted recovery for any lines echoed unchanged in English.
+                if (echoCandidates.isNotEmpty()) {
+                    var unresolvedEchoes = echoCandidates.toList()
+                    if (engineId == ENGINE_GOOGLE && outboundItems.size > 1) {
+                        val stillEcho = mutableListOf<Pair<ExtractedEntry, EscapeCodeMasker.MaskedText>>()
+                        for ((i, pair) in unresolvedEchoes.withIndex()) {
+                            val (entry, masked) = pair
+                            if (i > 0) delay(GOOGLE_PER_LINE_PACE_MS)
+                            val singleRaw = try {
+                                googleSingleRequest(targetLanguage.code, masked.text)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            }
+                            val singleRestored = singleRaw?.let {
+                                val u = EscapeCodeMasker.unmaskWithFilter(it, masked, activeFilter.inlinePattern)
+                                val okEscape = !validateEscapeCodes || EscapeCodeValidator.validate(entry.text, u.text).isValid
+                                if (u.isClean && okEscape && !PostCorrectionRules.isUntranslatedLatinEcho(entry.text, u.text)) {
+                                    u.text
+                                } else null
+                            }
+                            if (singleRestored != null) {
+                                translated[entry.id] = singleRestored
+                            } else {
+                                stillEcho.add(pair)
+                            }
+                        }
+                        unresolvedEchoes = stillEcho
+                    }
+
+                    if (unresolvedEchoes.isNotEmpty()) {
+                        for (fallbackId in engineChain.drop(idx + 1)) {
+                            if (unresolvedEchoes.isEmpty()) break
+                            val fallbackMap = try {
+                                when (fallbackId) {
+                                    ENGINE_GOOGLE -> translateViaGoogle(targetLanguage, unresolvedEchoes, onLog)
+                                    ENGINE_BING -> translateViaBing(targetLanguage, unresolvedEchoes)
+                                    ENGINE_MYMEMORY -> translateViaMyMemory(targetLanguage, unresolvedEchoes)
+                                    ENGINE_LINGVA -> translateViaLingva(targetLanguage, unresolvedEchoes)
+                                    else -> emptyMap()
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                emptyMap()
+                            }
+                            if (fallbackMap.isEmpty()) continue
+                            val nextUnresolved = mutableListOf<Pair<ExtractedEntry, EscapeCodeMasker.MaskedText>>()
+                            for (pair in unresolvedEchoes) {
+                                val (entry, masked) = pair
+                                val raw = fallbackMap[entry.id]
+                                val recovered = raw?.let {
+                                    val u = EscapeCodeMasker.unmaskWithFilter(it, masked, activeFilter.inlinePattern)
+                                    val okEscape = !validateEscapeCodes || EscapeCodeValidator.validate(entry.text, u.text).isValid
+                                    if (u.isClean && okEscape && !PostCorrectionRules.isUntranslatedLatinEcho(entry.text, u.text)) {
+                                        u.text
+                                    } else null
+                                }
+                                if (recovered != null) {
+                                    translated[entry.id] = recovered
+                                } else {
+                                    nextUnresolved.add(pair)
+                                }
+                            }
+                            unresolvedEchoes = nextUnresolved
+                        }
+                    }
+
+                    for ((entry, _) in unresolvedEchoes) {
+                        keptOriginal.add(entry.id)
+                        onLog(
+                            LogLevel.WARN,
+                            "السطر #${entry.id} أُعيد بالإنجليزية دون ترجمة من جميع المحركات المتاحة — تم تمييزه بتنبيه للمراجعة."
+                        )
                     }
                 }
 

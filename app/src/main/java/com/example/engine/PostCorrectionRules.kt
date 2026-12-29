@@ -214,6 +214,44 @@ object PostCorrectionRules {
         return false
     }
 
+    /**
+     * Returns true when an Arabic translation output is still effectively untranslated
+     * Latin/English text (zero Arabic letters and at least 4 Latin letters after stripping
+     * RPG Maker control codes and metadata lines).
+     */
+    fun isUntranslatedLatinEcho(source: String, translation: String): Boolean {
+        val src = source.trim()
+        val dst = translation.trim()
+        if (src.isEmpty() || dst.isEmpty()) return false
+        if (PlainTextParser.isMetadataTagLine(src)) return false
+        if (src.length >= 3 && src.first() == '<' && src.last() == '>' && !src.contains('\n')) return false
+
+        val srcWithoutCodes = EscapeCodeMasker.splitAroundControlCodes(src)
+            .filterIsInstance<EscapeCodeMasker.Segment.Text>()
+            .joinToString(" ") { it.value }
+            .trim()
+        if (LATIN_LETTER_REGEX.findAll(srcWithoutCodes).count() < 4) return false
+
+        val dstWithoutCodes = EscapeCodeMasker.splitAroundControlCodes(dst)
+            .filterIsInstance<EscapeCodeMasker.Segment.Text>()
+            .joinToString(" ") { it.value }
+            .trim()
+        val dstArabicCount = ARABIC_LETTER_REGEX.findAll(dstWithoutCodes).count()
+        val dstLatinCount = LATIN_LETTER_REGEX.findAll(dstWithoutCodes).count()
+        return dstArabicCount == 0 && dstLatinCount >= 4
+    }
+
+    /**
+     * Stricter check used before spending an extra AI API retry call: only triggers when
+     * the returned text is still effectively identical to the source English line.
+     */
+    fun isExactUntranslatedLatinEcho(source: String, translation: String): Boolean {
+        if (!isUntranslatedLatinEcho(source, translation)) return false
+        val normSrc = LocalSentenceSplitter.normalizeKey(source).lowercase()
+        val normDst = LocalSentenceSplitter.normalizeKey(translation).lowercase()
+        return normSrc == normDst
+    }
+
     private fun replaceInSegment(
         segment: String,
         combinedRegex: Regex,

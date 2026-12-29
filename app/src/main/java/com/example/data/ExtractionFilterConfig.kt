@@ -47,6 +47,7 @@ data class ExtractionFilterConfig(
     val hideDuplicates: Boolean = true,
     val includeScripts: Boolean = false,
     val skipPureTagLines: Boolean = true,
+    val skipAlreadyArabic: Boolean = true,
     val fixLineFormatting: Boolean = true,
     val hideNamesAndVars: Boolean = true,
     val hideColorsAndStyles: Boolean = true,
@@ -118,6 +119,21 @@ data class ExtractionFilterConfig(
     }
 
     /**
+     * Returns true when [text] is already translated into Arabic (ignoring RPG Maker tags/codes).
+     * Mixed lines where English still dominates (e.g. "اه، FUUUUCK!") return false so they get
+     * extracted and translated when resuming a partially translated file.
+     */
+    fun isAlreadyTranslatedArabic(text: String): Boolean {
+        if (text.isBlank()) return false
+        val regex = buildActiveTagRegex() ?: Regex(FULL_TAG_FALLBACK_PATTERN)
+        val stripped = regex.replace(text, " ")
+        val arabicCount = ARABIC_LETTER_REGEX.findAll(stripped).count()
+        if (arabicCount == 0) return false
+        val latinCount = LATIN_LETTER_REGEX.findAll(stripped).count()
+        return latinCount == 0 || (arabicCount >= latinCount * 2 && latinCount <= 6)
+    }
+
+    /**
      * Normalizes spacing and double-dot ellipses around preserved line breaks without touching tags.
      */
     fun formatTextSafely(text: String): String {
@@ -143,6 +159,8 @@ data class ExtractionFilterConfig(
         private const val FULL_TAG_FALLBACK_PATTERN =
             """\\[nN](?:[dDtTaAgGpP])?<[^>]*>|\\[a-zA-Z]+\[[^\]]*]|<[^>\r\n]+>|\\(?:fi|fb|fr|fn|fs|auto|nw|nc)(?![a-zA-Z])|\\[{}.!|<>^$*#\\]|%[0-9]+|\\[cCgG](?![a-zA-Z\[<])|\r?\n|\\n(?![a-zA-Z\[<])"""
 
+        private val ARABIC_LETTER_REGEX = Regex("""[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]""")
+        private val LATIN_LETTER_REGEX = Regex("""[A-Za-z]""")
         private val TWO_DOT_ELLIPSIS_REGEX = Regex("""(?<!\.)\.\.(?!\.)""")
         private val MULTI_SPACE_REGEX = Regex("""[ \t]{2,}""")
         private val SPACE_BEFORE_PUNCT_REGEX = Regex("""[ \t]+([،؛؟.!,:])""")

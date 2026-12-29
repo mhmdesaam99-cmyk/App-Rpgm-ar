@@ -161,7 +161,13 @@ object AppRuntime {
                 apiKeyStore?.isLocalTmEnabled() ?: true
             },
             tmLookupProvider = { src, dst, orig ->
-                localQualityRepository?.lookupTm(src, dst, orig)?.translation
+                localQualityRepository?.lookupTm(src, dst, orig)
+                    ?.takeUnless { entry ->
+                        dst.equals("ar", ignoreCase = true) &&
+                            entry.origin == com.example.data.TmOrigin.AUTO_MLKIT.rawValue &&
+                            com.example.engine.PostCorrectionRules.isUntranslatedLatinEcho(orig, entry.translation)
+                    }
+                    ?.translation
             },
             tmSaveProvider = { src, dst, orig, trans, origin ->
                 localQualityRepository?.saveTmEntry(src, dst, orig, trans, origin)

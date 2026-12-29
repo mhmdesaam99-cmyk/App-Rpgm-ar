@@ -353,6 +353,8 @@
     <string name="extract_filter_preview_label">معاينة فورية قبل الإرسال</string>
     <string name="extract_filter_skip_pure_title">تخطّي الأسطر المكونة من رموز فقط</string>
     <string name="extract_filter_skip_pure_desc">يمنع إرسال أسطر مثل \\c[18]\\n[1] للمترجم ويحفظها كما هي.</string>
+    <string name="extract_filter_skip_arabic_title">تخطّي النصوص العربية (الإنجليزية فقط)</string>
+    <string name="extract_filter_skip_arabic_desc">يتعرّف تلقائياً على الأسطر المترجمة بالعربية ويحفظها كما هي، ويستخرج النصوص الإنجليزية المتبقية فقط.</string>
     <string name="extract_filter_hide_dup_title">إخفاء النصوص المكررة</string>
     <string name="extract_filter_hide_dup_desc">يترجم الجملة المكررة مرة واحدة ويوحّد نتيجتها في كل الملف.</string>
     <string name="extract_filter_fix_format_title">تنظيف تنسيق الأسطر</string>

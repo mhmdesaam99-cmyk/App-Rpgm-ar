@@ -130,12 +130,15 @@ data class TranslatorUiState(
     val errorCount: Int
         get() = files.count { FileStatus.fromRaw(it.status) == FileStatus.ERROR }
 
+    val visibleQueueFiles: List<FileQueueEntity>
+        get() = files.filter { FileStatus.fromRaw(it.status) != FileStatus.SKIPPED }
+
     val selectedFilesCount: Int
         get() = files.count { it.isSelected && FileStatus.fromRaw(it.status) != FileStatus.SKIPPED }
 
     val allSelectableChecked: Boolean
         get() {
-            val selectable = files.filter { it.isSupported }
+            val selectable = visibleQueueFiles.filter { it.isSupported }
             return selectable.isNotEmpty() && selectable.all { it.isSelected }
         }
 
@@ -771,12 +774,19 @@ class TranslatorViewModel(
             repository.updateFileAfterRescan(entity.filePath, result)
             when (result) {
                 is ParseResult.Success -> {
-                    AppRuntime.appendLog(
-                        LogLevel.INFO,
-                        entity.fileName,
-                        "إعادة الفحص نجحت: تم استخراج ${result.entries.size} نص قابل للترجمة."
-                    )
-                    emitMessage("تم العثور على ${result.entries.size} نص في ${entity.fileName}")
+                    val activeFilter = apiKeyStore.getExtractionFilter()
+                    val targetIsArabic = _uiState.value.currentLanguage == TargetLanguage.ARABIC
+                    val arabicCount = if (targetIsArabic && activeFilter.skipAlreadyArabic) {
+                        result.entries.count { activeFilter.isAlreadyTranslatedArabic(it.text) }
+                    } else 0
+                    val remaining = (result.entries.size - arabicCount).coerceAtLeast(0)
+                    val msg = if (arabicCount > 0) {
+                        "تم العثور على ${result.entries.size} نص ($arabicCount عربي محفوظ، متبقي $remaining غير عربي) في ${entity.fileName}"
+                    } else {
+                        "تم العثور على ${result.entries.size} نص في ${entity.fileName}"
+                    }
+                    AppRuntime.appendLog(LogLevel.INFO, entity.fileName, "إعادة الفحص نجحت: $msg")
+                    emitMessage(msg)
                 }
                 is ParseResult.NoText -> {
                     AppRuntime.appendLog(LogLevel.INFO, entity.fileName, "إعادة الفحص: لا توجد نصوص قابلة للترجمة.")
@@ -1126,8 +1136,27 @@ class TranslatorViewModel(
             }
         }
 
+        val activeFilter = apiKeyStore.getExtractionFilter()
+        val langCode = _uiState.value.currentLanguage.code
+        val detectArabic = activeFilter.skipAlreadyArabic &&
+            langCode.equals(TargetLanguage.ARABIC.code, ignoreCase = true)
+
+        var totalArabicSkipped = 0
+        var totalRemainingEntries = 0
+        if (detectArabic) {
+            for (o in outcomes) {
+                val res = o.parseResult as? ParseResult.Success ?: continue
+                val arCount = res.entries.count { activeFilter.isAlreadyTranslatedArabic(it.text) }
+                totalArabicSkipped += arCount
+                totalRemainingEntries += (res.entries.size - arCount).coerceAtLeast(0)
+            }
+        }
+
         val errCount = outcomes.count { it.parseResult is ParseResult.Error }
         val okCount = outcomes.count { it.parseResult is ParseResult.Success }
+        val hiddenNoTextCount = outcomes.count {
+            it.payload.isSupported && it.parseResult is ParseResult.NoText
+        }
         val supportedPayloads = outcomes.filter { it.payload.isSupported }
         val supportedCount = supportedPayloads.size
         val summaryLabel = formatArabicSupportedFilesCount(
@@ -1142,13 +1171,31 @@ class TranslatorViewModel(
             }
         }
 
-        val langCode = _uiState.value.currentLanguage.code
         val autoDl = _uiState.value.autoDownloadEnabled
-        repository.saveImportedSession(outcomes, targetLanguage = langCode, autoDownload = autoDl)
+        repository.saveImportedSession(
+            files = outcomes,
+            targetLanguage = langCode,
+            autoDownload = autoDl,
+            skipAlreadyArabicFilter = if (detectArabic) activeFilter else null
+        )
+        val alreadyFullArabicFiles = if (detectArabic) {
+            outcomes.count { o ->
+                val res = o.parseResult as? ParseResult.Success ?: return@count false
+                res.entries.isNotEmpty() && res.entries.all { activeFilter.isAlreadyTranslatedArabic(it.text) }
+            }
+        } else 0
+        val readyToTranslateFiles = (okCount - alreadyFullArabicFiles).coerceAtLeast(0)
+        val details = buildList {
+            add("$readyToTranslateFiles جاهز للترجمة")
+            if (alreadyFullArabicFiles > 0) add("$alreadyFullArabicFiles مكتمل بالعربية مسبقاً")
+            if (hiddenNoTextCount > 0) add("تم إخفاء $hiddenNoTextCount ملفاً بلا نصوص")
+            if (totalArabicSkipped > 0) add("تخطّي $totalArabicSkipped نصاً عربياً · متبقي $totalRemainingEntries غير عربي")
+            if (errCount > 0) add("$errCount أخطاء")
+        }.joinToString("، ")
         AppRuntime.appendLog(
             LogLevel.INFO,
             "الاستيراد",
-            "تم استيراد $summaryLabel ($okCount جاهز للترجمة، $errCount أخطاء)."
+            "تم استيراد $summaryLabel ($details)."
         )
         _uiState.update {
             it.copy(
@@ -1158,7 +1205,15 @@ class TranslatorViewModel(
                 activeFilePath = null
             )
         }
-        emitMessage("تم استيراد $summaryLabel وحفظها محلياً")
+        val toastText = when {
+            totalArabicSkipped > 0 ->
+                "تم اكتشاف $totalArabicSkipped نصاً عربياً محفوظاً — متبقي $totalRemainingEntries نصاً غير عربي للترجمة"
+            hiddenNoTextCount > 0 ->
+                "تم استيراد $okCount ملفاً بها نصوص (تم إخفاء $hiddenNoTextCount ملفاً بلا نصوص)"
+            else ->
+                "تم استيراد $summaryLabel وحفظها محلياً"
+        }
+        emitMessage(toastText)
     }
 
     fun startOrResumeTranslation() {
@@ -1497,6 +1552,12 @@ class TranslatorViewModel(
                         translation = newText,
                         origin = TmOrigin.USER_EDITED,
                         allowOverwriteUserEdited = true
+                    )
+                } else {
+                    localQualityRepo.deleteUserEditedTmEntry(
+                        sourceLang = apiKeyStore.getLocalSourceLanguage(),
+                        targetLang = _uiState.value.currentLanguage.code,
+                        originalText = existing.sourceText
                     )
                 }
                 val updatedItems = currentItems.map { item ->

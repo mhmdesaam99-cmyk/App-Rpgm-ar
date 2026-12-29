@@ -576,7 +576,7 @@ fun MainScreen(viewModel: TranslatorViewModel) {
                                                 horizontalArrangement = Arrangement.SpaceBetween
                                             ) {
                                                 Text(
-                                                    text = "${stringResource(R.string.queue_header)} (${uiState.selectedFilesCount}/${uiState.files.count { it.isSupported }})",
+                                                    text = "${stringResource(R.string.queue_header)} (${uiState.selectedFilesCount}/${uiState.visibleQueueFiles.count { it.isSupported }})",
                                                     style = MaterialTheme.typography.titleMedium,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
@@ -597,8 +597,36 @@ fun MainScreen(viewModel: TranslatorViewModel) {
                                             }
                                         }
 
+                                        if (uiState.visibleQueueFiles.isEmpty() && uiState.skippedCount > 0) {
+                                            item(key = "queue_empty_skipped") {
+                                                Surface(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("queue_all_skipped_notice"),
+                                                    shape = RoundedCornerShape(16.dp),
+                                                    color = MaterialTheme.colorScheme.surfaceContainerLow
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier.padding(16.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = "لا توجد ملفات تحتوي على نصوص للاعب",
+                                                            style = MaterialTheme.typography.titleSmall,
+                                                            color = MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                        Text(
+                                                            text = "تم إخفاء ${uiState.skippedCount} ملفاً فارغاً من القائمة تلقائياً، وتبقى محفوظة داخلياً عند التصدير كـ ZIP.",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
                                         items(
-                                            items = uiState.files,
+                                            items = uiState.visibleQueueFiles,
                                             key = { it.filePath }
                                         ) { entity ->
                                             FileQueueItemCard(

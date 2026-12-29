@@ -235,6 +235,7 @@ class SecureApiKeyStore(context: Context) {
             prefs.getBoolean(KEY_SCRIPT_SETNAME_ENABLED, false)
         ),
         skipPureTagLines = prefs.getBoolean(KEY_FILTER_SKIP_PURE_TAGS, true),
+        skipAlreadyArabic = prefs.getBoolean(KEY_FILTER_SKIP_ARABIC, true),
         fixLineFormatting = prefs.getBoolean(KEY_FILTER_FIX_FORMATTING, true),
         hideNamesAndVars = prefs.getBoolean(KEY_FILTER_HIDE_NAMES_VARS, true),
         hideColorsAndStyles = prefs.getBoolean(KEY_FILTER_HIDE_COLORS_STYLES, true),
@@ -251,6 +252,7 @@ class SecureApiKeyStore(context: Context) {
             .putBoolean(KEY_FILTER_HIDE_DUPLICATES, config.hideDuplicates)
             .putBoolean(KEY_FILTER_INCLUDE_SCRIPTS, config.includeScripts)
             .putBoolean(KEY_FILTER_SKIP_PURE_TAGS, config.skipPureTagLines)
+            .putBoolean(KEY_FILTER_SKIP_ARABIC, config.skipAlreadyArabic)
             .putBoolean(KEY_FILTER_FIX_FORMATTING, config.fixLineFormatting)
             .putBoolean(KEY_FILTER_HIDE_NAMES_VARS, config.hideNamesAndVars)
             .putBoolean(KEY_FILTER_HIDE_COLORS_STYLES, config.hideColorsAndStyles)
@@ -491,6 +493,7 @@ class SecureApiKeyStore(context: Context) {
         private const val KEY_FILTER_HIDE_DUPLICATES = "extract_filter_hide_duplicates"
         private const val KEY_FILTER_INCLUDE_SCRIPTS = "extract_filter_include_scripts"
         private const val KEY_FILTER_SKIP_PURE_TAGS = "extract_filter_skip_pure_tags"
+        private const val KEY_FILTER_SKIP_ARABIC = "extract_filter_skip_arabic"
         private const val KEY_FILTER_FIX_FORMATTING = "extract_filter_fix_formatting"
         private const val KEY_FILTER_HIDE_NAMES_VARS = "extract_filter_hide_names_vars"
         private const val KEY_FILTER_HIDE_COLORS_STYLES = "extract_filter_hide_colors_styles"

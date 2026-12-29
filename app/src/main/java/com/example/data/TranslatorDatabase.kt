@@ -219,6 +219,28 @@ interface TranslationMemoryDao {
     @Query("SELECT * FROM translation_memory ORDER BY updatedAt DESC")
     suspend fun getAll(): List<TranslationMemoryEntity>
 
+    @Query(
+        "SELECT * FROM translation_memory " +
+            "WHERE targetLang = :targetLang AND origin = :origin " +
+            "ORDER BY updatedAt ASC"
+    )
+    suspend fun getByTargetLangAndOrigin(
+        targetLang: String,
+        origin: String
+    ): List<TranslationMemoryEntity>
+
+    @Query(
+        "DELETE FROM translation_memory " +
+            "WHERE sourceLang = :sourceLang AND targetLang = :targetLang AND normalizedSource = :normalizedSource " +
+            "AND origin = :expectedOrigin"
+    )
+    suspend fun deleteByKeyAndOrigin(
+        sourceLang: String,
+        targetLang: String,
+        normalizedSource: String,
+        expectedOrigin: String
+    )
+
     @Query("DELETE FROM translation_memory")
     suspend fun clearAll()
 }

@@ -314,6 +314,7 @@ class TranslationForegroundService : Service() {
                         glossary = glossary,
                         overallIndex = processedIndex.coerceAtMost(translatableTotal),
                         overallTotal = translatableTotal,
+                        isExplicitRetry = isExplicitRetry,
                         onModelSwitched = { nextModel ->
                             activeModelId = nextModel
                             if (apiKeyStore.isAutoModelEnabled(provider)) {
@@ -372,9 +373,11 @@ class TranslationForegroundService : Service() {
         glossary: List<GlossaryEntry>,
         overallIndex: Int,
         overallTotal: Int,
+        isExplicitRetry: Boolean = false,
         onModelSwitched: (String) -> Unit
     ): Boolean {
         val repository = AppRuntime.getRepository(applicationContext)
+        val localQualityRepo = AppRuntime.getLocalQualityRepository(applicationContext)
         val apiKeyStore = AppRuntime.getApiKeyStore(applicationContext)
 
         val extractionFilter = apiKeyStore.getExtractionFilter()
@@ -442,11 +445,79 @@ class TranslationForegroundService : Service() {
             totalEntries = entries.size
         )
 
-        val pendingEntriesRaw = entries.filter { !checkpoint.translatedMap.containsKey(it.id) }
+        // Apply saved USER_EDITED fixes in one SQL query for all non-LOCAL_AI providers so
+        // manual corrections from Review & Edit are NEVER lost on re-translation or retry.
+        val userEditedByNormalized = if (provider != AiProvider.LOCAL_AI) {
+            localQualityRepo.getUserEditedMapForTarget(targetLanguage.code)
+        } else {
+            emptyMap()
+        }
+        var appliedUserEditedCount = 0
+        if (userEditedByNormalized.isNotEmpty()) {
+            for (entry in entries) {
+                if (entry.id in checkpoint.userEditedIds) continue
+                val key = com.example.engine.LocalSentenceSplitter.normalizeKey(entry.text)
+                val manual = userEditedByNormalized[key] ?: continue
+                val leadingWs = entry.text.takeWhile { it.isWhitespace() }
+                val trailingWs = entry.text.takeLastWhile { it.isWhitespace() }
+                val restored = if (leadingWs.isNotEmpty() || trailingWs.isNotEmpty()) {
+                    "$leadingWs${manual.trim()}$trailingWs"
+                } else {
+                    manual
+                }
+                val escapeOk = com.example.engine.EscapeCodeValidator
+                    .validate(entry.text, restored, ignoreCase = true)
+                    .isValid
+                if (escapeOk && !com.example.engine.EscapeCodeMasker.hasUnrestoredSafeTokens(restored)) {
+                    if (!checkpoint.autoOriginalMap.containsKey(entry.id)) {
+                        checkpoint.autoOriginalMap[entry.id] = checkpoint.translatedMap[entry.id] ?: entry.text
+                    }
+                    checkpoint.translatedMap[entry.id] = restored
+                    checkpoint.userEditedIds.add(entry.id)
+                    checkpoint.warningIds.remove(entry.id)
+                    appliedUserEditedCount++
+                }
+            }
+            if (appliedUserEditedCount > 0) {
+                AppRuntime.appendLog(
+                    LogLevel.INFO,
+                    entity.fileName,
+                    "تم تطبيق $appliedUserEditedCount تعديلاً يدوياً محفوظاً وتثبيتها دون إعادة ترجمتها."
+                )
+            }
+        }
+
+        // On explicit single-file retry, re-queue missing, warning, and untranslated English
+        // lines while strictly preserving user-edited entries.
+        val pendingEntriesRaw = entries.filter { entry ->
+            if (entry.id in checkpoint.userEditedIds && checkpoint.translatedMap.containsKey(entry.id)) {
+                return@filter false
+            }
+            val existing = checkpoint.translatedMap[entry.id] ?: return@filter true
+            if (!isExplicitRetry) return@filter false
+            entry.id in checkpoint.warningIds ||
+                (
+                    targetLanguage == TargetLanguage.ARABIC &&
+                        com.example.engine.PostCorrectionRules.isUntranslatedLatinEcho(entry.text, existing)
+                    )
+        }
+        if (isExplicitRetry) {
+            val requeuedRetryCount = pendingEntriesRaw.count { checkpoint.translatedMap.containsKey(it.id) }
+            for (entry in pendingEntriesRaw) {
+                checkpoint.warningIds.remove(entry.id)
+            }
+            if (requeuedRetryCount > 0) {
+                AppRuntime.appendLog(
+                    LogLevel.INFO,
+                    entity.fileName,
+                    "إعادة ترجمة $requeuedRetryCount سطراً كان يحتوي على تنبيه أو بقي غير مترجم (مع الحفاظ على التعديلات اليدوية)."
+                )
+            }
+        }
 
         // Skip lines containing ONLY RPG Maker tags/codes/punctuation when enabled
         var pureTagSkippedCount = 0
-        val pendingEntries = if (extractionFilter.skipPureTagLines) {
+        val afterPureTagFilter = if (extractionFilter.skipPureTagLines) {
             pendingEntriesRaw.filter { entry ->
                 if (extractionFilter.isPureTagOnly(entry.text)) {
                     checkpoint.translatedMap[entry.id] = entry.text
@@ -467,25 +538,53 @@ class TranslationForegroundService : Service() {
             )
         }
 
-        // Reuse already-translated identical strings from an earlier checkpoint when resuming
+        // Skip lines that are already translated into Arabic when enabled so uploading a
+        // partially-translated file only extracts and sends the remaining non-Arabic lines.
+        var arabicSkippedCount = 0
+        val pendingEntries = if (extractionFilter.skipAlreadyArabic && targetLanguage == TargetLanguage.ARABIC) {
+            afterPureTagFilter.filter { entry ->
+                if (extractionFilter.isAlreadyTranslatedArabic(entry.text)) {
+                    checkpoint.translatedMap[entry.id] = entry.text
+                    checkpoint.warningIds.remove(entry.id)
+                    arabicSkippedCount++
+                    false
+                } else {
+                    true
+                }
+            }
+        } else {
+            afterPureTagFilter
+        }
+        if (arabicSkippedCount > 0) {
+            AppRuntime.appendLog(
+                LogLevel.INFO,
+                entity.fileName,
+                "تم التعرّف على $arabicSkippedCount نصاً عربياً وتخطّيه — سيتم ترجمة ${pendingEntries.size} نصاً غير عربي فقط."
+            )
+        }
+
+        // Reuse already-translated CLEAN identical strings from an earlier checkpoint when resuming;
+        // never propagate a failed/warning or untranslated-English echo to duplicates.
         val unresolvedPending = mutableListOf<ExtractedEntry>()
         if (extractionFilter.hideDuplicates) {
             val knownByText = mutableMapOf<String, String>()
-            val knownWarningTexts = mutableSetOf<String>()
             for (entry in entries) {
                 val saved = checkpoint.translatedMap[entry.id] ?: continue
-                knownByText.putIfAbsent(entry.text, saved)
-                if (entry.id in checkpoint.warningIds) {
-                    knownWarningTexts.add(entry.text)
+                val isUserEdited = entry.id in checkpoint.userEditedIds
+                if (!isUserEdited) {
+                    if (entry.id in checkpoint.warningIds) continue
+                    if (targetLanguage == TargetLanguage.ARABIC &&
+                        com.example.engine.PostCorrectionRules.isUntranslatedLatinEcho(entry.text, saved)
+                    ) continue
+                }
+                if (isUserEdited || !knownByText.containsKey(entry.text)) {
+                    knownByText[entry.text] = saved
                 }
             }
             for (entry in pendingEntries) {
                 val reused = knownByText[entry.text]
                 if (reused != null) {
                     checkpoint.translatedMap[entry.id] = reused
-                    if (entry.text in knownWarningTexts) {
-                        checkpoint.warningIds.add(entry.id)
-                    }
                 } else {
                     unresolvedPending.add(entry)
                 }
@@ -517,7 +616,7 @@ class TranslationForegroundService : Service() {
             provider != AiProvider.LOCAL
 
         try {
-            if ((pureTagSkippedCount > 0 || unresolvedPending.size != pendingEntries.size) && unresolvedPending.isEmpty()) {
+            if ((pureTagSkippedCount > 0 || arabicSkippedCount > 0 || unresolvedPending.size != pendingEntries.size) && unresolvedPending.isEmpty()) {
                 latestCheckpointRef = repository.persistBatchCheckpoint(
                     filePath = filePath,
                     checkpoint = checkpoint,
@@ -668,15 +767,42 @@ class TranslationForegroundService : Service() {
                     proofreadMap
                 }
 
+                // Flag any lingering untranslated English echoes targeting Arabic so they never
+                // pass silently as "completed" without a warning badge.
+                val untranslatedEchoRepIds = mutableSetOf<Int>()
+                if (targetLanguage == TargetLanguage.ARABIC) {
+                    for ((repId, translatedText) in finalBatchMap) {
+                        val origEntry = originalById[repId] ?: continue
+                        if (repId in result.keptOriginalIds || repId in extraWarningRepIds) continue
+                        if (com.example.engine.PostCorrectionRules.isUntranslatedLatinEcho(origEntry.text, translatedText)) {
+                            untranslatedEchoRepIds.add(repId)
+                            AppRuntime.appendLog(
+                                LogLevel.WARN,
+                                entity.fileName,
+                                "السطر #$repId بقي بالإنجليزية دون ترجمة — تم تمييزه بتنبيه للمراجعة أو إعادة المحاولة."
+                            )
+                        }
+                    }
+                }
+
+                val allWarningRepIds = result.keptOriginalIds + extraWarningRepIds + untranslatedEchoRepIds
                 for ((repId, translatedText) in finalBatchMap) {
                     val targetIds = targetIdsByRepId[repId] ?: listOf(repId)
                     for (id in targetIds) {
+                        if (id in checkpoint.userEditedIds) continue
                         checkpoint.translatedMap[id] = translatedText
+                        if (repId !in allWarningRepIds) {
+                            checkpoint.warningIds.remove(id)
+                        }
                     }
                 }
-                for (repId in (result.keptOriginalIds + extraWarningRepIds)) {
+                for (repId in allWarningRepIds) {
                     val targetIds = targetIdsByRepId[repId] ?: listOf(repId)
-                    checkpoint.warningIds.addAll(targetIds)
+                    for (id in targetIds) {
+                        if (id !in checkpoint.userEditedIds) {
+                            checkpoint.warningIds.add(id)
+                        }
+                    }
                 }
 
                 latestCheckpointRef = repository.persistBatchCheckpoint(
