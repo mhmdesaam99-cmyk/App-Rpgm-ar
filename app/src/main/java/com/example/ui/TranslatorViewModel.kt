@@ -1108,7 +1108,7 @@ class TranslatorViewModel(
             emitMessage("لم يتم العثور على ملفات JSON أو TXT صالحة داخل الاختيار.")
             return
         }
-        val includeSetName = apiKeyStore.isScriptSetNameEnabled()
+        val includeSetName = apiKeyStore.getExtractionFilter().includeScripts || apiKeyStore.isScriptSetNameEnabled()
         val outcomes = withContext(Dispatchers.Default) {
             payloads.map { payload ->
                 val result = when {
@@ -1539,7 +1539,7 @@ class TranslatorViewModel(
                 entity = latestEntity,
                 entryId = record.entryId,
                 newText = record.previousText,
-                includeSetName = apiKeyStore.isScriptSetNameEnabled(),
+                includeSetName = apiKeyStore.getExtractionFilter().includeScripts || apiKeyStore.isScriptSetNameEnabled(),
                 expectedOriginalSha256 = reviewExpectedSha256,
                 markAsUserEdited = record.previousUserEdited,
                 overrideWarning = record.previousHadWarning
