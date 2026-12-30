@@ -378,4 +378,8 @@
     <string name="extract_filter_preview_sent_label">يُرسل للمترجم:</string>
     <string name="review_hide_tags_chip">إخفاء الرموز</string>
     <string name="review_hide_tags_note">الرموز مخفية للعرض فقط وتبقى محفوظة بالكامل داخل ملف اللعبة.</string>
+    <string name="arabic_dialect_label">أسلوب العربية</string>
+    <string name="arabic_dialect_msa">الفصحى</string>
+    <string name="arabic_dialect_iraqi">العراقية</string>
+    <string name="auto_protection_hint">تعمل الفلترة وحماية أكواد RPG Maker وتحديد جنس المتحدث والمخاطَب تلقائياً في الخلفية.</string>
 </resources>

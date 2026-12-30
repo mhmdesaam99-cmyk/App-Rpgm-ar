@@ -37,18 +37,18 @@ object EscapeCodeValidator {
 
     // Matches structured escape codes (case-preserved so \C[1] vs \c[1] and standalone \c stay exact)
     private val STRUCTURED_CODE_REGEX = Regex(
-        "\\\\(?:[vVnNpPcCiImM]|ii|ia|is|msgevent|BST)\\[[^\\]]*\\]" +
-            "|\\\\(?:auto|fi|fb)(?![a-z])" +
-            "|\\\\[cCgG](?![a-zA-Z\\[])" +
+        "\\\\(?:[vVnNpPcCiImM]|ii|iw|ia|is|nt|nf|msgevent|BST)\\[[^\\]]*\\]" +
+            "|\\\\(?:auto|fi|fb|fr|fn|fs|nw|nc)(?![a-z])" +
+            "|\\\\[cCgGnNvV](?![a-zA-Z\\[<])" +
             "|\\\\\\*" +
             "|\\\\[\\{\\}\\$\\.\\|\\!\\>\\<\\^\\\\]" +
-            "|%\\d+"
+            "|%[0-9a-zA-Z]"
     )
 
-    // Detects leftover placeholder tokens (e.g. QX0XQ, @@0@@) and broken tags missing backslash
+    // Detects leftover placeholder tokens (e.g. [[C0]], QX0XQ, @@0@@) and broken tags missing backslash
     // (e.g. n[1], c[18], /n</n[31]>) in translated output.
     private val LEFTOVER_PLACEHOLDER_REGEX = Regex(
-        """(?:q\s*x\s*\d+\s*x\s*q|@\s*@\s*\d+\s*@\s*@|\bqx\d+\b|\b\d+xq\b)""",
+        """(?:\[\[\s*C\d+\s*]]|q\s*x\s*\d+\s*x\s*q|@\s*@\s*\d+\s*@\s*@|\bqx\d+\b|\b\d+xq\b)""",
         RegexOption.IGNORE_CASE
     )
     private val BROKEN_TAG_REGEX = Regex(

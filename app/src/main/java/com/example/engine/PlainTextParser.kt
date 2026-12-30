@@ -123,12 +123,61 @@ object PlainTextParser {
             mutableLines[lineIndex] = "${entry.wrapPrefix}$singleLine${entry.wrapSuffix}"
         }
 
-        return buildString {
+        val joined = buildString {
             for (i in mutableLines.indices) {
                 append(mutableLines[i])
                 if (i < split.lineEndings.size) {
                     append(split.lineEndings[i])
                 }
+            }
+        }
+        return cleanupTxtSeparators(joined)
+    }
+
+    private val BLOCK_SEPARATOR_REGEX = Regex("""^-{9}\d+$""")
+    private val REPEATED_DASHES_LINE_REGEX = Regex("""^-{2,}$""")
+    private val LONE_DASH_LINE_REGEX = Regex("""^-$""")
+
+    /**
+     * Cleans `.txt` block separators for `translate.saveeditonline.com` compatibility:
+     * - Strips blank lines or tab-only lines immediately before `---------N`.
+     * - Replaces repeated dash lines (`---`) inside blocks with `=`.
+     * - Replaces a lone `-` line with an em-dash `—`.
+     */
+    fun cleanupTxtSeparators(text: String): String {
+        if (!text.contains("---------")) return text
+        val split = splitPreservingLines(text)
+        val outLines = mutableListOf<String>()
+        val outEndings = mutableListOf<String>()
+
+        for (i in split.lines.indices) {
+            val line = split.lines[i]
+            val trimmed = line.trim()
+            val ending = split.lineEndings.getOrNull(i) ?: ""
+            if (BLOCK_SEPARATOR_REGEX.matches(trimmed)) {
+                // Drop blank / tab-only lines immediately before the separator
+                while (outLines.isNotEmpty() && outLines.last().trim().isEmpty()) {
+                    outLines.removeAt(outLines.lastIndex)
+                    if (outEndings.isNotEmpty()) outEndings.removeAt(outEndings.lastIndex)
+                }
+                outLines.add(trimmed)
+                outEndings.add(ending)
+            } else if (REPEATED_DASHES_LINE_REGEX.matches(trimmed)) {
+                outLines.add("=".repeat(trimmed.length))
+                outEndings.add(ending)
+            } else if (LONE_DASH_LINE_REGEX.matches(trimmed)) {
+                outLines.add("—")
+                outEndings.add(ending)
+            } else {
+                outLines.add(line)
+                outEndings.add(ending)
+            }
+        }
+
+        return buildString {
+            for (i in outLines.indices) {
+                append(outLines[i])
+                if (i < outEndings.size) append(outEndings[i])
             }
         }
     }

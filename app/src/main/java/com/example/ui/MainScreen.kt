@@ -92,8 +92,7 @@ import com.example.ui.theme.TextPrimary
 private enum class SharedToolSheet {
     GLOSSARY,
     QUALITY_MEMORY,
-    LOGS,
-    FILTER
+    LOGS
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -474,17 +473,6 @@ fun MainScreen(viewModel: TranslatorViewModel) {
                                         verticalArrangement = Arrangement.spacedBy(14.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally
                                     ) {
-                                        Text(
-                                            text = stringResource(R.string.extract_filter_step_hint),
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                        ExtractionFilterCard(
-                                            filter = uiState.extractionFilter,
-                                            onUpdate = viewModel::updateExtractionFilter,
-                                            onReset = viewModel::resetExtractionFilter
-                                        )
                                         UploadCard(
                                             isImporting = uiState.isImporting,
                                             onPickFolder = { folderPickerLauncher.launch(null) },
@@ -508,6 +496,19 @@ fun MainScreen(viewModel: TranslatorViewModel) {
                                                 )
                                             }
                                         )
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.auto_protection_hint),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -540,7 +541,7 @@ fun MainScreen(viewModel: TranslatorViewModel) {
                                                 isProviderReady = isActiveProviderReady,
                                                 onSwitchProviderClick = viewModel::openProviderHub,
                                                 onOpenProviderSettingsClick = viewModel::openActiveProviderPage,
-                                                onOpenFilterClick = { activeSharedTool = SharedToolSheet.FILTER },
+                                                onArabicDialectSelected = viewModel::setArabicDialect,
                                                 onLanguageSelected = viewModel::setTargetLanguage,
                                                 onAutoDownloadToggled = { enabled ->
                                                     viewModel.setAutoDownload(enabled) {
@@ -685,7 +686,6 @@ fun MainScreen(viewModel: TranslatorViewModel) {
                         SharedToolSheet.GLOSSARY -> stringResource(R.string.glossary_panel_title)
                         SharedToolSheet.QUALITY_MEMORY -> stringResource(R.string.local_quality_panel_title)
                         SharedToolSheet.LOGS -> stringResource(R.string.logs_panel_title)
-                        SharedToolSheet.FILTER -> stringResource(R.string.extract_filter_title)
                     },
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface
@@ -735,12 +735,6 @@ fun MainScreen(viewModel: TranslatorViewModel) {
                     SharedToolSheet.LOGS -> DiagnosticLogsContent(
                         logs = uiState.logs,
                         onClearLogs = viewModel::clearLogs
-                    )
-
-                    SharedToolSheet.FILTER -> ExtractionFilterCard(
-                        filter = uiState.extractionFilter,
-                        onUpdate = viewModel::updateExtractionFilter,
-                        onReset = viewModel::resetExtractionFilter
                     )
                 }
             }

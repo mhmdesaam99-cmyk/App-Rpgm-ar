@@ -134,8 +134,20 @@ object AppRuntime {
         embeddedLlamaRuntime?.release()
     }
 
-    val translatorEngine: GeminiTranslatorEngine by lazy { GeminiTranslatorEngine() }
-    val openAiEngine: OpenAiTranslatorEngine by lazy { OpenAiTranslatorEngine() }
+    val translatorEngine: GeminiTranslatorEngine by lazy {
+        GeminiTranslatorEngine(
+            arabicDialectProvider = {
+                apiKeyStore?.getArabicDialect() ?: com.example.data.ArabicDialect.MSA
+            }
+        )
+    }
+    val openAiEngine: OpenAiTranslatorEngine by lazy {
+        OpenAiTranslatorEngine(
+            arabicDialectProvider = {
+                apiKeyStore?.getArabicDialect() ?: com.example.data.ArabicDialect.MSA
+            }
+        )
+    }
     val standardEngine: StandardTranslatorEngine by lazy {
         StandardTranslatorEngine(
             extractionFilterProvider = {

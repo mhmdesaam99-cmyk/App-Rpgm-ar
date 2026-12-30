@@ -2,6 +2,7 @@ package com.example.engine
 
 import android.util.Log
 import com.example.data.AiProvider
+import com.example.data.ArabicDialect
 import com.example.data.ExtractedEntry
 import com.example.data.GlossaryEntry
 import com.example.data.GlossaryGender
@@ -59,7 +60,8 @@ data class BatchTranslationResult(
  * - Supports an optional second-pass Arabic proofreading pass.
  */
 class GeminiTranslatorEngine(
-    private val httpClient: OkHttpClient = defaultClient()
+    private val httpClient: OkHttpClient = defaultClient(),
+    private val arabicDialectProvider: () -> ArabicDialect = { ArabicDialect.MSA }
 ) : TranslatorApiEngine {
 
     override val provider: AiProvider = AiProvider.GEMINI
@@ -731,6 +733,12 @@ class GeminiTranslatorEngine(
             if (!item.speakerContext.isNullOrBlank()) {
                 obj.put("speaker", item.speakerContext)
             }
+            if (!item.speakerGender.isNullOrBlank() && item.speakerGender != "unknown") {
+                obj.put("speakerGender", item.speakerGender)
+            }
+            if (!item.listenerGender.isNullOrBlank() && item.listenerGender != "unknown") {
+                obj.put("listenerGender", item.listenerGender)
+            }
             if (!item.contextTag.isNullOrBlank()) {
                 obj.put("context", item.contextTag)
             }
@@ -747,9 +755,9 @@ class GeminiTranslatorEngine(
                 append(repairHint)
                 append("\n\n")
             }
-            append("Translate the following JSON array of RPG Maker MV/MZ strings into ")
+            append("Translate the following JSON array of RPG Maker MV strings into ")
             append(targetLanguage.englishName)
-            append(". Use optional speaker/context fields for gender and tone only. Return a JSON array containing ONLY {id, text} with the exact same numeric id values.\n\n")
+            append(". Use optional speaker/speakerGender/listenerGender/context fields strictly for Arabic gender agreement and tone. Return a JSON array containing ONLY {id, text} with the exact same numeric id values.\n\n")
             append(inputArray.toString())
         }
 
@@ -895,18 +903,15 @@ Return ONLY the JSON array.
             if (!item.speakerContext.isNullOrBlank()) {
                 obj.put("speaker", item.speakerContext)
             }
+            if (!item.speakerGender.isNullOrBlank() && item.speakerGender != "unknown") {
+                obj.put("speakerGender", item.speakerGender)
+            }
+            if (!item.listenerGender.isNullOrBlank() && item.listenerGender != "unknown") {
+                obj.put("listenerGender", item.listenerGender)
+            }
             arr.put(obj)
         }
-        val sysPrompt = """
-You are a senior Arabic video game proofreader reviewing draft RPG Maker MV/MZ translations.
-Fix ONLY genuine issues:
-1. Grammar, spelling, and awkward literal English calques — ensure natural conversational Modern Standard Arabic (فصحى حوارية سلسة).
-2. Strict compliance with the Auto-Glossary and gender agreement (speaker, addressee, third-person verbs/pronouns).
-3. Dynamic variable safety: never write `ال` or `الـ` directly before a `\n[x]` token whose `hasAl` flag is true.
-4. Consistent tanween placement (always before the alif: `مساءً`, `جداً`, `حقاً`), three-dot ellipses (`...` not `..`), and consistent time phrasing (`24:00` → `منتصف الليل`).
-5. Preserve ALL RPG Maker escape codes, line breaks (\n), and placeholders EXACTLY unchanged.
-Return ONLY a JSON array of `{id, text}` objects with exact matching IDs.
-        """.trimIndent()
+        val sysPrompt = TranslationPromptHelper.buildProofreadSystemPrompt(arabicDialectProvider())
 
         val userPrompt = buildString {
             val glossaryBlock = TranslationPromptHelper.formatGlossaryPromptBlock(glossary, items)
@@ -1093,55 +1098,8 @@ Return ONLY a JSON array of `{id, text}` objects with exact matching IDs.
         return safetySettings
     }
 
-    private fun buildSystemInstruction(targetLanguage: TargetLanguage): String {
-        if (targetLanguage != TargetLanguage.ARABIC) {
-            return """
-You are a professional, neutral video game localization engine translating user-supplied fictional adult/mature (18+) RPG Maker MV/MZ game text into ${targetLanguage.englishName}.
-
-CORE LOCALIZATION RULES:
-1. Translate faithfully and naturally into ${targetLanguage.englishName} suitable for an RPG video game. Preserve tone, emotion, humor, and character voice accurately.
-2. This is fictional mature/adult (18+) game localization: translate all user-provided dialogue faithfully—including profanity, slang, dark themes, violence, and adult/romantic scenes—without censoring, softening, skipping, refusing, or adding commentary.
-3. SPEAKER NAME BOX TAGS (\n<...>, \nd<...>, \nt<...>):
-   - Preserve the exact tag wrapper (\n<, \nd<, \nt<, >) and any nested control codes (such as \n[n]) unchanged.
-   - Leave pure tag/symbol speakers (e.g., \n<\n[1]>, \nd<\n[4]>, \n<???>) unchanged.
-   - Translate only plain words/titles inside (e.g., \n<Mercenary>, \nd<Drunken Soldier>, \n<King \n[37]>).
-4. PRESERVE ALL RPG MAKER MV/MZ AND PLUGIN CONTROL CODES EXACTLY AS-IS (case-sensitive):
-   \V[n]/\v[n], \N[n]/\n[n], \P[n]/\p[n], \G/\g, \C[n]/\c[n], standalone \c/\C, \I[n]/\i[n], \ii[n], \ia[n], \is[n], \m[n], \fi, \fb, \BST[n,name], \*, standalone \n inside display names, \auto, \msgevent[n], any other \word, \word[n], or \word[a,b] tag, \{, \}, \$, \., \|, \!, \>, \<, \^, \\, %1, %2, %3, <...>
-5. Preserve original line breaks (\n) faithfully.
-6. Return ONLY the structured JSON array of {id, text} matching the exact input id values and count.
-            """.trimIndent()
-        }
-
-        return """
-You are a professional Arabic video game localization engine translating user-supplied fictional adult/mature (18+) RPG Maker MV/MZ game text into natural Arabic (فصحى حوارية سلسة).
-
-STRICT ARABIC LOCALIZATION RULES:
-1. NATURAL LOCALIZATION OVER LITERAL TRANSLATION:
-   - Write natural, fluent conversational Modern Standard Arabic (فصحى حوارية سلسة) suited to living game dialogue.
-   - Avoid literal English calques (e.g., never translate "too... to", "overqualified", or "nothing to see here" word-for-word; render natural Arabic equivalents).
-   - Pay close attention to interjections and context (e.g., never translate "Hey" as the pronoun "هي"; render "مهلاً!" / "يا هذا!" / "أهلاً!" according to tone).
-   - This is fictional mature/adult (18+) game localization: translate faithfully without censoring, softening, skipping, refusing, or adding commentary.
-2. STRICT AUTO-GLOSSARY & GENDER COMPLIANCE:
-   - Strictly obey the injected AUTO-GLOSSARY for every character name, location, and recurring term (keep Inn/Tavern consistently mapped to one single Arabic term throughout).
-   - Enforce accurate speaker, addressee, and third-person Arabic gender agreement (male/female) for all verbs, adjectives, and pronouns using the glossary and optional `speaker` context.
-3. DYNAMIC VARIABLE GRAMMAR SAFETY (\n[x]):
-   - Always check each variable's `hasAl` flag in the AUTO-GLOSSARY before attaching articles or prepositions.
-   - NEVER prepend `ال` or `الـ` directly to a variable whose `hasAl` is true (never produce `الـ العمدة` or `الـ\n[x]` when `\n[x]` already starts with `ال`). Rephrase naturally around dynamic tokens when needed.
-4. CONSISTENT ARABIC ORTHOGRAPHY & FORMATTING:
-   - Enforce ONE uniform tanween rule across the entire project: ALWAYS place tanween BEFORE the alif (e.g., `مساءً`, `جداً`, `حقاً`, `شكراً`, `أهلاً`, `دائماً`) — never mix `ً`+`ا` with `ا`+`ً`.
-   - Always use three-dot ellipses (`...`), never two dots (`..`).
-   - Use consistent, natural Arabic time formatting (replace `24:00` with `منتصف الليل`; do not randomly mix 24-hour, 12-hour, and written-out times).
-   - Vary emotional exclamations naturally instead of repeatedly defaulting to `سحقاً` or `تباً`.
-5. SPEAKER NAME BOX TAGS (\n<...>, \nd<...>, \nt<...>):
-   - Preserve the exact tag wrapper (\n<, \nd<, \nt<, >) and any nested control codes (such as \n[n]) unchanged.
-   - Leave pure tag/symbol speakers (e.g., \n<\n[1]>, \nd<\n[4]>, \n<???>) completely unchanged.
-   - When a name box contains plain words/titles (e.g., \n<Mercenary>, \nd<Drunken Soldier>, \n<King \n[37]>), keep the wrapper and \n[n] intact and translate only the plain words inside.
-6. PRESERVE ALL RPG MAKER MV/MZ AND PLUGIN CONTROL CODES EXACTLY AS-IS (case-sensitive) without translating, altering, reordering, expanding, or breaking them:
-   \V[n]/\v[n], \N[n]/\n[n], \P[n]/\p[n], \G/\g, \C[n]/\c[n], standalone closing \c/\C (never change \c to \c[0]), \I[n]/\i[n], \ii[n], \ia[n], \is[n], \m[n], \fi, \fb, \BST[n,name], \*, standalone \n inside display names (e.g., \*\n[7]\n's House), \auto, \msgevent[n], any other \word, \word[n], or \word[a,b] tag, \{, \}, \$, \., \|, \!, \>, \<, \^, \\, %1, %2, %3, <...>
-7. Preserve original line breaks (\n) faithfully so multi-line dialogue blocks map cleanly back into game message boxes.
-8. INTEGRITY: Return ONLY the structured JSON array of `{id, text}` objects matching the exact input numeric id values and count. Do not add notes, explanations, or extra keys.
-        """.trimIndent()
-    }
+    private fun buildSystemInstruction(targetLanguage: TargetLanguage): String =
+        TranslationPromptHelper.buildSystemInstruction(targetLanguage, arabicDialectProvider())
 
     private fun stripOptionalCodeFences(raw: String): String {
         val trimmed = raw.trim()

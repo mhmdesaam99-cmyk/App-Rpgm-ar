@@ -119,7 +119,8 @@ data class TranslatorUiState(
     val providerConfigs: Map<AiProvider, ProviderConfig> = emptyMap(),
     val providerModelsByProvider: Map<AiProvider, List<String>> = emptyMap(),
     val providerRoute: ProviderRoute = ProviderRoute.None,
-    val extractionFilter: com.example.data.ExtractionFilterConfig = com.example.data.ExtractionFilterConfig()
+    val extractionFilter: com.example.data.ExtractionFilterConfig = com.example.data.ExtractionFilterConfig(),
+    val arabicDialect: com.example.data.ArabicDialect = com.example.data.ArabicDialect.MSA
 ) {
     val completedCount: Int
         get() = files.count { FileStatus.fromRaw(it.status) == FileStatus.COMPLETED }
@@ -230,7 +231,8 @@ class TranslatorViewModel(
             autoGlossaryEnabled = apiKeyStore.isAutoGlossaryEnabled(initialProvider),
             providerConfigs = apiKeyStore.getAllProviderConfigs(),
             providerModelsByProvider = AiProvider.entries.associateWith { AppRuntime.defaultModelsFor(it) },
-            extractionFilter = apiKeyStore.getExtractionFilter()
+            extractionFilter = apiKeyStore.getExtractionFilter(),
+            arabicDialect = apiKeyStore.getArabicDialect()
         )
     )
     val uiState: StateFlow<TranslatorUiState> = _uiState.asStateFlow()
@@ -375,6 +377,11 @@ class TranslatorViewModel(
         val defaults = com.example.data.ExtractionFilterConfig()
         apiKeyStore.saveExtractionFilter(defaults)
         _uiState.update { it.copy(extractionFilter = defaults) }
+    }
+
+    fun setArabicDialect(dialect: com.example.data.ArabicDialect) {
+        apiKeyStore.setArabicDialect(dialect)
+        _uiState.update { it.copy(arabicDialect = dialect) }
     }
 
     fun resumeSavedSession() {

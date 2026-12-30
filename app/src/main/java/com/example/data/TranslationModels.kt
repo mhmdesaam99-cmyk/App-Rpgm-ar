@@ -53,6 +53,19 @@ enum class TargetLanguage(
     }
 }
 
+enum class ArabicDialect(
+    val rawValue: String,
+    val arabicLabel: String
+) {
+    MSA("msa", "الفصحى"),
+    IRAQI("iraqi", "العراقية");
+
+    companion object {
+        fun fromRaw(value: String?): ArabicDialect =
+            entries.firstOrNull { it.rawValue.equals(value?.trim(), ignoreCase = true) } ?: MSA
+    }
+}
+
 enum class GlossaryGender(val rawValue: String, val arabicLabel: String) {
     MALE("male", "مذكر"),
     FEMALE("female", "مؤنث"),
@@ -123,7 +136,9 @@ data class ExtractedEntry(
     val speakerContext: String? = null,
     val contextTag: String? = null,
     val syncPaths: List<SyncTargetPath> = emptyList(),
-    val isScriptLiteral: Boolean = false
+    val isScriptLiteral: Boolean = false,
+    val speakerGender: String? = null,
+    val listenerGender: String? = null
 )
 
 sealed interface ParseResult {

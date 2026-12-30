@@ -6,16 +6,19 @@ enum class HideTagInlinePattern(
     val exampleToken: String
 ) {
     SAFE_QX("safe_qx", "آمن للمترجم الآلي (QX0XQ)", "QX0XQ"),
-    COMPACT_AT("compact_at", "مضغوط بالرموز (@@0@@)", "@@0@@");
+    COMPACT_AT("compact_at", "مضغوط بالرموز (@@0@@)", "@@0@@"),
+    BRACKET_C("bracket_c", "رموز AI ([[C0]])", "[[C0]]");
 
     fun formatToken(index: Int): String = when (this) {
         SAFE_QX -> "QX${index}XQ"
         COMPACT_AT -> "@@${index}@@"
+        BRACKET_C -> "[[C${index}]]"
     }
 
     fun tokenBranchRegex(): String = when (this) {
         SAFE_QX -> """QX\d+XQ"""
         COMPACT_AT -> """@@\d+@@"""
+        BRACKET_C -> """\[\[\s*C\d+\s*]]"""
     }
 
     fun isToken(value: String): Boolean = when (this) {
@@ -27,6 +30,17 @@ enum class HideTagInlinePattern(
             value.startsWith("@@") &&
             value.endsWith("@@") &&
             value.substring(2, value.length - 2).all { it.isDigit() }
+        BRACKET_C -> {
+            val trimmed = value.trim()
+            trimmed.length >= 6 &&
+                trimmed.startsWith("[[") &&
+                trimmed.endsWith("]]") &&
+                trimmed.substring(2, trimmed.length - 2).trim().let { inner ->
+                    inner.length >= 2 &&
+                        (inner[0] == 'C' || inner[0] == 'c') &&
+                        inner.substring(1).all { it.isDigit() }
+                }
+        }
     }
 
     companion object {
@@ -75,7 +89,7 @@ data class ExtractionFilterConfig(
         if (!hideTags) return null
         val branches = buildList {
             if (hideSpeakerTags) {
-                add("""\\[nN](?:[dDtTaAgGpP])?<[^>]*>""")
+                add("""\\[A-Za-z_]+<[^>]*>""")
             }
             if (hideNamesAndVars) {
                 add("""\\[nNvVpP]\[\d+\]""")
@@ -83,7 +97,7 @@ data class ExtractionFilterConfig(
             }
             if (hideColorsAndStyles) {
                 add("""\\[cCiI]\[\d+\]""")
-                add("""\\(?i:ii|ia|is|m)\[\d+\]""")
+                add("""\\(?i:ii|iw|ia|is|m|nt|nf)\[[^\]]*]""")
                 add("""\\(?:fi|fb|fr|fn|fs)(?![a-zA-Z])""")
                 add("""\\[cC](?![a-zA-Z\[<])""")
                 add("""\\[{}]""")
@@ -91,13 +105,14 @@ data class ExtractionFilterConfig(
             if (hidePluginAndPlaceholders) {
                 // Exclude bracket & angle tags owned by other toggleable categories so unchecking
                 // those chips actually keeps them visible.
-                add("""\\(?!(?:[nNvVpPcCiI]|(?i:ii|ia|is|m))\[)[a-zA-Z]+\[[^\]]*]""")
+                add("""\\(?!(?:[nNvVpPcCiI]|(?i:ii|iw|ia|is|m|nt|nf))\[)[a-zA-Z_]+\[[^\]]*]""")
                 add("""(?<!\\[nN])(?<!\\[nN][dDtTaAgGpP])<[^>\r\n]+>""")
-                add("""%[0-9]+""")
+                add("""%[0-9a-zA-Z]""")
             }
             if (hideFlowAndWait) {
                 add("""\\(?:auto|nw|nc)(?![a-zA-Z])""")
                 add("""\\[.!|<>^$*#\\]""")
+                add("""\\[vV](?![a-zA-Z\[<])""")
             }
             if (hideNewlineEscapes) {
                 add("""\r?\n""")
@@ -157,7 +172,7 @@ data class ExtractionFilterConfig(
         const val SAMPLE_PREVIEW_INPUT = "\\c[18]\\n<Guard>\\n[1] Wait..\\! \nNext line %1"
 
         private const val FULL_TAG_FALLBACK_PATTERN =
-            """\\[nN](?:[dDtTaAgGpP])?<[^>]*>|\\[a-zA-Z]+\[[^\]]*]|<[^>\r\n]+>|\\(?:fi|fb|fr|fn|fs|auto|nw|nc)(?![a-zA-Z])|\\[{}.!|<>^$*#\\]|%[0-9]+|\\[cCgG](?![a-zA-Z\[<])|\r?\n|\\n(?![a-zA-Z\[<])"""
+            """\\[A-Za-z_]+<[^>]*>|\\[A-Za-z_]+\[[^\]]*]|<[^>\r\n]+>|\\(?:fi|fb|fr|fn|fs|auto|nw|nc)(?![a-zA-Z])|\\[{}.!|<>^$*#\\]|%[0-9a-zA-Z]|\\[cCgGvV](?![a-zA-Z\[<])|\r?\n|\\n(?![a-zA-Z\[<])"""
 
         private val ARABIC_LETTER_REGEX = Regex("""[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]""")
         private val LATIN_LETTER_REGEX = Regex("""[A-Za-z]""")

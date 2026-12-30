@@ -2,6 +2,7 @@ package com.example.engine
 
 import android.util.Log
 import com.example.data.AiProvider
+import com.example.data.ArabicDialect
 import com.example.data.ExtractedEntry
 import com.example.data.GlossaryEntry
 import com.example.data.LogLevel
@@ -28,7 +29,8 @@ import java.io.IOException
  *   batch split fallback on content_filter/refusal, and optional proofreading with Gemini.
  */
 class OpenAiTranslatorEngine(
-    private val httpClient: OkHttpClient = TranslationPromptHelper.defaultHttpClient()
+    private val httpClient: OkHttpClient = TranslationPromptHelper.defaultHttpClient(),
+    private val arabicDialectProvider: () -> ArabicDialect = { ArabicDialect.MSA }
 ) : TranslatorApiEngine {
 
     override val provider: AiProvider = AiProvider.OPENAI
@@ -642,6 +644,12 @@ class OpenAiTranslatorEngine(
             if (!item.speakerContext.isNullOrBlank()) {
                 obj.put("speaker", item.speakerContext)
             }
+            if (!item.speakerGender.isNullOrBlank() && item.speakerGender != "unknown") {
+                obj.put("speakerGender", item.speakerGender)
+            }
+            if (!item.listenerGender.isNullOrBlank() && item.listenerGender != "unknown") {
+                obj.put("listenerGender", item.listenerGender)
+            }
             if (!item.contextTag.isNullOrBlank()) {
                 obj.put("context", item.contextTag)
             }
@@ -660,7 +668,7 @@ class OpenAiTranslatorEngine(
             }
             append("Translate the following JSON array of strings into ")
             append(targetLanguage.englishName)
-            append(". Use optional speaker/context fields for gender and tone only. Return a JSON object {\"items\": [{\"id\": ..., \"text\": \"...\"}]} with the exact same numeric id values.\n\n")
+            append(". Use optional speaker/speakerGender/listenerGender/context fields strictly for Arabic gender agreement and tone. Return a JSON object {\"items\": [{\"id\": ..., \"text\": \"...\"}]} with the exact same numeric id values.\n\n")
             append(inputArray.toString())
         }
 
@@ -697,7 +705,7 @@ class OpenAiTranslatorEngine(
                     .put(
                         JSONObject()
                             .put("role", "system")
-                            .put("content", TranslationPromptHelper.buildSystemInstruction(targetLanguage))
+                            .put("content", TranslationPromptHelper.buildSystemInstruction(targetLanguage, arabicDialectProvider()))
                     )
                     .put(
                         JSONObject()
@@ -812,6 +820,8 @@ class OpenAiTranslatorEngine(
                 .put("source", item.text)
                 .put("draft", draft)
             if (!item.speakerContext.isNullOrBlank()) obj.put("speaker", item.speakerContext)
+            if (!item.speakerGender.isNullOrBlank() && item.speakerGender != "unknown") obj.put("speakerGender", item.speakerGender)
+            if (!item.listenerGender.isNullOrBlank() && item.listenerGender != "unknown") obj.put("listenerGender", item.listenerGender)
             arr.put(obj)
         }
         val glossaryBlock = TranslationPromptHelper.formatGlossaryPromptBlock(glossary, items)
@@ -857,7 +867,7 @@ class OpenAiTranslatorEngine(
                     .put(
                         JSONObject()
                             .put("role", "system")
-                            .put("content", TranslationPromptHelper.buildProofreadSystemPrompt())
+                            .put("content", TranslationPromptHelper.buildProofreadSystemPrompt(arabicDialectProvider()))
                     )
                     .put(
                         JSONObject()

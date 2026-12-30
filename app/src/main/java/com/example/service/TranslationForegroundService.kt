@@ -295,6 +295,17 @@ class TranslationForegroundService : Service() {
                     st != FileStatus.SKIPPED
                 }.coerceAtLeast(1)
 
+                // Build dynamic speaker/listener gender registry from Actors.json + spec fallback
+                val actorsFile = orderedQueue.firstOrNull {
+                    !it.isTxt && RpgmJsonParser.normalizeBaseName(it.fileName) == "actors"
+                }
+                val sessionGenderRegistry = if (actorsFile != null) {
+                    val rawActors = runCatching { repository.readOriginalText(actorsFile.originalFileRef) }.getOrNull()
+                    com.example.engine.SpeakerGenderDetector.GenderRegistry.fromActorsJson(rawActors)
+                } else {
+                    com.example.engine.SpeakerGenderDetector.DEFAULT_REGISTRY
+                }
+
                 var processedIndex = 0
                 for (entity in orderedQueue) {
                     val status = FileStatus.fromRaw(entity.status)
@@ -312,6 +323,7 @@ class TranslationForegroundService : Service() {
                         modelId = activeModelId,
                         fallbackModels = fallbackModels.filter { it != activeModelId },
                         glossary = glossary,
+                        genderRegistry = sessionGenderRegistry,
                         overallIndex = processedIndex.coerceAtMost(translatableTotal),
                         overallTotal = translatableTotal,
                         isExplicitRetry = isExplicitRetry,
@@ -371,6 +383,7 @@ class TranslationForegroundService : Service() {
         modelId: String,
         fallbackModels: List<String>,
         glossary: List<GlossaryEntry>,
+        genderRegistry: com.example.engine.SpeakerGenderDetector.GenderRegistry = com.example.engine.SpeakerGenderDetector.DEFAULT_REGISTRY,
         overallIndex: Int,
         overallTotal: Int,
         isExplicitRetry: Boolean = false,
@@ -380,12 +393,33 @@ class TranslationForegroundService : Service() {
         val localQualityRepo = AppRuntime.getLocalQualityRepository(applicationContext)
         val apiKeyStore = AppRuntime.getApiKeyStore(applicationContext)
 
-        val extractionFilter = apiKeyStore.getExtractionFilter()
+        // Silent, always-on internal protection config:
+        // Cloud AI (Gemini/OpenAI) uses [[C0]], free MT & local engines keep QX0XQ.
+        val inlinePattern = if (provider.requiresApiKey) {
+            com.example.data.HideTagInlinePattern.BRACKET_C
+        } else {
+            com.example.data.HideTagInlinePattern.SAFE_QX
+        }
+        val extractionFilter = com.example.data.ExtractionFilterConfig(
+            hideTags = true,
+            inlinePattern = inlinePattern,
+            hideDuplicates = true,
+            includeScripts = false,
+            skipPureTagLines = true,
+            skipAlreadyArabic = true,
+            fixLineFormatting = true,
+            hideNamesAndVars = true,
+            hideColorsAndStyles = true,
+            hideFlowAndWait = true,
+            hideSpeakerTags = true,
+            hidePluginAndPlaceholders = true,
+            hideNewlineEscapes = false
+        )
         val meta = repository.getSessionMeta()
         val targetLanguage = TargetLanguage.fromCode(meta?.targetLanguage ?: TargetLanguage.ARABIC.code)
-        val includeScriptSetNames = extractionFilter.includeScripts || apiKeyStore.isScriptSetNameEnabled(provider)
+        val includeScriptSetNames = apiKeyStore.isScriptSetNameEnabled(provider)
         val enableProofreading = provider.requiresApiKey && apiKeyStore.isProofreadingEnabled(provider)
-        val batchSize = apiKeyStore.getBatchSize(provider)
+        val batchSize = if (provider == AiProvider.LOCAL_AI) 1 else apiKeyStore.getBatchSize(provider)
 
         val entity = repository.getFileByPath(filePath) ?: return true
         val originalContent = repository.readOriginalText(entity.originalFileRef)
@@ -393,7 +427,12 @@ class TranslationForegroundService : Service() {
             if (entity.isTxt) {
                 PlainTextParser.parseEntries(entity.fileName, originalContent)
             } else {
-                RpgmJsonParser.parseEntries(entity.fileName, originalContent, includeScriptSetNames)
+                RpgmJsonParser.parseEntries(
+                    fileName = entity.fileName,
+                    rawJson = originalContent,
+                    includeScriptSetNames = includeScriptSetNames,
+                    genderRegistry = genderRegistry
+                )
             }
         }
 
@@ -515,45 +554,35 @@ class TranslationForegroundService : Service() {
             }
         }
 
-        // Skip lines containing ONLY RPG Maker tags/codes/punctuation when enabled
+        // Silent internal pre-filter: skip pure tags, technical tokens, JS identifiers,
+        // non-Latin lines, and already-translated Arabic strings automatically.
         var pureTagSkippedCount = 0
-        val afterPureTagFilter = if (extractionFilter.skipPureTagLines) {
-            pendingEntriesRaw.filter { entry ->
-                if (extractionFilter.isPureTagOnly(entry.text)) {
-                    checkpoint.translatedMap[entry.id] = entry.text
-                    pureTagSkippedCount++
-                    false
-                } else {
-                    true
-                }
+        var arabicSkippedCount = 0
+        val pendingEntries = mutableListOf<ExtractedEntry>()
+        for (entry in pendingEntriesRaw) {
+            val isAlreadyArabic = targetLanguage == TargetLanguage.ARABIC &&
+                extractionFilter.isAlreadyTranslatedArabic(entry.text)
+            if (isAlreadyArabic) {
+                checkpoint.translatedMap[entry.id] = entry.text
+                checkpoint.warningIds.remove(entry.id)
+                arabicSkippedCount++
+                continue
             }
-        } else {
-            pendingEntriesRaw
+            if (extractionFilter.isPureTagOnly(entry.text) ||
+                (targetLanguage == TargetLanguage.ARABIC && com.example.engine.InternalTranslationFilter.shouldSkipInternally(entry.text))
+            ) {
+                checkpoint.translatedMap[entry.id] = entry.text
+                pureTagSkippedCount++
+                continue
+            }
+            pendingEntries.add(entry)
         }
         if (pureTagSkippedCount > 0) {
             AppRuntime.appendLog(
                 LogLevel.INFO,
                 entity.fileName,
-                "تم تخطّي $pureTagSkippedCount سطراً مكوناً من رموز فقط للحفاظ عليها دون تغيير."
+                "تم تخطّي $pureTagSkippedCount سطراً تقنياً أو مكوناً من رموز فقط للحفاظ عليها دون تغيير."
             )
-        }
-
-        // Skip lines that are already translated into Arabic when enabled so uploading a
-        // partially-translated file only extracts and sends the remaining non-Arabic lines.
-        var arabicSkippedCount = 0
-        val pendingEntries = if (extractionFilter.skipAlreadyArabic && targetLanguage == TargetLanguage.ARABIC) {
-            afterPureTagFilter.filter { entry ->
-                if (extractionFilter.isAlreadyTranslatedArabic(entry.text)) {
-                    checkpoint.translatedMap[entry.id] = entry.text
-                    checkpoint.warningIds.remove(entry.id)
-                    arabicSkippedCount++
-                    false
-                } else {
-                    true
-                }
-            }
-        } else {
-            afterPureTagFilter
         }
         if (arabicSkippedCount > 0) {
             AppRuntime.appendLog(
@@ -563,57 +592,57 @@ class TranslationForegroundService : Service() {
             )
         }
 
-        // Reuse already-translated CLEAN identical strings from an earlier checkpoint when resuming;
-        // never propagate a failed/warning or untranslated-English echo to duplicates.
+        // Gender-aware deduplication cache keyed by (text, speakerGender) so male/female versions
+        // of the same line translate separately while exact matches reuse cached translations.
+        fun dedupKey(entry: ExtractedEntry): String =
+            "${entry.text}\u0000${entry.speakerGender.orEmpty()}"
+
         val unresolvedPending = mutableListOf<ExtractedEntry>()
-        if (extractionFilter.hideDuplicates) {
-            val knownByText = mutableMapOf<String, String>()
-            for (entry in entries) {
-                val saved = checkpoint.translatedMap[entry.id] ?: continue
-                val isUserEdited = entry.id in checkpoint.userEditedIds
-                if (!isUserEdited) {
-                    if (entry.id in checkpoint.warningIds) continue
-                    if (targetLanguage == TargetLanguage.ARABIC &&
-                        com.example.engine.PostCorrectionRules.isUntranslatedLatinEcho(entry.text, saved)
-                    ) continue
-                }
-                if (isUserEdited || !knownByText.containsKey(entry.text)) {
-                    knownByText[entry.text] = saved
-                }
+        val knownByKey = mutableMapOf<String, String>()
+        for (entry in entries) {
+            val saved = checkpoint.translatedMap[entry.id] ?: continue
+            val isUserEdited = entry.id in checkpoint.userEditedIds
+            if (!isUserEdited) {
+                if (entry.id in checkpoint.warningIds) continue
+                if (targetLanguage == TargetLanguage.ARABIC &&
+                    com.example.engine.PostCorrectionRules.isUntranslatedLatinEcho(entry.text, saved)
+                ) continue
             }
-            for (entry in pendingEntries) {
-                val reused = knownByText[entry.text]
-                if (reused != null) {
-                    checkpoint.translatedMap[entry.id] = reused
-                } else {
-                    unresolvedPending.add(entry)
-                }
+            val key = dedupKey(entry)
+            if (isUserEdited || !knownByKey.containsKey(key)) {
+                knownByKey[key] = saved
             }
-        } else {
-            unresolvedPending.addAll(pendingEntries)
+        }
+        for (entry in pendingEntries) {
+            val reused = knownByKey[dedupKey(entry)]
+            if (reused != null) {
+                checkpoint.translatedMap[entry.id] = reused
+            } else {
+                unresolvedPending.add(entry)
+            }
         }
 
-        val representatives: List<ExtractedEntry>
-        val targetIdsByRepId: Map<Int, List<Int>>
-        if (extractionFilter.hideDuplicates) {
-            val deduped = GeminiTranslatorEngine.deduplicateEntries(unresolvedPending)
-            representatives = deduped.representatives
-            targetIdsByRepId = deduped.representatives.associate { rep ->
-                rep.id to (deduped.idsByText[rep.text] ?: listOf(rep.id))
+        val representatives = mutableListOf<ExtractedEntry>()
+        val idsByKey = linkedMapOf<String, MutableList<Int>>()
+        for (entry in unresolvedPending) {
+            val key = dedupKey(entry)
+            val existingIds = idsByKey[key]
+            if (existingIds == null) {
+                idsByKey[key] = mutableListOf(entry.id)
+                representatives.add(entry)
+            } else {
+                existingIds.add(entry.id)
             }
-        } else {
-            representatives = unresolvedPending
-            targetIdsByRepId = unresolvedPending.associate { it.id to listOf(it.id) }
+        }
+        val targetIdsByRepId: Map<Int, List<Int>> = representatives.associate { rep ->
+            rep.id to (idsByKey[dedupKey(rep)] ?: listOf(rep.id))
         }
         val batches = GeminiTranslatorEngine.chunkEntriesForTranslation(
             entries = representatives,
             maxItems = batchSize
         )
 
-        val maskExternally = extractionFilter.hideTags &&
-            extractionFilter.hasAnyTagCategoryEnabled() &&
-            provider != AiProvider.STANDARD &&
-            provider != AiProvider.LOCAL
+        val maskExternally = provider != AiProvider.STANDARD && provider != AiProvider.LOCAL
 
         try {
             if ((pureTagSkippedCount > 0 || arabicSkippedCount > 0 || unresolvedPending.size != pendingEntries.size) && unresolvedPending.isEmpty()) {
@@ -676,8 +705,9 @@ class TranslationForegroundService : Service() {
                 }
                 AppRuntime.updateSnapshot { it.copy(rateLimitWaitSeconds = null) }
 
-                // Restore masked tags & validate BEFORE proofreading so the proofreader sees real
-                // RPG Maker codes (matching its prompt) rather than QX0XQ / @@0@@ placeholders.
+                // Restore masked tags, reject Arabic Presentation Forms (\uFE70-\uFEFF), and
+                // validate token integrity BEFORE proofreading. If a token is lost or corrupted,
+                // automatically retry that SINGLE line once before falling back to original text.
                 val extraWarningRepIds = mutableSetOf<Int>()
                 val unmaskedDraftMap = if (maskExternally) {
                     buildMap<Int, String> {
@@ -693,30 +723,79 @@ class TranslationForegroundService : Service() {
                                 put(repId, origEntry.text)
                                 continue
                             }
-                            val unmasked = com.example.engine.EscapeCodeMasker.unmaskWithFilter(
-                                translated = translatedText,
-                                masked = mask,
-                                pattern = extractionFilter.inlinePattern
-                            )
-                            val candidate = extractionFilter.formatTextSafely(unmasked.text)
-                            val escapeValid = com.example.engine.EscapeCodeValidator
-                                .validate(origEntry.text, candidate)
-                                .isValid
-                            if (unmasked.isClean && escapeValid) {
-                                put(repId, candidate)
-                            } else {
-                                AppRuntime.appendLog(
-                                    LogLevel.WARN,
-                                    entity.fileName,
-                                    "تعذر استعادة أحد الرموز المخفية في السطر #$repId — أُبقي النص الأصلي لحماية اللعبة."
+
+                            fun validateRestored(rawTranslated: String): Pair<Boolean, String> {
+                                val rawHadShaped = com.example.engine.InternalTranslationFilter.hasShapedArabic(rawTranslated)
+                                val cleanedRaw = if (rawHadShaped) {
+                                    com.example.engine.InternalTranslationFilter.stripShapedArabic(rawTranslated)
+                                } else rawTranslated
+                                val unmasked = com.example.engine.EscapeCodeMasker.unmaskWithFilter(
+                                    translated = cleanedRaw,
+                                    masked = mask,
+                                    pattern = extractionFilter.inlinePattern
                                 )
-                                put(repId, origEntry.text)
-                                extraWarningRepIds.add(repId)
+                                val candidate = extractionFilter.formatTextSafely(unmasked.text)
+                                val hasShaped = rawHadShaped || com.example.engine.InternalTranslationFilter.hasShapedArabic(candidate)
+                                val tokensOk = com.example.engine.EscapeCodeMasker.verifyAllTokensRestored(origEntry.text, candidate)
+                                val escapeValid = com.example.engine.EscapeCodeValidator.validate(origEntry.text, candidate).isValid
+                                return (unmasked.isClean && tokensOk && escapeValid && !hasShaped) to candidate
+                            }
+
+                            val (firstOk, firstCandidate) = validateRestored(translatedText)
+                            if (firstOk) {
+                                put(repId, firstCandidate)
+                            } else {
+                                // Single-line automatic retry
+                                val singleRetryRes = runCatching {
+                                    engine.translateBatchWithFallback(
+                                        apiKey = apiKey,
+                                        targetLanguage = targetLanguage,
+                                        batch = listOf(origEntry.copy(text = mask.text)),
+                                        modelId = currentModel,
+                                        fallbackModels = fallbackModels.filter { it != currentModel },
+                                        glossary = outboundGlossary,
+                                        validateEscapeCodes = false,
+                                        onSplittingStatus = {},
+                                        onRateLimitWaitSeconds = {},
+                                        onModelSwitched = {},
+                                        onLog = { lvl, msg -> AppRuntime.appendLog(lvl, entity.fileName, msg) }
+                                    )
+                                }.getOrNull()
+                                val retryText = singleRetryRes?.translated?.get(repId)
+                                val (retryOk, retryCandidate) = if (retryText != null && repId !in singleRetryRes.keptOriginalIds) {
+                                    validateRestored(retryText)
+                                } else {
+                                    false to origEntry.text
+                                }
+                                if (retryOk) {
+                                    AppRuntime.appendLog(
+                                        LogLevel.INFO,
+                                        entity.fileName,
+                                        "نجحت إعادة محاولة السطر #$repId واستعادة جميع رموز التحكم."
+                                    )
+                                    put(repId, retryCandidate)
+                                } else {
+                                    AppRuntime.appendLog(
+                                        LogLevel.WARN,
+                                        entity.fileName,
+                                        "تعذر استعادة أحد الرموز المخفية في السطر #$repId بعد إعادة المحاولة — أُبقي النص الأصلي لحماية اللعبة."
+                                    )
+                                    put(repId, origEntry.text)
+                                    extraWarningRepIds.add(repId)
+                                }
                             }
                         }
                     }
                 } else {
-                    result.translated
+                    result.translated.mapValues { (repId, rawText) ->
+                        if (com.example.engine.InternalTranslationFilter.hasShapedArabic(rawText)) {
+                            extraWarningRepIds.add(repId)
+                            com.example.engine.InternalTranslationFilter.stripShapedArabic(rawText)
+                                .ifBlank { originalById[repId]?.text ?: rawText }
+                        } else {
+                            rawText
+                        }
+                    }
                 }
 
                 // Optional fast second-pass Arabic proofreading on clean translated entries

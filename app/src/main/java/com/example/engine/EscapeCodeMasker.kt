@@ -32,23 +32,27 @@ object EscapeCodeMasker {
         val isClean: Boolean get() = allRestored && !hasLeftovers
     }
 
-    // Ordered from most specific (multi-character tags) to simplest symbol codes
+    // Ordered strictly: angle-bracket tags FIRST (they can contain nested \n[ID]),
+    // then bracket tags, extended escapes, single-char codes, and % placeholders.
     internal const val SEGMENT_CONTROL_CODE_PATTERN =
-        """\\[nN](?:[dDtTaAgGpP])?<[^>]*>""" +
-            """|\\[a-zA-Z]+\[[^\]]*]""" +
+        """\\[A-Za-z_]+<[^>]*>""" +
+            """|\\[A-Za-z_]+\[[^\]]*]""" +
             """|\\(?:fi|fb|fr|fn|fs|auto|nw|nc)(?![a-zA-Z])""" +
             """|\\[{}.!|<>^$*#\\]""" +
-            """|%[0-9]+"""
+            """|\\[cCgGvVnN](?![a-zA-Z\[<])""" +
+            """|%[0-9a-zA-Z]"""
 
     private val CONTROL_CODE_REGEX = Regex(SEGMENT_CONTROL_CODE_PATTERN)
 
     // Tolerates whitespace/casing artifacts that non-AI translators occasionally inject
     private val RESTORE_TOKEN_REGEX = Regex("""@\s*@\s*(\d+)\s*@\s*@""")
 
-    // Alphanumeric sentinel used for ML Kit (avoids '@' punctuation splitting/garbling)
+    // Alphanumeric sentinel used for ML Kit / Free MT (avoids '@' punctuation splitting/garbling)
     private val SAFE_TOKEN_REGEX = Regex("""q\s*x\s*(\d+)\s*x\s*q""", RegexOption.IGNORE_CASE)
+    // Bracket sentinel used for Cloud AI (Gemini / OpenAI) per spec
+    private val BRACKET_C_TOKEN_REGEX = Regex("""\[\[\s*C(\d+)\s*]]""", RegexOption.IGNORE_CASE)
     private val LEFTOVER_TOKEN_REGEX = Regex(
-        """(?:q\s*x\s*\d+\s*x\s*q|@\s*@\s*\d+\s*@\s*@|\bqx\d+\b|\b\d+xq\b)""",
+        """(?:\[\[\s*C\d+\s*]]|q\s*x\s*\d+\s*x\s*q|@\s*@\s*\d+\s*@\s*@|\bqx\d+\b|\b\d+xq\b)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -224,6 +228,9 @@ object EscapeCodeMasker {
 
     fun hasUnrestoredSafeTokens(text: String): Boolean =
         text.isNotEmpty() && LEFTOVER_TOKEN_REGEX.containsMatchIn(text)
+
+    fun verifyAllTokensRestored(orig: String, restored: String): Boolean =
+        InternalTranslationFilter.verifyAllTokensRestored(orig, restored)
 
     /**
      * Masks ONLY the RPG Maker tag categories enabled in [filter] using [filter.inlinePattern].
@@ -445,14 +452,18 @@ object EscapeCodeMasker {
     private fun isStructuralFrameTag(tag: String): Boolean =
         STRUCTURAL_FRAME_TAG_REGEX.matches(tag)
 
+    private val ID_REFERENCE_INSIDE_TAG_REGEX = Regex("""\\[A-Za-z_]+\[[^\]]*]""")
+
     /**
-     * Returns true when [tag] is a speaker name box like `\n<Guard>` or `\nd<Soldier>` whose
-     * inner text (after removing nested RPG Maker codes such as `\n[122]`) contains translatable
-     * letters. Pure-code boxes like `\n<\n[9]>` return false so they stay locked in `fixedPrefix`.
+     * Returns true ONLY when [tag] is a plain-word speaker name box like `\n<Guard>` or `\nd<Soldier>`.
+     * If a speaker tag contains ANY ID reference (e.g. `\n<\n[1]>`, `\nd<\n[16]>`, `\nt<\n[16]>`),
+     * it returns false so it is masked completely and nothing inside is sent for translation.
      */
     internal fun isTranslatableSpeakerTag(tag: String): Boolean {
         val m = SPEAKER_TAG_PARTS_REGEX.matchEntire(tag) ?: return false
-        val innerWithoutCodes = INNER_CODE_REGEX.replace(m.groupValues[2], " ")
+        val inner = m.groupValues[2]
+        if (ID_REFERENCE_INSIDE_TAG_REGEX.containsMatchIn(inner)) return false
+        val innerWithoutCodes = INNER_CODE_REGEX.replace(inner, " ")
         return innerWithoutCodes.any { it.isLetter() }
     }
 
@@ -474,6 +485,7 @@ object EscapeCodeMasker {
             val leftovers = when (pattern) {
                 com.example.data.HideTagInlinePattern.SAFE_QX -> hasUnrestoredSafeTokens(translatedBody)
                 com.example.data.HideTagInlinePattern.COMPACT_AT -> RESTORE_TOKEN_REGEX.containsMatchIn(translatedBody)
+                com.example.data.HideTagInlinePattern.BRACKET_C -> BRACKET_C_TOKEN_REGEX.containsMatchIn(translatedBody)
             }
             return SafeUnmaskResult(text = translatedBody, allRestored = true, hasLeftovers = leftovers)
         }
@@ -484,6 +496,7 @@ object EscapeCodeMasker {
         val tokenRegex = when (pattern) {
             com.example.data.HideTagInlinePattern.SAFE_QX -> SAFE_TOKEN_REGEX
             com.example.data.HideTagInlinePattern.COMPACT_AT -> RESTORE_TOKEN_REGEX
+            com.example.data.HideTagInlinePattern.BRACKET_C -> BRACKET_C_TOKEN_REGEX
         }
 
         val restoredIndices = mutableSetOf<Int>()
@@ -518,6 +531,7 @@ object EscapeCodeMasker {
         val hasLeftovers = when (pattern) {
             com.example.data.HideTagInlinePattern.SAFE_QX -> hasUnrestoredSafeTokens(restored)
             com.example.data.HideTagInlinePattern.COMPACT_AT -> RESTORE_TOKEN_REGEX.containsMatchIn(restored)
+            com.example.data.HideTagInlinePattern.BRACKET_C -> BRACKET_C_TOKEN_REGEX.containsMatchIn(restored)
         }
         return SafeUnmaskResult(
             text = restored,
@@ -542,7 +556,7 @@ object EscapeCodeMasker {
     }
 
     /**
-     * Restores placeholders inserted by [maskWithFilter] for either `QX0XQ` or `@@0@@` patterns.
+     * Restores placeholders inserted by [maskWithFilter] for `QX0XQ`, `@@0@@`, or `[[C0]]` patterns.
      */
     fun unmaskWithFilter(
         translated: String,
@@ -550,33 +564,40 @@ object EscapeCodeMasker {
         pattern: com.example.data.HideTagInlinePattern
     ): SafeUnmaskResult = when (pattern) {
         com.example.data.HideTagInlinePattern.SAFE_QX -> unmaskSafeTokensChecked(translated, tokens)
-        com.example.data.HideTagInlinePattern.COMPACT_AT -> {
-            if (tokens.isEmpty()) {
-                SafeUnmaskResult(
-                    text = translated,
-                    allRestored = true,
-                    hasLeftovers = RESTORE_TOKEN_REGEX.containsMatchIn(translated)
-                )
-            } else if (translated.isEmpty()) {
-                SafeUnmaskResult(text = "", allRestored = false, hasLeftovers = false)
+        com.example.data.HideTagInlinePattern.COMPACT_AT -> unmaskWithRegex(translated, tokens, RESTORE_TOKEN_REGEX)
+        com.example.data.HideTagInlinePattern.BRACKET_C -> unmaskWithRegex(translated, tokens, BRACKET_C_TOKEN_REGEX)
+    }
+
+    private fun unmaskWithRegex(
+        translated: String,
+        tokens: List<String>,
+        regex: Regex
+    ): SafeUnmaskResult {
+        if (tokens.isEmpty()) {
+            return SafeUnmaskResult(
+                text = translated,
+                allRestored = true,
+                hasLeftovers = regex.containsMatchIn(translated)
+            )
+        }
+        if (translated.isEmpty()) {
+            return SafeUnmaskResult(text = "", allRestored = false, hasLeftovers = false)
+        }
+        val restoredIndices = mutableSetOf<Int>()
+        val restored = regex.replace(translated) { match ->
+            val idx = match.groupValues[1].toIntOrNull()
+            if (idx != null && idx in tokens.indices) {
+                restoredIndices.add(idx)
+                tokens[idx]
             } else {
-                val restoredIndices = mutableSetOf<Int>()
-                val restored = RESTORE_TOKEN_REGEX.replace(translated) { match ->
-                    val idx = match.groupValues[1].toIntOrNull()
-                    if (idx != null && idx in tokens.indices) {
-                        restoredIndices.add(idx)
-                        tokens[idx]
-                    } else {
-                        match.value
-                    }
-                }
-                SafeUnmaskResult(
-                    text = restored,
-                    allRestored = restoredIndices.size == tokens.size,
-                    hasLeftovers = RESTORE_TOKEN_REGEX.containsMatchIn(restored)
-                )
+                match.value
             }
         }
+        return SafeUnmaskResult(
+            text = restored,
+            allRestored = restoredIndices.size == tokens.size,
+            hasLeftovers = regex.containsMatchIn(restored)
+        )
     }
 
     /**

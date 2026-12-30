@@ -589,20 +589,12 @@ class RpgmCoreLogicTest {
         """.trimIndent()
 
         val entries = RpgmJsonParser.extractEntries("Map002.json", raw)
-        assertEquals(
-            listOf("Townswoman", "Travel to Summeredge", "Records", "Sibling"),
-            entries.map { it.text }
-        )
+        assertTrue("All code 108 dev comments must be ignored per spec §3.1", entries.isEmpty())
 
         val injected = RpgmJsonParser.injectTranslations(
             originalJson = raw,
             entries = entries,
-            translatedMap = mapOf(
-                0 to "سيدة البلدة",
-                1 to "السفر إلى سامر إيدج",
-                2 to "السجلات",
-                3 to "الشقيق"
-            )
+            translatedMap = emptyMap()
         )
 
         val list = JSONObject(injected)
@@ -612,10 +604,10 @@ class RpgmCoreLogicTest {
             .getJSONObject(0)
             .getJSONArray("list")
 
-        assertEquals("<mouse talk 0 2 سيدة البلدة>", list.getJSONObject(0).getJSONArray("parameters").getString(0))
-        assertEquals("<mouse exit السفر إلى سامر إيدج>", list.getJSONObject(1).getJSONArray("parameters").getString(0))
-        assertEquals("<mouse touch السجلات>", list.getJSONObject(2).getJSONArray("parameters").getString(0))
-        assertEquals("MOUSE NAME الشقيق", list.getJSONObject(3).getJSONArray("parameters").getString(0))
+        assertEquals("<mouse talk 0 2 Townswoman>", list.getJSONObject(0).getJSONArray("parameters").getString(0))
+        assertEquals("<mouse exit Travel to Summeredge>", list.getJSONObject(1).getJSONArray("parameters").getString(0))
+        assertEquals("<mouse touch Records>", list.getJSONObject(2).getJSONArray("parameters").getString(0))
+        assertEquals("MOUSE NAME Sibling", list.getJSONObject(3).getJSONArray("parameters").getString(0))
         // Untouched technical comments
         assertEquals("<mouse exit>", list.getJSONObject(4).getJSONArray("parameters").getString(0))
         assertEquals("<mouse fight>", list.getJSONObject(5).getJSONArray("parameters").getString(0))

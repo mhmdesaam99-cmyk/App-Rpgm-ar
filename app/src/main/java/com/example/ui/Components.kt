@@ -1,6 +1,11 @@
 package com.example.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -20,6 +25,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,7 +53,6 @@ import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Pause
@@ -532,7 +537,7 @@ fun ControlsBarCard(
     isProviderReady: Boolean = true,
     onSwitchProviderClick: (() -> Unit)? = null,
     onOpenProviderSettingsClick: (() -> Unit)? = null,
-    onOpenFilterClick: (() -> Unit)? = null,
+    onArabicDialectSelected: (com.example.data.ArabicDialect) -> Unit = {},
     onLanguageSelected: (TargetLanguage) -> Unit,
     onAutoDownloadToggled: (Boolean) -> Unit,
     onPickOutputFolder: () -> Unit,
@@ -636,47 +641,6 @@ fun ControlsBarCard(
                         }
                     }
                 }
-
-                if (onOpenFilterClick != null) {
-                    Surface(
-                        onClick = onOpenFilterClick,
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (uiState.extractionFilter.hideTags) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            if (uiState.extractionFilter.hideTags) {
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-                            } else {
-                                MaterialTheme.colorScheme.outlineVariant
-                            }
-                        ),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("workspace_open_filter_chip")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.FilterList,
-                                contentDescription = stringResource(R.string.workspace_filter_action),
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Text(
-                                text = stringResource(R.string.workspace_filter_action),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
             }
 
             if (!isProviderReady && onOpenProviderSettingsClick != null) {
@@ -770,6 +734,89 @@ fun ControlsBarCard(
                                     onLanguageSelected(lang)
                                 }
                             )
+                        }
+                    }
+                }
+            }
+
+            // Arabic Dialect Toggle (MSA vs Iraqi) — shown smoothly when target is Arabic
+            AnimatedVisibility(
+                visible = uiState.currentLanguage == TargetLanguage.ARABIC,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = stringResource(R.string.arabic_dialect_label),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(end = 12.dp)
+                    )
+
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            com.example.data.ArabicDialect.entries.forEach { dialect ->
+                                val selected = uiState.arabicDialect == dialect
+                                val containerColor by animateColorAsState(
+                                    targetValue = if (selected) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                                    } else {
+                                        androidx.compose.ui.graphics.Color.Transparent
+                                    },
+                                    label = "dialect_bg"
+                                )
+                                val contentColor by animateColorAsState(
+                                    targetValue = if (selected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    label = "dialect_fg"
+                                )
+                                val labelRes = when (dialect) {
+                                    com.example.data.ArabicDialect.MSA -> R.string.arabic_dialect_msa
+                                    com.example.data.ArabicDialect.IRAQI -> R.string.arabic_dialect_iraqi
+                                }
+                                val tag = when (dialect) {
+                                    com.example.data.ArabicDialect.MSA -> "arabic_dialect_toggle_msa"
+                                    com.example.data.ArabicDialect.IRAQI -> "arabic_dialect_toggle_iraqi"
+                                }
+                                Surface(
+                                    onClick = { if (!uiState.isRunning) onArabicDialectSelected(dialect) },
+                                    shape = RoundedCornerShape(11.dp),
+                                    color = containerColor,
+                                    border = if (selected) {
+                                        BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
+                                    } else null,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .heightIn(min = 48.dp)
+                                        .testTag(tag)
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(labelRes),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = contentColor
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

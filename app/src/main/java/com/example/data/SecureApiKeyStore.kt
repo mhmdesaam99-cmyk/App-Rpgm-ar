@@ -224,6 +224,15 @@ class SecureApiKeyStore(context: Context) {
             .commit()
     }
 
+    fun getArabicDialect(): ArabicDialect =
+        ArabicDialect.fromRaw(prefs.getString(KEY_ARABIC_DIALECT, ArabicDialect.MSA.rawValue))
+
+    fun setArabicDialect(dialect: ArabicDialect) {
+        prefs.edit()
+            .putString(KEY_ARABIC_DIALECT, dialect.rawValue)
+            .commit()
+    }
+
     fun getExtractionFilter(): ExtractionFilterConfig = ExtractionFilterConfig(
         hideTags = prefs.getBoolean(KEY_FILTER_HIDE_TAGS, true),
         inlinePattern = HideTagInlinePattern.fromRaw(
@@ -489,6 +498,7 @@ class SecureApiKeyStore(context: Context) {
         private const val KEY_SCRIPT_SETNAME_ENABLED = "script_setname_enabled"
         private const val KEY_PROOFREADING_ENABLED = "proofreading_enabled"
         private const val KEY_AUTO_GLOSSARY_ENABLED = "auto_glossary_enabled"
+        private const val KEY_ARABIC_DIALECT = "arabic_dialect"
 
         private const val KEY_FILTER_HIDE_TAGS = "extract_filter_hide_tags"
         private const val KEY_FILTER_INLINE_PATTERN = "extract_filter_inline_pattern"
