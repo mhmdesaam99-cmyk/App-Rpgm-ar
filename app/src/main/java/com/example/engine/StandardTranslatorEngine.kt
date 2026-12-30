@@ -366,8 +366,8 @@ class StandardTranslatorEngine(
             googleClients5Request(mappedTarget, text)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: IOException) {
-            throw primaryError ?: e
+        } catch (_: IOException) {
+            throw primaryError
         }
     }
 
