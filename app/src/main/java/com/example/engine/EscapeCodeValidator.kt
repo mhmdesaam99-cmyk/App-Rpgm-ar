@@ -10,7 +10,8 @@ object EscapeCodeValidator {
     data class ValidationResult(
         val isValid: Boolean,
         val missingCodes: Map<String, Int>,
-        val extraCodes: Map<String, Int>
+        val extraCodes: Map<String, Int>,
+        val corruptedTokens: List<String> = emptyList()
     ) {
         fun formatMismatchSummary(): String = buildString {
             if (missingCodes.isNotEmpty()) {
@@ -21,6 +22,11 @@ object EscapeCodeValidator {
                 if (isNotEmpty()) append(" | ")
                 append("رموز زائدة: ")
                 append(extraCodes.entries.joinToString(", ") { (k, v) -> if (v > 1) "$k (×$v)" else k })
+            }
+            if (corruptedTokens.isNotEmpty()) {
+                if (isNotEmpty()) append(" | ")
+                append("رموز تالفة أو متبقية: ")
+                append(corruptedTokens.distinct().take(5).joinToString(", "))
             }
         }
     }
@@ -39,6 +45,28 @@ object EscapeCodeValidator {
             "|%\\d+"
     )
 
+    // Detects leftover placeholder tokens (e.g. QX0XQ, @@0@@) and broken tags missing backslash
+    // (e.g. n[1], c[18], /n</n[31]>) in translated output.
+    private val LEFTOVER_PLACEHOLDER_REGEX = Regex(
+        """(?:q\s*x\s*\d+\s*x\s*q|@\s*@\s*\d+\s*@\s*@|\bqx\d+\b|\b\d+xq\b)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val BROKEN_TAG_REGEX = Regex(
+        """(?:</?[nN][dDtT]?<[^>]*>?|/[nN]\[?\d+\]?>?|(?<![\\/\w])[nNvVpPcCiI]\[\d+\])"""
+    )
+
+    fun detectCorruptedTokens(text: String): List<String> {
+        if (text.isEmpty()) return emptyList()
+        val found = mutableListOf<String>()
+        for (m in LEFTOVER_PLACEHOLDER_REGEX.findAll(text)) {
+            found.add(m.value)
+        }
+        for (m in BROKEN_TAG_REGEX.findAll(text)) {
+            found.add(m.value)
+        }
+        return found.distinct()
+    }
+
     fun extractTokenCounts(text: String, ignoreCase: Boolean = false): Map<String, Int> {
         val counts = linkedMapOf<String, Int>()
         fun bump(token: String) {
@@ -48,14 +76,15 @@ object EscapeCodeValidator {
 
         // Track name-box wrappers separately so plain role names inside \n<Mercenary> can translate
         val withoutNameBoxShells = NAME_BOX_FULL_REGEX.replace(text) { match ->
-            bump(match.groupValues[1].lowercase() + ">")
+            val opener = if (ignoreCase) match.groupValues[1].lowercase() else match.groupValues[1]
+            bump("$opener>")
             // Keep inner contents (e.g. \n[1]) so they are still validated strictly
             " " + match.groupValues[2] + " "
         }
 
         // Catch any dangling unclosed \n< opener as well
         for (m in NAME_BOX_OPENER_REGEX.findAll(withoutNameBoxShells)) {
-            bump(m.value.lowercase())
+            bump(if (ignoreCase) m.value.lowercase() else m.value)
         }
 
         // Validate all structured control codes & placeholders
@@ -87,10 +116,19 @@ object EscapeCodeValidator {
             }
         }
 
+        val srcBroken = BROKEN_TAG_REGEX.findAll(source).map { it.value }.toSet()
+        val corrupted = buildList {
+            for (m in LEFTOVER_PLACEHOLDER_REGEX.findAll(translated)) add(m.value)
+            for (m in BROKEN_TAG_REGEX.findAll(translated)) {
+                if (m.value !in srcBroken) add(m.value)
+            }
+        }.distinct()
+
         return ValidationResult(
-            isValid = missing.isEmpty() && extra.isEmpty(),
+            isValid = missing.isEmpty() && extra.isEmpty() && corrupted.isEmpty(),
             missingCodes = missing,
-            extraCodes = extra
+            extraCodes = extra,
+            corruptedTokens = corrupted
         )
     }
 }

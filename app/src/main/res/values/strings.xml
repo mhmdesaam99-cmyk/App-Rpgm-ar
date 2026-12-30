@@ -49,7 +49,7 @@
     <string name="api_provider_status_free">بدون مفتاح</string>
     <string name="api_provider_status_local">داخل التطبيق</string>
     <string name="standard_mode_card_title">ترجمة قياسية مجانية (بدون AI وبدون API Key)</string>
-    <string name="standard_mode_card_body">تعمل مباشرة عبر Google Translate وMicrosoft Bing وMyMemory وLingva مع حماية تلقائية لرموز تحكم RPG Maker (مثل \n[1] و\c[18])، وتخطّي القاموس التلقائي لبدء ترجمة ملفات JSON وTXT فوراً.</string>
+    <string name="standard_mode_card_body">تعمل مباشرة عبر Google Translate وMicrosoft Bing وMyMemory وLingva مع حماية تلقائية لرموز تحكم RPG Maker (مثل &#x2066;\\n[1]&#x2069; و &#x2066;\\c[18]&#x2069;)، وتدعم قاموسك اليدوي (.txt) وقواعد التصحيح البعدي (بينما يُتخطّى القاموس التلقائي والتدقيق اللغوي فقط).</string>
     <string name="standard_engine_selector_label">محرك الترجمة القياسي</string>
     <string name="standard_engine_auto_option">تلقائي (Google ← Bing ← MyMemory ← Lingva)</string>
     <string name="standard_activate_button">تفعيل والبدء فوراً</string>
@@ -147,8 +147,8 @@
     <string name="batch_size_warning_title">تحذير: تجاوز الحد الموصى به (%1$d نص/طلب)</string>
     <string name="batch_size_warning_standard_body">زيادة الدفعة فوق %1$d في المحركات المجانية (Google يقيّد الطلب بنحو 3,800 حرف) قد تسبب تقسيم الدفعة تلقائياً أو حظراً مؤقتاً (HTTP 429) أو ترك بعض الأسطر غير مترجمة.</string>
     <string name="batch_size_warning_ai_body">زيادة الدفعة فوق %1$d قد تسبب اقتطاع الاستجابة أو فقدان أرقام بعض الأسطر، مما يضطر التطبيق لتقسيم الدفعات وإبطاء الترجمة. كما يبقى حد الأحرف الآمن مفعلاً لكل طلب.</string>
-    <string name="toggle_script_setname_title">ترجمة أسماء الشخصيات في السكربتات (.setName)</string>
-    <string name="toggle_script_setname_desc">مغلق افتراضياً لحماية الشيفرات — يترجم فقط النصوص داخل .setName("…")</string>
+    <string name="toggle_script_setname_title">ترجمة نصوص اللاعب داخل السكربتات</string>
+    <string name="toggle_script_setname_desc">مغلق افتراضياً لحماية الشيفرات — يترجم فقط &#x2066;.setName("…")&#x2069; و &#x2066;var/let text = "…"&#x2069; و &#x2066;Notification.add("…")&#x2069;</string>
     <string name="toggle_proofread_title">التدقيق اللغوي العربي (مرحلة ثانية)</string>
     <string name="toggle_proofread_desc">يراجع القواعد، الإملاء، النوع الاجتماعي، والتنوين بعد كل دفعة (للـ AI فقط)</string>
     <string name="toggle_auto_glossary_title">بناء القاموس التلقائي للأسماء (للألعاب/AI)</string>
@@ -238,6 +238,7 @@
     <string name="post_rules_title">قواعد تصحيح ما بعد الترجمة</string>
     <string name="post_rules_format_hint">ملف .txt بصيغة: خطأ = صواب (الأسطر التي تبدأ بـ # تعليقات)</string>
     <string name="post_rules_import_action">استيراد قواعد (.txt)</string>
+    <string name="post_rules_add_presets">إضافة تصحيحات RPG جاهزة</string>
     <string name="post_rules_empty_hint">لا توجد قواعد تصحيح حالياً. أضف ملفاً لمعالجة الترجمات الحرفية المتكررة داخل النص العربي فقط.</string>
     <string name="post_rules_preview_title">معاينة قواعد التصحيح</string>
     <string name="post_rules_preview_summary_fmt">تم قراءة %1$d قاعدة — ستُطبَّق على نحو %2$d موضعاً في ملفات الجلسة الحالية.</string>
@@ -255,7 +256,8 @@
     <string name="review_empty_filter">لا توجد أسطر ضمن هذا التصنيف حالياً.</string>
     <string name="review_edit_dialog_title_fmt">تعديل السطر #%1$d</string>
     <string name="review_edit_field_label">الترجمة العربية</string>
-    <string name="review_codes_valid">رموز التحكم متطابقة وآمنة (مع تجاهل حالة الأحرف).</string>
+    <string name="review_codes_valid">رموز التحكم متطابقة وآمنة (مطابقة دقيقة لحالة الأحرف).</string>
+    <string name="review_untranslated_english_warning">تنبيه: يبدو أن النص ما زال يحتوي على ترجمة إنجليزية غير مترجمة.</string>
     <string name="review_restore_auto_action">استعادة الأصل المترجم آلياً</string>
     <string name="review_save_update_action">حفظ وتحديث الملف</string>
     <string name="review_unsaved_title">تجاهل التعديل غير المحفوظ؟</string>
@@ -324,7 +326,7 @@
     <string name="provider_ai_advanced_hint">تظهر هذه الخيارات الخاصة بالذكاء الاصطناعي داخل صفحة هذا المزوّد فقط وتُحفظ بشكل مستقل.</string>
     <string name="provider_free_batch_title">إعدادات الدفعة والفاصل</string>
     <string name="provider_free_codes_title">حماية رموز RPG Maker</string>
-    <string name="provider_free_codes_body">تُعزل رموز التحكم مثل \\C[1] و\\N[18] تلقائياً قبل إرسال النص وتُعاد كما هي بعد الترجمة دون أي مساس. لا تُستخدم خيارات التدقيق اللغوي أو القاموس التلقائي في هذا الوضع.</string>
+    <string name="provider_free_codes_body">تُعزل رموز التحكم مثل &#x2066;\\C[1]&#x2069; و &#x2066;\\N[18]&#x2069; تلقائياً قبل إرسال النص وتُعاد كما هي بعد الترجمة دون أي مساس. يعمل قاموسك اليدوي (.txt) وقواعد التصحيح البعدي في هذا الوضع، بينما يتوقف القاموس التلقائي والتدقيق اللغوي (للذكاء الاصطناعي فقط).</string>
     <string name="provider_local_quality_section">تحسينات الجودة المحلية</string>
     <string name="provider_target_language_pair_label">اللغة الهدف</string>
     <string name="provider_missing_setup_banner_api">مفتاح API غير مضبوط — اضغط الشارة العلوية لإكمال إعداد %1$s قبل البدء.</string>
@@ -337,7 +339,7 @@
     <string name="provider_header_local_ai_setup">إعداد نموذج GGUF</string>
     <string name="provider_local_ai_setname_note">يُطبَّق عند فحص الملفات فقط، بينما تبقى الترجمة بالنموذج وحده مع حماية أكواد اللعبة فقط (دون TM أو قاموس أو تنقيح أو تدقيق).</string>
     <string name="provider_local_ai_codes_title">حماية رموز RPG Maker</string>
-    <string name="provider_local_ai_codes_body">يعمل AI محلي بحجم دفعة سطر واحد لحماية الدقة ومنع تلف الأكواد مثل \\N[1] و\\C[18] و\\n&lt;Hero&gt;. عند تعذر مطابقة أي كود يُبقى السطر أصلياً.</string>
+    <string name="provider_local_ai_codes_body">يعمل AI محلي بحجم دفعة سطر واحد لحماية الدقة ومنع تلف الأكواد مثل &#x2066;\\N[1]&#x2069; و &#x2066;\\C[18]&#x2069; و &#x2066;\\n&lt;Hero&gt;&#x2069;. عند تعذر مطابقة أي كود يُبقى السطر أصلياً.</string>
 
     <!-- Bottom Shared Tools Bar -->
     <string name="bottom_tool_glossary">القاموس</string>
@@ -351,16 +353,16 @@
     <string name="extract_filter_hide_tags_title">إخفاء الرموز والوسوم قبل الترجمة</string>
     <string name="extract_filter_hide_tags_desc">تُستبدل الرموز المختارة مؤقتاً أثناء الترجمة ثم تُعاد مكانها دون أي تعديل.</string>
     <string name="extract_filter_categories_label">الرموز المراد إخفاؤها:</string>
-    <string name="extract_filter_cat_names">الأسماء والمتغيرات (\\n[x], \\v[x], \\p[x])</string>
-    <string name="extract_filter_cat_colors">الألوان والتنسيق (\\c[x], \\i[x], \\fi)</string>
-    <string name="extract_filter_cat_flow">الوقفات والتحكم (\\., \\|, \\!, \\&gt;)</string>
-    <string name="extract_filter_cat_speakers">وسوم المتحدث (\\n&lt;...&gt;)</string>
-    <string name="extract_filter_cat_plugins">وسوم الإضافات (&lt;...&gt;, %1)</string>
-    <string name="extract_filter_cat_newlines">الأسطر الجديدة (\\n)</string>
+    <string name="extract_filter_cat_names">الأسماء والمتغيرات (&#x2066;\\n[x], \\v[x], \\p[x]&#x2069;)</string>
+    <string name="extract_filter_cat_colors">الألوان والتنسيق (&#x2066;\\c[x], \\i[x], \\fi&#x2069;)</string>
+    <string name="extract_filter_cat_flow">الوقفات والتحكم (&#x2066;\\., \\|, \\!, \\&gt;&#x2069;)</string>
+    <string name="extract_filter_cat_speakers">وسوم المتحدث (&#x2066;\\n&lt;...&gt;&#x2069;)</string>
+    <string name="extract_filter_cat_plugins">وسوم الإضافات (&#x2066;&lt;...&gt;, %1&#x2069;)</string>
+    <string name="extract_filter_cat_newlines">الأسطر الجديدة (&#x2066;\\n&#x2069;)</string>
     <string name="extract_filter_pattern_label">نمط الإخفاء المضمّن</string>
     <string name="extract_filter_preview_label">معاينة فورية قبل الإرسال</string>
     <string name="extract_filter_skip_pure_title">تخطّي الأسطر المكونة من رموز فقط</string>
-    <string name="extract_filter_skip_pure_desc">يمنع إرسال أسطر مثل \\c[18]\\n[1] للمترجم ويحفظها كما هي.</string>
+    <string name="extract_filter_skip_pure_desc">يمنع إرسال أسطر مثل &#x2066;\\c[18]\\n[1]&#x2069; للمترجم ويحفظها كما هي.</string>
     <string name="extract_filter_skip_arabic_title">تخطّي النصوص العربية (الإنجليزية فقط)</string>
     <string name="extract_filter_skip_arabic_desc">يتعرّف تلقائياً على الأسطر المترجمة بالعربية ويحفظها كما هي، ويستخرج النصوص الإنجليزية المتبقية فقط.</string>
     <string name="extract_filter_hide_dup_title">إخفاء النصوص المكررة</string>

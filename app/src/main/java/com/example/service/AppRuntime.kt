@@ -140,6 +140,9 @@ object AppRuntime {
         StandardTranslatorEngine(
             extractionFilterProvider = {
                 apiKeyStore?.getExtractionFilter() ?: com.example.data.ExtractionFilterConfig()
+            },
+            postCorrectionRulesProvider = {
+                localQualityRepository?.getRulesSnapshot().orEmpty()
             }
         )
     }

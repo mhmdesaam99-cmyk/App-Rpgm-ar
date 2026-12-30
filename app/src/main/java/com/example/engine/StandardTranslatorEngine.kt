@@ -39,7 +39,8 @@ class StandardTranslatorEngine(
         com.example.data.ExtractionFilterConfig(
             inlinePattern = com.example.data.HideTagInlinePattern.COMPACT_AT
         )
-    }
+    },
+    private val postCorrectionRulesProvider: () -> List<PostCorrectionRule> = { emptyList() }
 ) : TranslatorApiEngine {
 
     override val provider: AiProvider = AiProvider.STANDARD
@@ -94,10 +95,19 @@ class StandardTranslatorEngine(
             .ifEmpty { DEFAULT_ENGINE_CHAIN }
 
         val activeFilter = extractionFilterProvider()
+        val postRules = if (targetLanguage == TargetLanguage.ARABIC) {
+            postCorrectionRulesProvider()
+        } else {
+            emptyList()
+        }
         val maskedItems = batch.map {
             it to EscapeCodeMasker.maskWithFilterAndGlossary(it.text, activeFilter, glossary)
         }
-        val outboundItems = maskedItems.filter { it.second.text.isNotBlank() }
+        val outboundItems = maskedItems
+            .filter { it.second.text.isNotBlank() }
+            .map { (entry, masked) ->
+                entry to masked.copy(text = PostCorrectionRules.prepareEllipsisForMt(masked.text))
+            }
         val translated = linkedMapOf<Int, String>()
         val keptOriginal = linkedSetOf<Int>()
         val escapeMismatchIds = linkedSetOf<Int>()
@@ -142,7 +152,7 @@ class StandardTranslatorEngine(
                         masked = masked,
                         pattern = activeFilter.inlinePattern
                     )
-                    val restored = unmasked.text
+                    val restored = finalizeTranslatedText(unmasked.text, targetLanguage, postRules)
                     if (!unmasked.isClean) {
                         onLog(
                             LogLevel.WARN,
@@ -179,7 +189,10 @@ class StandardTranslatorEngine(
                             val (entry, masked) = pair
                             if (i > 0) delay(GOOGLE_PER_LINE_PACE_MS)
                             val singleRaw = try {
-                                googleSingleRequest(targetLanguage.code, masked.text)
+                                googleSingleRequest(
+                                    targetLanguage.code,
+                                    PostCorrectionRules.prepareEllipsisForMt(masked.text)
+                                )
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (_: Exception) {
@@ -187,9 +200,10 @@ class StandardTranslatorEngine(
                             }
                             val singleRestored = singleRaw?.let {
                                 val u = EscapeCodeMasker.unmaskWithFilter(it, masked, activeFilter.inlinePattern)
-                                val okEscape = !validateEscapeCodes || EscapeCodeValidator.validate(entry.text, u.text).isValid
-                                if (u.isClean && okEscape && !PostCorrectionRules.isUntranslatedLatinEcho(entry.text, u.text)) {
-                                    u.text
+                                val finalized = finalizeTranslatedText(u.text, targetLanguage, postRules)
+                                val okEscape = !validateEscapeCodes || EscapeCodeValidator.validate(entry.text, finalized).isValid
+                                if (u.isClean && okEscape && !PostCorrectionRules.isUntranslatedLatinEcho(entry.text, finalized)) {
+                                    finalized
                                 } else null
                             }
                             if (singleRestored != null) {
@@ -204,12 +218,15 @@ class StandardTranslatorEngine(
                     if (unresolvedEchoes.isNotEmpty()) {
                         for (fallbackId in engineChain.drop(idx + 1)) {
                             if (unresolvedEchoes.isEmpty()) break
+                            val mtEchoes = unresolvedEchoes.map { (entry, masked) ->
+                                entry to masked.copy(text = PostCorrectionRules.prepareEllipsisForMt(masked.text))
+                            }
                             val fallbackMap = try {
                                 when (fallbackId) {
-                                    ENGINE_GOOGLE -> translateViaGoogle(targetLanguage, unresolvedEchoes, onLog)
-                                    ENGINE_BING -> translateViaBing(targetLanguage, unresolvedEchoes)
-                                    ENGINE_MYMEMORY -> translateViaMyMemory(targetLanguage, unresolvedEchoes)
-                                    ENGINE_LINGVA -> translateViaLingva(targetLanguage, unresolvedEchoes)
+                                    ENGINE_GOOGLE -> translateViaGoogle(targetLanguage, mtEchoes, onLog)
+                                    ENGINE_BING -> translateViaBing(targetLanguage, mtEchoes)
+                                    ENGINE_MYMEMORY -> translateViaMyMemory(targetLanguage, mtEchoes)
+                                    ENGINE_LINGVA -> translateViaLingva(targetLanguage, mtEchoes)
                                     else -> emptyMap()
                                 }
                             } catch (e: CancellationException) {
@@ -224,9 +241,10 @@ class StandardTranslatorEngine(
                                 val raw = fallbackMap[entry.id]
                                 val recovered = raw?.let {
                                     val u = EscapeCodeMasker.unmaskWithFilter(it, masked, activeFilter.inlinePattern)
-                                    val okEscape = !validateEscapeCodes || EscapeCodeValidator.validate(entry.text, u.text).isValid
-                                    if (u.isClean && okEscape && !PostCorrectionRules.isUntranslatedLatinEcho(entry.text, u.text)) {
-                                        u.text
+                                    val finalized = finalizeTranslatedText(u.text, targetLanguage, postRules)
+                                    val okEscape = !validateEscapeCodes || EscapeCodeValidator.validate(entry.text, finalized).isValid
+                                    if (u.isClean && okEscape && !PostCorrectionRules.isUntranslatedLatinEcho(entry.text, finalized)) {
+                                        finalized
                                     } else null
                                 }
                                 if (recovered != null) {
@@ -276,6 +294,19 @@ class StandardTranslatorEngine(
                 (finalDetail.takeIf { it.isNotBlank() }?.let { "\n$it" } ?: ""),
             cause = lastError
         )
+    }
+
+    private fun finalizeTranslatedText(
+        raw: String,
+        targetLanguage: TargetLanguage,
+        postRules: List<PostCorrectionRule>
+    ): String {
+        val ellipsisRestored = PostCorrectionRules.restoreEllipsisAfterMt(raw)
+        return if (targetLanguage == TargetLanguage.ARABIC && postRules.isNotEmpty()) {
+            PostCorrectionRules.apply(ellipsisRestored, postRules)
+        } else {
+            ellipsisRestored
+        }
     }
 
     internal suspend fun translateViaGoogle(

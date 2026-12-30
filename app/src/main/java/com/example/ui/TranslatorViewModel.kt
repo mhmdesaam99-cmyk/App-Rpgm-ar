@@ -144,7 +144,9 @@ data class TranslatorUiState(
 
     val hasTranslatedOutput: Boolean
         get() = files.any {
-            it.translatedFileRef != null || FileStatus.fromRaw(it.status) == FileStatus.COMPLETED
+            it.translatedFileRef != null ||
+                FileStatus.fromRaw(it.status) == FileStatus.COMPLETED ||
+                (it.checkpointFileRef != null && it.completedEntries > 0)
         }
 
     val translatableCount: Int
@@ -164,6 +166,9 @@ data class TranslatorUiState(
                 st == FileStatus.PENDING || st == FileStatus.TRANSLATING || st == FileStatus.ERROR
             }
         }
+
+    val isComplete: Boolean
+        get() = allDone
 
     val hasStartedAny: Boolean
         get() = files.any {
@@ -1473,6 +1478,20 @@ class TranslatorViewModel(
     fun deletePostRule(ruleId: String) {
         viewModelScope.launch {
             localQualityRepo.deletePostCorrectionRule(ruleId)
+        }
+    }
+
+    fun addPresetPostRules() {
+        viewModelScope.launch {
+            val existing = localQualityRepo.getRulesSnapshot()
+            val merged = PostCorrectionRules.mergeRules(existing, PostCorrectionRules.RPG_MT_PRESETS)
+            val addedCount = (merged.size - existing.size).coerceAtLeast(0)
+            localQualityRepo.savePostCorrectionRules(merged)
+            if (addedCount > 0) {
+                emitMessage("تمت إضافة $addedCount قواعد جاهزة للتصحيح (الإجمالي: ${merged.size})")
+            } else {
+                emitMessage("القواعد الجاهزة مفعّلة مسبقاً (الإجمالي: ${merged.size})")
+            }
         }
     }
 

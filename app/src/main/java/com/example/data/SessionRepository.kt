@@ -288,14 +288,52 @@ class SessionRepository(
         stripUtf8Bom(bytes.toString(Charsets.UTF_8))
     }
 
-    suspend fun readTranslatedOrOriginalBytes(entity: FileQueueEntity): ByteArray =
+    suspend fun readTranslatedOrOriginalBytes(
+        entity: FileQueueEntity,
+        includeSetName: Boolean = false
+    ): ByteArray =
         withContext(Dispatchers.IO) {
             val translatedRef = entity.translatedFileRef
             if (translatedRef != null) {
                 val translatedFile = confinedFile(translatedDir, translatedRef)
                 if (translatedFile.exists()) return@withContext translatedFile.readBytes()
             }
-            readOriginalBytes(entity.originalFileRef)
+            val originalBytes = readOriginalBytes(entity.originalFileRef)
+            val ckptRef = entity.checkpointFileRef
+            if (originalBytes.isNotEmpty() && !ckptRef.isNullOrBlank()) {
+                val checkpoint = readCheckpoint(ckptRef)
+                if (checkpoint.translatedMap.isNotEmpty()) {
+                    return@withContext try {
+                        val rawText = stripUtf8Bom(originalBytes.toString(Charsets.UTF_8))
+                        val injected = if (entity.isTxt) {
+                            val entries = when (val res = com.example.engine.PlainTextParser.parseEntries(entity.fileName, rawText)) {
+                                is ParseResult.Success -> res.entries
+                                else -> emptyList()
+                            }
+                            com.example.engine.PlainTextParser.injectTranslations(
+                                originalText = rawText,
+                                entries = entries,
+                                translatedMap = checkpoint.translatedMap
+                            )
+                        } else {
+                            val entries = com.example.engine.RpgmJsonParser.extractEntries(
+                                entity.fileName,
+                                rawText,
+                                includeSetName
+                            )
+                            com.example.engine.RpgmJsonParser.injectTranslations(
+                                originalJson = rawText,
+                                entries = entries,
+                                translatedMap = checkpoint.translatedMap
+                            )
+                        }
+                        injected.toByteArray(Charsets.UTF_8)
+                    } catch (_: Exception) {
+                        originalBytes
+                    }
+                }
+            }
+            originalBytes
         }
 
     suspend fun readCheckpoint(checkpointRef: String?): FileCheckpoint =
@@ -428,13 +466,17 @@ class SessionRepository(
             )
         }
 
+        val targetLang = TargetLanguage.fromCode(dao.getSessionMeta()?.targetLanguage ?: TargetLanguage.ARABIC.code)
+        val isArabicTarget = targetLang == TargetLanguage.ARABIC
         val checkpoint = readCheckpoint(entity.checkpointFileRef)
         val items = entries.map { entry ->
             val currentText = checkpoint.translatedMap[entry.id] ?: entry.text
             val isUntranslated = !checkpoint.translatedMap.containsKey(entry.id)
             val autoOriginal = checkpoint.autoOriginalMap[entry.id] ?: currentText
             val isUserEdited = entry.id in checkpoint.userEditedIds
-            val hasWarning = entry.id in checkpoint.warningIds
+            val isUntranslatedEcho = !isUserEdited && !isUntranslated && isArabicTarget &&
+                com.example.engine.PostCorrectionRules.isUntranslatedLatinEcho(entry.text, currentText)
+            val hasWarning = entry.id in checkpoint.warningIds || isUntranslatedEcho
             val isSuspicious = !isUntranslated &&
                 com.example.engine.PostCorrectionRules.isSuspiciousLiteral(entry.text, currentText)
             ReviewItem(
@@ -555,11 +597,17 @@ class SessionRepository(
             confinedFile(translatedDir, translatedRef),
             translatedContent.toByteArray(Charsets.UTF_8)
         )
+        val existing = dao.getFileByPath(filePath)
+        val finalCompleted = if (existing != null) {
+            maxOf(checkpoint.translatedMap.size, existing.totalEntries)
+        } else {
+            checkpoint.translatedMap.size
+        }
         dao.updateFileState(
             filePath = filePath,
             status = FileStatus.COMPLETED.rawValue,
             errorMessage = null,
-            completedEntries = checkpoint.translatedMap.size,
+            completedEntries = finalCompleted,
             warningCount = checkpoint.warningIds.size,
             translatedFileRef = translatedRef,
             checkpointFileRef = checkpointRef

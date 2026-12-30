@@ -726,6 +726,7 @@ fun MainScreen(viewModel: TranslatorViewModel) {
                                 arrayOf("text/plain", "text/*", "application/octet-stream")
                             )
                         },
+                        onAddPresetPostRules = viewModel::addPresetPostRules,
                         onTogglePostRule = viewModel::togglePostRule,
                         onDeletePostRule = viewModel::deletePostRule,
                         onClearPostRules = viewModel::clearPostRules

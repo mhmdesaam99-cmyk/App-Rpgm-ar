@@ -132,7 +132,7 @@ object EscapeCodeMasker {
         val usableTerms = glossary
             .mapNotNull { entry ->
                 val term = entry.originalName.ifBlank { entry.key }.trim()
-                val replacement = entry.arabicName.trim()
+                val replacement = GlossaryTxtParser.sanitizeTargetTerm(entry.arabicName)
                 if (term.isEmpty() || replacement.isEmpty()) return@mapNotNull null
                 // Do not treat RPG Maker escape codes (e.g. \n[3]) as plain-word replacements
                 if (term.startsWith("\\")) return@mapNotNull null
@@ -261,6 +261,9 @@ object EscapeCodeMasker {
                 val match = activeRegex.find(input, start) ?: break
                 if (match.range.first != start) break
                 if (!isPureTagsOnly && !isStructuralFrameTag(match.value)) break
+                // Keep speaker name boxes that contain translatable text (e.g. \n<Guard>) inside
+                // the body so their wrapper is protected while the speaker name gets translated.
+                if (!isPureTagsOnly && isTranslatableSpeakerTag(match.value)) break
                 start = match.range.last + 1
             }
         }
@@ -274,13 +277,18 @@ object EscapeCodeMasker {
                 val m = middleMatches[idx]
                 val absStart = start + m.range.first
                 val absEnd = start + m.range.last + 1
-                if (absEnd == end && (isPureTagsOnly || isStructuralFrameTag(m.value))) {
+                if (absEnd == end && (isPureTagsOnly || (isStructuralFrameTag(m.value) && !isTranslatableSpeakerTag(m.value)))) {
                     end = absStart
                     idx--
                 } else {
                     break
                 }
             }
+        }
+        // Always hold trailing literal "\n" escapes (e.g. map displayName "\*House \n[68]\n")
+        // outside the translator so they never jump before the translated Arabic text.
+        while (end - start >= 2 && input[end - 2] == '\\' && input[end - 1] == 'n') {
+            end -= 2
         }
         val fixedSuffix = input.substring(end)
         val body = input.substring(start, end)
@@ -301,20 +309,49 @@ object EscapeCodeMasker {
         val afterTags = if (activeRegex != null) {
             val sb = StringBuilder(body.length + 16)
             var cursor = 0
-            for (match in activeRegex.findAll(body)) {
-                if (match.range.first > cursor) {
-                    sb.append(body, cursor, match.range.first)
-                }
+            fun appendProtectedToken(rawTag: String, nextCharAfter: Char?) {
                 val needBefore = sb.isNotEmpty() && needsTokenPadding(sb.last())
-                val nextChar = if (match.range.last + 1 < body.length) body[match.range.last + 1] else null
-                val needAfter = nextChar != null && needsTokenPadding(nextChar)
+                val needAfter = nextCharAfter != null && needsTokenPadding(nextCharAfter)
                 if (needBefore) sb.append(' ')
                 val index = tokens.size
-                tokens.add(match.value)
+                tokens.add(rawTag)
                 paddedBefore.add(needBefore)
                 paddedAfter.add(needAfter)
                 sb.append(tokenFormat(index))
                 if (needAfter) sb.append(' ')
+            }
+            for (match in activeRegex.findAll(body)) {
+                if (match.range.first > cursor) {
+                    sb.append(body, cursor, match.range.first)
+                }
+                val speakerMatch = if (filter.hideSpeakerTags) SPEAKER_TAG_PARTS_REGEX.matchEntire(match.value) else null
+                if (speakerMatch != null && isTranslatableSpeakerTag(match.value)) {
+                    val opener = speakerMatch.groupValues[1]
+                    val inner = speakerMatch.groupValues[2]
+                    val closer = speakerMatch.groupValues[3]
+                    appendProtectedToken(opener, inner.firstOrNull())
+                    if (filter.hideNamesAndVars || filter.hideColorsAndStyles || filter.hideFlowAndWait || filter.hidePluginAndPlaceholders) {
+                        var innerCursor = 0
+                        for (innerMatch in INNER_CODE_REGEX.findAll(inner)) {
+                            if (innerMatch.range.first > innerCursor) {
+                                sb.append(inner, innerCursor, innerMatch.range.first)
+                            }
+                            val nextInner = if (innerMatch.range.last + 1 < inner.length) inner[innerMatch.range.last + 1] else closer.firstOrNull()
+                            appendProtectedToken(innerMatch.value, nextInner)
+                            innerCursor = innerMatch.range.last + 1
+                        }
+                        if (innerCursor < inner.length) {
+                            sb.append(inner, innerCursor, inner.length)
+                        }
+                    } else {
+                        sb.append(inner)
+                    }
+                    val afterCloser = if (match.range.last + 1 < body.length) body[match.range.last + 1] else null
+                    appendProtectedToken(closer, afterCloser)
+                } else {
+                    val nextChar = if (match.range.last + 1 < body.length) body[match.range.last + 1] else null
+                    appendProtectedToken(match.value, nextChar)
+                }
                 cursor = match.range.last + 1
             }
             if (cursor < body.length) {
@@ -339,7 +376,7 @@ object EscapeCodeMasker {
         val usableTerms = glossary
             .mapNotNull { entry ->
                 val term = entry.originalName.ifBlank { entry.key }.trim()
-                val replacement = entry.arabicName.trim()
+                val replacement = GlossaryTxtParser.sanitizeTargetTerm(entry.arabicName)
                 if (term.isEmpty() || replacement.isEmpty()) return@mapNotNull null
                 if (term.startsWith("\\")) return@mapNotNull null
                 if (term.length < 2 && term.all { it.code < 128 }) return@mapNotNull null
@@ -397,8 +434,27 @@ object EscapeCodeMasker {
         """^(?:\\[nN](?:[dDtTaAgGpP])?<[^>]*>|\\[cCiI]\[\d+\]|\\(?:fi|fb|fr|fn|fs|auto|nw|nc)|\\[cC{}]|\\[.!|<>^$*#\\]|\r?\n|\\n)$"""
     )
 
+    private val SPEAKER_TAG_PARTS_REGEX = Regex(
+        """^(\\[nN](?:[dDtTaAgGpP])?<)([^>]*)(>)$"""
+    )
+
+    private val INNER_CODE_REGEX = Regex(
+        """\\[nNvVpPcCiI]\[\d+\]|\\(?i:ii|ia|is|m)\[\d+\]|\\[a-zA-Z]+\[[^\]]*]|\\[gGcC](?![a-zA-Z\[<])|%[0-9]+"""
+    )
+
     private fun isStructuralFrameTag(tag: String): Boolean =
         STRUCTURAL_FRAME_TAG_REGEX.matches(tag)
+
+    /**
+     * Returns true when [tag] is a speaker name box like `\n<Guard>` or `\nd<Soldier>` whose
+     * inner text (after removing nested RPG Maker codes such as `\n[122]`) contains translatable
+     * letters. Pure-code boxes like `\n<\n[9]>` return false so they stay locked in `fixedPrefix`.
+     */
+    internal fun isTranslatableSpeakerTag(tag: String): Boolean {
+        val m = SPEAKER_TAG_PARTS_REGEX.matchEntire(tag) ?: return false
+        val innerWithoutCodes = INNER_CODE_REGEX.replace(m.groupValues[2], " ")
+        return innerWithoutCodes.any { it.isLetter() }
+    }
 
     private fun needsTokenPadding(ch: Char): Boolean =
         ch.isLetterOrDigit() || ch == '\'' || ch == '’' || ch == '\\' || ch == '<' || ch == '>' || ch == '@' || ch == '%'

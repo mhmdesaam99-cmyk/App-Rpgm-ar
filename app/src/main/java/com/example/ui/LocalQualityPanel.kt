@@ -80,6 +80,7 @@ fun CollapsibleLocalQualityPanel(
     onImportTmTxt: () -> Unit,
     onClearTmConfirmed: () -> Unit,
     onImportPostRulesTxt: () -> Unit,
+    onAddPresetPostRules: () -> Unit = {},
     onTogglePostRule: (String, Boolean) -> Unit,
     onDeletePostRule: (String) -> Unit,
     onClearPostRules: () -> Unit
@@ -156,6 +157,7 @@ fun CollapsibleLocalQualityPanel(
                         onImportTmTxt = onImportTmTxt,
                         onClearTmConfirmed = onClearTmConfirmed,
                         onImportPostRulesTxt = onImportPostRulesTxt,
+                        onAddPresetPostRules = onAddPresetPostRules,
                         onTogglePostRule = onTogglePostRule,
                         onDeletePostRule = onDeletePostRule,
                         onClearPostRules = onClearPostRules
@@ -182,6 +184,7 @@ fun LocalQualitySettingsContent(
     onImportTmTxt: () -> Unit,
     onClearTmConfirmed: () -> Unit,
     onImportPostRulesTxt: () -> Unit,
+    onAddPresetPostRules: () -> Unit = {},
     onTogglePostRule: (String, Boolean) -> Unit,
     onDeletePostRule: (String) -> Unit,
     onClearPostRules: () -> Unit
@@ -380,6 +383,19 @@ fun LocalQualitySettingsContent(
                             Icon(Icons.Outlined.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(stringResource(R.string.post_rules_import_action))
+                        }
+                        OutlinedButton(
+                            onClick = onAddPresetPostRules,
+                            enabled = !isRunning,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("post_rules_add_presets_button")
+                        ) {
+                            Icon(Icons.Outlined.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.post_rules_add_presets))
                         }
                         if (postRules.isNotEmpty()) {
                             TextButton(

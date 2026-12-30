@@ -697,7 +697,8 @@ class RpgmCoreLogicTest {
             listOf(
                 "\\*\\n[7]\\n's House",
                 "\\c[18]You don't know how to use the lockpick.",
-                "\\c[11]\\i[1392]\\n[3]'s affection increases!"
+                "\\c[11]\\i[1392]\\n[3]'s affection increases!",
+                "XP"
             ),
             entries.map { it.text }
         )
@@ -708,7 +709,8 @@ class RpgmCoreLogicTest {
             translatedMap = mapOf(
                 0 to "منزل \\*\\n[7]\\n",
                 1 to "\\c[18]لا تعرف كيف تستخدم\nأداة فتح الأقفال.",
-                2 to "\\c[11]\\i[1392]ازدادت مودة \\n[3]!"
+                2 to "\\c[11]\\i[1392]ازدادت مودة \\n[3]!",
+                3 to "نقاط خبرة"
             )
         )
 
@@ -735,7 +737,8 @@ class RpgmCoreLogicTest {
         assertEquals("BUST LEFT FALSE", list.getJSONObject(5).getJSONArray("parameters").getString(0))
         assertEquals("HideChoice 3", list.getJSONObject(6).getJSONArray("parameters").getString(0))
         assertEquals("DisableChoice 1", list.getJSONObject(7).getJSONArray("parameters").getString(0))
-        assertEquals("PopUp Icon -1 116 XP 80 1", list.getJSONObject(8).getJSONArray("parameters").getString(0))
+        // PopUp Icon keeps exact leading & trailing numeric params and spacing
+        assertEquals("PopUp Icon -1 116 نقاط خبرة 80 1", list.getJSONObject(8).getJSONArray("parameters").getString(0))
     }
 
     @Test

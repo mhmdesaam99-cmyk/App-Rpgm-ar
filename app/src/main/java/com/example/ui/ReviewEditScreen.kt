@@ -65,6 +65,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -77,6 +78,7 @@ import com.example.data.ReviewFilter
 import com.example.data.ReviewItem
 import com.example.engine.EscapeCodeMasker
 import com.example.engine.EscapeCodeValidator
+import com.example.engine.PostCorrectionRules
 import com.example.ui.theme.MonoCodeFamily
 import com.example.ui.theme.SlateBg
 import com.example.ui.theme.StatusCompleted
@@ -351,8 +353,12 @@ fun ReviewEditDialogScreen(
 
         editingItem?.let { item ->
             val validation = remember(item.sourceText, draftText) {
-                EscapeCodeValidator.validate(item.sourceText, draftText, ignoreCase = true)
+                EscapeCodeValidator.validate(item.sourceText, draftText, ignoreCase = false)
             }
+            val isStillEnglish = remember(item.sourceText, draftText) {
+                draftText.isNotBlank() && PostCorrectionRules.isUntranslatedLatinEcho(item.sourceText, draftText)
+            }
+            val isSafe = validation.isValid && !isStillEnglish
             AlertDialog(
                 onDismissRequest = {
                     if (draftText != item.currentText) showDiscardConfirm = true else editingItem = null
@@ -396,6 +402,9 @@ fun ReviewEditDialogScreen(
                             value = draftText,
                             onValueChange = { draftText = it },
                             label = { Text(stringResource(R.string.review_edit_field_label)) },
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                textDirection = TextDirection.Content
+                            ),
                             minLines = 3,
                             maxLines = 8,
                             shape = RoundedCornerShape(12.dp),
@@ -404,12 +413,20 @@ fun ReviewEditDialogScreen(
                                 .testTag("review_edit_input")
                         )
 
+                        val englishWarn = stringResource(R.string.review_untranslated_english_warning)
+                        val bannerMessage = when {
+                            isSafe -> stringResource(R.string.review_codes_valid)
+                            !validation.isValid && isStillEnglish -> "${validation.formatMismatchSummary()}\n$englishWarn"
+                            !validation.isValid -> validation.formatMismatchSummary()
+                            else -> englishWarn
+                        }
+
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = if (validation.isValid) StatusCompletedBg else StatusWarningBg,
+                            color = if (isSafe) StatusCompletedBg else StatusWarningBg,
                             border = BorderStroke(
                                 1.dp,
-                                (if (validation.isValid) StatusCompleted else StatusWarning).copy(alpha = 0.45f)
+                                (if (isSafe) StatusCompleted else StatusWarning).copy(alpha = 0.45f)
                             ),
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -419,19 +436,15 @@ fun ReviewEditDialogScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Icon(
-                                    imageVector = if (validation.isValid) Icons.Outlined.CheckCircle else Icons.Outlined.WarningAmber,
+                                    imageVector = if (isSafe) Icons.Outlined.CheckCircle else Icons.Outlined.WarningAmber,
                                     contentDescription = null,
-                                    tint = if (validation.isValid) StatusCompleted else StatusWarning,
+                                    tint = if (isSafe) StatusCompleted else StatusWarning,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
-                                    text = if (validation.isValid) {
-                                        stringResource(R.string.review_codes_valid)
-                                    } else {
-                                        validation.formatMismatchSummary()
-                                    },
+                                    text = bannerMessage,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (validation.isValid) StatusCompleted else StatusWarning
+                                    color = if (isSafe) StatusCompleted else StatusWarning
                                 )
                             }
                         }
@@ -583,10 +596,14 @@ private fun ReviewEntryCard(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
             Text(
                 text = displayCurrent,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = FontWeight.Medium,
+                    textDirection = TextDirection.Content
+                ),
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 5,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth()
             )
         }
     }

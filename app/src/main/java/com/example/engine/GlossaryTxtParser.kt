@@ -39,6 +39,46 @@ object GlossaryTxtParser {
         return map.values.toList()
     }
 
+    /**
+     * Strips trailing glossary notes/examples such as `(Slut/Shameless slut = عاهرة/عارية)`
+     * or inline `# comments` so they never leak into the translated game output.
+     */
+    fun sanitizeTargetTerm(raw: String): String {
+        var result = raw.trim().trim('"', '\'')
+        if (result.isEmpty()) return result
+
+        // Strip trailing inline comments introduced by whitespace + # or //
+        result = INLINE_COMMENT_REGEX.replace(result, "").trim()
+
+        // Repeatedly strip trailing parenthetical/bracketed note blocks containing
+        // mapping operators (=, :, ->, =>) or Latin explanation text.
+        var changed = true
+        while (changed && result.isNotEmpty()) {
+            changed = false
+            val match = TRAILING_NOTE_REGEX.find(result)
+            if (match != null) {
+                val noteBody = match.groupValues[1]
+                val hasMappingOp = noteBody.contains('=') ||
+                    noteBody.contains(':') ||
+                    noteBody.contains("->") ||
+                    noteBody.contains("=>")
+                val latinCount = LATIN_LETTER_REGEX.findAll(noteBody).count()
+                if (hasMappingOp || latinCount >= 3) {
+                    val candidate = result.substring(0, match.range.first).trim()
+                    if (candidate.isNotEmpty()) {
+                        result = candidate
+                        changed = true
+                    }
+                }
+            }
+        }
+        return result.trim().trim('"', '\'')
+    }
+
+    private val INLINE_COMMENT_REGEX = Regex("\\s+(?:#|//).*$")
+    private val TRAILING_NOTE_REGEX = Regex("\\s*[\\(\\[]([^\\)\\]\\n]+)[\\)\\]]\\s*$")
+    private val LATIN_LETTER_REGEX = Regex("[A-Za-z]")
+
     private fun parseLine(line: String): GlossaryEntry? {
         val pipeParts = line.split('|', limit = 2)
         val mainPart = pipeParts[0].trim()
@@ -52,7 +92,7 @@ object GlossaryTxtParser {
         if (sepIndex <= 0) return null
 
         val source = mainPart.substring(0, sepIndex).trim().trim('"', '\'')
-        val target = mainPart.substring(sepIndex + separator.length).trim().trim('"', '\'')
+        val target = sanitizeTargetTerm(mainPart.substring(sepIndex + separator.length))
         if (source.isEmpty() || target.isEmpty()) return null
 
         val gender = if (genderHint.isNotEmpty()) {

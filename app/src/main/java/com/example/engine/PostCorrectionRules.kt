@@ -42,6 +42,105 @@ object PostCorrectionRules {
 
     private val LATIN_LETTER_REGEX = Regex("[A-Za-z]")
     private val ARABIC_LETTER_REGEX = Regex("[\\u0600-\\u06FF]")
+    private val PLACEHOLDER_OR_CODE_REGEX = Regex(
+        "QX\\d+XQ|@@\\d+@@" +
+            "|\\\\\\{[^\\}]*\\\\\\}" +
+            "|" + EscapeCodeMasker.SEGMENT_CONTROL_CODE_PATTERN +
+            "|https?://\\S+" +
+            "|\\b[a-zA-Z0-9_-]+\\.(?:png|jpe?g|ogg|m4a|wav|json|txt|js)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val ELLIPSIS_BEFORE_LATIN_REGEX = Regex("(\\.{3,}|…)([A-Za-z])")
+    private val LATIN_BEFORE_ELLIPSIS_REGEX = Regex("([A-Za-z])(\\.{3,}|…)")
+    private val SPACE_BEFORE_ELLIPSIS_REGEX = Regex("\\s+(\\.{3,}|…)")
+    private val ELLIPSIS_SPACE_PUNCT_REGEX = Regex("(\\.{3,}|…)\\s+([.!?,;:؟،])")
+
+    /**
+     * Opt-in RPG Maker machine-translation correction presets users can add in one tap.
+     */
+    val RPG_MT_PRESETS: List<PostCorrectionRule> = listOf(
+        PostCorrectionRule(
+            id = "preset_vice_president_semen",
+            wrongText = "نائب الرئيس",
+            rightText = "المني",
+            enabled = true
+        ),
+        PostCorrectionRule(
+            id = "preset_oman_refinery_orc",
+            wrongText = "شركة مصفاة نفط عمان",
+            rightText = "الأورك",
+            enabled = true
+        ),
+        PostCorrectionRule(
+            id = "preset_oman_refinery_short_orc",
+            wrongText = "مصفاة نفط عمان",
+            rightText = "الأورك",
+            enabled = true
+        ),
+        PostCorrectionRule(
+            id = "preset_exp_point_order",
+            wrongText = "الخبرة نقطة",
+            rightText = "نقطة خبرة",
+            enabled = true
+        ),
+        PostCorrectionRule(
+            id = "preset_level_up_order",
+            wrongText = "مستوى الأعلى",
+            rightText = "ارتفاع المستوى",
+            enabled = true
+        ),
+        PostCorrectionRule(
+            id = "preset_hp_point_order",
+            wrongText = "صحة نقطة",
+            rightText = "نقاط الصحة",
+            enabled = true
+        ),
+        PostCorrectionRule(
+            id = "preset_mp_point_order",
+            wrongText = "السحر نقطة",
+            rightText = "نقاط السحر",
+            enabled = true
+        )
+    )
+
+    /**
+     * Separates ellipses (`...` / `…`) from adjacent Latin letters with a space before sending
+     * text to free MT engines so constructs like `Fine...I` or `Wait...it` translate properly
+     * instead of echoing untranslated pronouns (`حسناً...I`).
+     */
+    fun prepareEllipsisForMt(text: String): String {
+        if (!text.contains("...") && !text.contains('…')) return text
+        val sb = StringBuilder(text.length + 8)
+        var cursor = 0
+        for (protected in PLACEHOLDER_OR_CODE_REGEX.findAll(text)) {
+            if (protected.range.first > cursor) {
+                sb.append(separateEllipsisSegment(text.substring(cursor, protected.range.first)))
+            }
+            sb.append(protected.value)
+            cursor = protected.range.last + 1
+        }
+        if (cursor < text.length) {
+            sb.append(separateEllipsisSegment(text.substring(cursor)))
+        }
+        return sb.toString()
+    }
+
+    /**
+     * Collapses extra spacing inserted before ellipses (or between ellipses and closing
+     * punctuation) after free MT returns translated text.
+     */
+    fun restoreEllipsisAfterMt(text: String): String {
+        if (!text.contains("...") && !text.contains('…')) return text
+        var result = SPACE_BEFORE_ELLIPSIS_REGEX.replace(text, "$1")
+        result = ELLIPSIS_SPACE_PUNCT_REGEX.replace(result, "$1$2")
+        return result
+    }
+
+    private fun separateEllipsisSegment(segment: String): String {
+        var s = LATIN_BEFORE_ELLIPSIS_REGEX.replace(segment, "$1 $2")
+        s = ELLIPSIS_BEFORE_LATIN_REGEX.replace(s, "$1 $2")
+        return s
+    }
 
     fun parseTxt(
         rawText: String,

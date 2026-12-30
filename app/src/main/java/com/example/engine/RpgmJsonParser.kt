@@ -97,9 +97,21 @@ object RpgmJsonParser {
         RegexOption.IGNORE_CASE
     )
 
-    // Optional whitelisted display-name call inside script commands (code=355/655), OFF by default.
+    // Player-visible PopUp Icon plugin command labels (code=356), preserving leading and trailing numeric/flag args.
+    private val POPUP_ICON_CMD_REGEX = Regex(
+        "^(\\s*PopUp\\s*Icon\\s+(?:(?:-?\\d+|true|false|\\\\v\\[\\d+])\\s+)+)(.+?)((?:\\s+(?:-?\\d+|true|false|\\\\v\\[\\d+]))*\\s*)$",
+        RegexOption.IGNORE_CASE
+    )
+
+    // Optional whitelisted display-name / player-facing message calls inside script commands (code=355/655), OFF by default.
     private val SCRIPT_SET_NAME_REGEX = Regex(
         "(.*\\.setName\\(\\s*([\"']))([^\"'\\\\]*(?:\\\\.[^\"'\\\\]*)*)(\\2\\s*\\).*)"
+    )
+    private val SCRIPT_VAR_TEXT_REGEX = Regex(
+        "(^\\s*(?:var|let|const)\\s+(?:text|msg|message)\\s*=\\s*([\"']))([^\"'\\\\]*(?:\\\\.[^\"'\\\\]*)*)(\\2\\s*;?\\s*$)"
+    )
+    private val SCRIPT_NOTIFICATION_ADD_REGEX = Regex(
+        "(.*\\bNotification\\.add\\(\\s*([\"']))([^\"'\\\\]*(?:\\\\.[^\"'\\\\]*)*)(\\2\\s*(?:,.*)?\\).*)"
     )
 
     // Speaker tag at the start of dialogue lines (e.g. \n<\n[1]>, \nd<Soldier>, \nt<Mercenary>)
@@ -821,7 +833,10 @@ object RpgmJsonParser {
                 356 -> {
                     val pluginCmd = params.opt(0) as? String
                     if (pluginCmd != null) {
-                        val match = extractNotifyPluginMessage(pluginCmd)
+                        val notifyMatch = extractNotifyPluginMessage(pluginCmd)
+                        val popUpMatch = if (notifyMatch == null) extractPopUpIconMessage(pluginCmd) else null
+                        val match = notifyMatch ?: popUpMatch
+                        val tag = if (notifyMatch != null) "notify.356" else "popup_icon.356"
                         if (match != null) {
                             val path = listPath + listOf(
                                 JsonPathSegment.Index(cmdIdx),
@@ -833,7 +848,7 @@ object RpgmJsonParser {
                                 path = path,
                                 wrapPrefix = match.prefix,
                                 wrapSuffix = match.suffix,
-                                contextTag = "notify.356"
+                                contextTag = tag
                             )
                         }
                     }
@@ -844,26 +859,21 @@ object RpgmJsonParser {
                     if (includeScriptSetNames) {
                         val scriptLine = params.opt(0) as? String
                         if (scriptLine != null) {
-                            val match = SCRIPT_SET_NAME_REGEX.matchEntire(scriptLine)
-                            if (match != null) {
-                                val prefix = match.groupValues[1]
-                                val rawName = match.groupValues[3]
-                                val suffix = match.groupValues[4]
-                                if (rawName.isNotBlank() && rawName.any { it.isLetter() }) {
-                                    val path = listPath + listOf(
-                                        JsonPathSegment.Index(cmdIdx),
-                                        JsonPathSegment.Key("parameters"),
-                                        JsonPathSegment.Index(0)
-                                    )
-                                    addEntry(
-                                        text = rawName,
-                                        path = path,
-                                        wrapPrefix = prefix,
-                                        wrapSuffix = suffix,
-                                        contextTag = "script.setName",
-                                        isScriptLiteral = true
-                                    )
-                                }
+                            val extractedScript = extractWhitelistedScriptLiteral(scriptLine)
+                            if (extractedScript != null) {
+                                val path = listPath + listOf(
+                                    JsonPathSegment.Index(cmdIdx),
+                                    JsonPathSegment.Key("parameters"),
+                                    JsonPathSegment.Index(0)
+                                )
+                                addEntry(
+                                    text = extractedScript.label,
+                                    path = path,
+                                    wrapPrefix = extractedScript.prefix,
+                                    wrapSuffix = extractedScript.suffix,
+                                    contextTag = extractedScript.contextTag,
+                                    isScriptLiteral = true
+                                )
                             }
                         }
                     }
@@ -899,7 +909,9 @@ object RpgmJsonParser {
                     val originalChoice = if (branchIdx in 0 until choices.length()) {
                         choices.opt(branchIdx) as? String
                     } else null
-                    if (originalChoice != null && branchLabel == originalChoice) {
+                    if (originalChoice != null && branchLabel != null &&
+                        (branchLabel == originalChoice || branchLabel.trim() == originalChoice.trim())
+                    ) {
                         val path = listPath + listOf(
                             JsonPathSegment.Index(i),
                             JsonPathSegment.Key("parameters"),
@@ -941,9 +953,44 @@ object RpgmJsonParser {
         return buildWrappedMatch(m)
     }
 
+    private data class ScriptLiteralMatch(
+        val prefix: String,
+        val label: String,
+        val suffix: String,
+        val contextTag: String
+    )
+
     private fun extractNotifyPluginMessage(pluginCmd: String): WrappedLabelMatch? {
         val m = NOTIFY_PLUGIN_CMD_REGEX.matchEntire(pluginCmd) ?: return null
         return buildWrappedMatch(m)
+    }
+
+    private fun extractPopUpIconMessage(pluginCmd: String): WrappedLabelMatch? {
+        val m = POPUP_ICON_CMD_REGEX.matchEntire(pluginCmd) ?: return null
+        return buildWrappedMatch(m)
+    }
+
+    private fun extractWhitelistedScriptLiteral(scriptLine: String): ScriptLiteralMatch? {
+        val candidates = listOf(
+            SCRIPT_SET_NAME_REGEX to "script.setName",
+            SCRIPT_NOTIFICATION_ADD_REGEX to "script.notification",
+            SCRIPT_VAR_TEXT_REGEX to "script.text"
+        )
+        for ((regex, tag) in candidates) {
+            val match = regex.matchEntire(scriptLine) ?: continue
+            val prefix = match.groupValues[1]
+            val rawText = match.groupValues[3]
+            val suffix = match.groupValues[4]
+            if (rawText.isNotBlank() && rawText.any { it.isLetter() }) {
+                return ScriptLiteralMatch(
+                    prefix = prefix,
+                    label = rawText,
+                    suffix = suffix,
+                    contextTag = tag
+                )
+            }
+        }
+        return null
     }
 
     private fun buildWrappedMatch(match: MatchResult): WrappedLabelMatch? {

@@ -274,7 +274,7 @@ class TranslationForegroundService : Service() {
                     val skipReason = when {
                         provider == AiProvider.LOCAL_AI -> "تخطي القاموس التلقائي وأدوات الجودة (AI محلي يعمل بالنموذج وحده مع حماية الأكواد فقط)."
                         provider == AiProvider.LOCAL -> "تخطي القاموس التلقائي (المترجم المحلي المستقل يعمل مباشرة بدون ذكاء اصطناعي خارجي)."
-                        !provider.requiresApiKey -> "تخطي القاموس التلقائي (المترجم القياسي يعمل مباشرة بدون قاموس)."
+                        !provider.requiresApiKey -> "تخطي القاموس التلقائي (الوضع المجاني يستخدم قاموسك اليدوي .txt وقواعد التصحيح البعدي إن وُجدت)."
                         !hasJsonInQueue -> "تخطي القاموس التلقائي لترجمة ملفات TXT مباشرة."
                         !apiKeyStore.isAutoGlossaryEnabled(provider) -> "تم تعطيل بناء القاموس التلقائي من إعدادات ${provider.shortBadge}."
                         else -> null
@@ -841,6 +841,22 @@ class TranslationForegroundService : Service() {
                         translatedMap = checkpoint.translatedMap
                     )
                 }
+            }
+
+            // Ensure skipped lines (pure tags, blanks, already translated) are counted so progress always reaches 100%.
+            var backfilledCount = 0
+            for (entry in entries) {
+                if (!checkpoint.translatedMap.containsKey(entry.id)) {
+                    checkpoint.translatedMap[entry.id] = entry.text
+                    backfilledCount++
+                }
+            }
+            if (backfilledCount > 0) {
+                latestCheckpointRef = repository.persistBatchCheckpoint(
+                    filePath = filePath,
+                    checkpoint = checkpoint,
+                    status = FileStatus.TRANSLATING
+                )
             }
 
             repository.markFileCompleted(

@@ -1064,12 +1064,12 @@ fun CurrentProgressCard(uiState: TranslatorUiState) {
             if (active != null && !uiState.allDone && !uiState.isBuildingGlossary) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                         Text(
-                            text = active.fileName,
+                            text = "\u2066${active.fileName}\u2069",
                             style = MaterialTheme.typography.titleMedium.copy(fontFamily = MonoCodeFamily),
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
@@ -1078,7 +1078,7 @@ fun CurrentProgressCard(uiState: TranslatorUiState) {
                         )
                     }
                     Text(
-                        text = formatArabicFileProgress(active.completedEntries, active.totalEntries),
+                        text = "\u2066${formatArabicFileProgress(active.completedEntries, active.totalEntries)}\u2069",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1302,7 +1302,7 @@ fun FileQueueItemCard(
                     ) {
                         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                             Text(
-                                text = entity.fileName,
+                                text = "\u2066${entity.fileName}\u2069",
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontFamily = MonoCodeFamily,
                                     fontWeight = FontWeight.Medium
