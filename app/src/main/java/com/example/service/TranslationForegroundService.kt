@@ -746,7 +746,7 @@ class TranslationForegroundService : Service() {
                                 put(repId, firstCandidate)
                             } else {
                                 // Single-line automatic retry
-                                val singleRetryRes = runCatching {
+                                val singleRetryRes = try {
                                     engine.translateBatchWithFallback(
                                         apiKey = apiKey,
                                         targetLanguage = targetLanguage,
@@ -760,7 +760,11 @@ class TranslationForegroundService : Service() {
                                         onModelSwitched = {},
                                         onLog = { lvl, msg -> AppRuntime.appendLog(lvl, entity.fileName, msg) }
                                     )
-                                }.getOrNull()
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    null
+                                }
                                 val retryText = singleRetryRes?.translated?.get(repId)
                                 val (retryOk, retryCandidate) = if (retryText != null && repId !in singleRetryRes.keptOriginalIds) {
                                     validateRestored(retryText)

@@ -90,6 +90,7 @@ fun LocalAiSettingsPanel(
     onQuickTestClick: () -> Unit
 ) {
     val context = LocalContext.current
+    val commandCopiedMessage = stringResource(R.string.local_ai_command_copied)
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var serverUrlInput by remember(state.serverUrl) { mutableStateOf(state.serverUrl) }
 
@@ -239,7 +240,7 @@ fun LocalAiSettingsPanel(
                     onCopyCommand = { cmd ->
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         clipboard.setPrimaryClip(ClipData.newPlainText("llama-server", cmd))
-                        Toast.makeText(context, context.getString(R.string.local_ai_command_copied), Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, commandCopiedMessage, Toast.LENGTH_SHORT).show()
                     }
                 )
             }
