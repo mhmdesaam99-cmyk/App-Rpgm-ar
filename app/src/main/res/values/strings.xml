@@ -97,6 +97,10 @@
     <string name="auto_download_folder_set">مجلد الحفظ التلقائي مفعّل ومرتبط</string>
     <string name="auto_download_folder_pick">لم يُختر مجلد حفظ بعد — ستبقى الملفات محفوظة داخل التطبيق لتصديرها كـ ZIP حتى تختار مجلداً</string>
     <string name="auto_download_pick_cta">اختيار مجلد الحفظ</string>
+    <string name="keep_awake_label">العمل في الخلفية (عند إطفاء الشاشة)</string>
+    <string name="battery_opt_exempt_hint">لا توجد قيود على البطارية — يعمل بثبات أثناء النوم</string>
+    <string name="battery_opt_restricted_hint">البطارية قد توقف التطبيق عند إطفاء الشاشة — اضغط لاستثناء التطبيق من توفير الطاقة</string>
+    <string name="battery_opt_settings_unavailable">تعذر فتح إعدادات البطارية تلقائياً؛ افتح معلومات التطبيق واختر «غير مقيد».</string>
     <string name="action_start_translation">بدء التعريب التلقائي</string>
     <string name="action_resume_translation">استئناف التعريب</string>
     <string name="action_pause_translation">إيقاف مؤقت</string>
@@ -126,6 +130,9 @@
     <string name="action_download_json">تحميل الملف</string>
     <string name="action_retry_file">إعادة المحاولة</string>
     <string name="action_rescan_file">إعادة الفحص</string>
+    <string name="action_retranslate_missing">إعادة ترجمة الناقص</string>
+    <string name="retranslate_missing_started_fmt">إعادة ترجمة %1$d نصاً إنجليزياً ناقصاً أو فاشلاً في %2$s (مع الحفاظ على التعديلات اليدوية).</string>
+    <string name="retranslate_missing_none_toast_fmt">لا توجد نصوص إنجليزية ناقصة أو فاشلة في %1$s.</string>
     <string name="queue_header">قائمة الملفات</string>
     <string name="action_select_all">تحديد الكل</string>
     <string name="action_deselect_all">إلغاء الكل</string>

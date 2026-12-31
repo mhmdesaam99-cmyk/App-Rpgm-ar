@@ -3,6 +3,7 @@ package com.example.ui
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.PowerManager
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -120,7 +121,9 @@ data class TranslatorUiState(
     val providerModelsByProvider: Map<AiProvider, List<String>> = emptyMap(),
     val providerRoute: ProviderRoute = ProviderRoute.None,
     val extractionFilter: com.example.data.ExtractionFilterConfig = com.example.data.ExtractionFilterConfig(),
-    val arabicDialect: com.example.data.ArabicDialect = com.example.data.ArabicDialect.MSA
+    val arabicDialect: com.example.data.ArabicDialect = com.example.data.ArabicDialect.MSA,
+    val keepAwakeInBackground: Boolean = true,
+    val isIgnoringBatteryOptimizations: Boolean = true
 ) {
     val completedCount: Int
         get() = files.count { FileStatus.fromRaw(it.status) == FileStatus.COMPLETED }
@@ -232,7 +235,9 @@ class TranslatorViewModel(
             providerConfigs = apiKeyStore.getAllProviderConfigs(),
             providerModelsByProvider = AiProvider.entries.associateWith { AppRuntime.defaultModelsFor(it) },
             extractionFilter = apiKeyStore.getExtractionFilter(),
-            arabicDialect = apiKeyStore.getArabicDialect()
+            arabicDialect = apiKeyStore.getArabicDialect(),
+            keepAwakeInBackground = apiKeyStore.isKeepAwakeInBackground(),
+            isIgnoringBatteryOptimizations = checkIgnoringBatteryOptimizations(appContext)
         )
     )
     val uiState: StateFlow<TranslatorUiState> = _uiState.asStateFlow()
@@ -382,6 +387,23 @@ class TranslatorViewModel(
     fun setArabicDialect(dialect: com.example.data.ArabicDialect) {
         apiKeyStore.setArabicDialect(dialect)
         _uiState.update { it.copy(arabicDialect = dialect) }
+    }
+
+    fun setKeepAwakeInBackground(enabled: Boolean) {
+        apiKeyStore.setKeepAwakeInBackground(enabled)
+        _uiState.update { it.copy(keepAwakeInBackground = enabled) }
+    }
+
+    fun refreshBatteryOptimizationStatus() {
+        val exempted = checkIgnoringBatteryOptimizations(appContext)
+        _uiState.update { it.copy(isIgnoringBatteryOptimizations = exempted) }
+    }
+
+    private fun checkIgnoringBatteryOptimizations(context: Context): Boolean {
+        return runCatching {
+            val pm = context.getSystemService(PowerManager::class.java)
+            pm?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+        }.getOrDefault(true)
     }
 
     fun resumeSavedSession() {

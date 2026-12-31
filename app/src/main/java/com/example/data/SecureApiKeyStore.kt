@@ -233,6 +233,15 @@ class SecureApiKeyStore(context: Context) {
             .commit()
     }
 
+    fun isKeepAwakeInBackground(): Boolean =
+        prefs.getBoolean(KEY_KEEP_AWAKE_IN_BACKGROUND, true)
+
+    fun setKeepAwakeInBackground(enabled: Boolean) {
+        prefs.edit()
+            .putBoolean(KEY_KEEP_AWAKE_IN_BACKGROUND, enabled)
+            .commit()
+    }
+
     fun getExtractionFilter(): ExtractionFilterConfig = ExtractionFilterConfig(
         hideTags = prefs.getBoolean(KEY_FILTER_HIDE_TAGS, true),
         inlinePattern = HideTagInlinePattern.fromRaw(
@@ -499,6 +508,7 @@ class SecureApiKeyStore(context: Context) {
         private const val KEY_PROOFREADING_ENABLED = "proofreading_enabled"
         private const val KEY_AUTO_GLOSSARY_ENABLED = "auto_glossary_enabled"
         private const val KEY_ARABIC_DIALECT = "arabic_dialect"
+        private const val KEY_KEEP_AWAKE_IN_BACKGROUND = "keep_awake_in_background"
 
         private const val KEY_FILTER_HIDE_TAGS = "extract_filter_hide_tags"
         private const val KEY_FILTER_INLINE_PATTERN = "extract_filter_inline_pattern"

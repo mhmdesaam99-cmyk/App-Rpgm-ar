@@ -1,8 +1,11 @@
 package com.example.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -52,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -64,6 +68,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.AiProvider
@@ -101,6 +108,18 @@ fun MainScreen(viewModel: TranslatorViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val batterySettingsUnavailableMsg = stringResource(R.string.battery_opt_settings_unavailable)
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshBatteryOptimizationStatus()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     var pendingSingleExport by remember { mutableStateOf<FileQueueEntity?>(null) }
     var pendingActionAfterNotifPermission by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -550,6 +569,24 @@ fun MainScreen(viewModel: TranslatorViewModel) {
                                                 },
                                                 onPickOutputFolder = {
                                                     outputFolderPickerLauncher.launch(null)
+                                                },
+                                                onKeepAwakeToggled = viewModel::setKeepAwakeInBackground,
+                                                onRequestBatterySettings = {
+                                                    val opened = runCatching {
+                                                        context.startActivity(
+                                                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                                        )
+                                                    }.isSuccess || runCatching {
+                                                        context.startActivity(
+                                                            Intent(
+                                                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                                Uri.fromParts("package", context.packageName, null)
+                                                            )
+                                                        )
+                                                    }.isSuccess
+                                                    if (!opened) {
+                                                        AppRuntime.emitMessage(batterySettingsUnavailableMsg)
+                                                    }
                                                 },
                                                 onStartOrResume = {
                                                     runWithNotificationPermission {

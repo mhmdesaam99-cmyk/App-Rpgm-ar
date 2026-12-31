@@ -351,6 +351,38 @@ object PostCorrectionRules {
         return normSrc == normDst
     }
 
+    /**
+     * Predicate used by the explicit "Re-translate missing" action to detect English lines
+     * that were missed, left blank, or echoed back without Arabic translation — including
+     * short 2–3 letter words like "Yes"/"Run" — while still skipping technical tokens,
+     * metadata tags, control-code-only lines, and already-Arabic translations.
+     */
+    fun isUntranslatedEnglishForRetry(source: String, translation: String): Boolean {
+        val src = source.trim()
+        if (src.isEmpty()) return false
+        if (InternalTranslationFilter.shouldSkipInternally(src)) return false
+        if (PlainTextParser.isMetadataTagLine(src)) return false
+        if (src.length >= 3 && src.first() == '<' && src.last() == '>' && !src.contains('\n')) return false
+
+        val dst = translation.trim()
+        if (dst.isEmpty()) return true
+        if (isUntranslatedLatinEcho(src, dst)) return true
+
+        val srcWithoutCodes = EscapeCodeMasker.splitAroundControlCodes(src)
+            .filterIsInstance<EscapeCodeMasker.Segment.Text>()
+            .joinToString(" ") { it.value }
+            .trim()
+        val dstWithoutCodes = EscapeCodeMasker.splitAroundControlCodes(dst)
+            .filterIsInstance<EscapeCodeMasker.Segment.Text>()
+            .joinToString(" ") { it.value }
+            .trim()
+        val dstArabicCount = ARABIC_LETTER_REGEX.findAll(dstWithoutCodes).count()
+        if (dstArabicCount > 0) return false
+        val srcLatinCount = LATIN_LETTER_REGEX.findAll(srcWithoutCodes).count()
+        val dstLatinCount = LATIN_LETTER_REGEX.findAll(dstWithoutCodes).count()
+        return srcLatinCount >= 2 && dstLatinCount >= 2
+    }
+
     private fun replaceInSegment(
         segment: String,
         combinedRegex: Regex,

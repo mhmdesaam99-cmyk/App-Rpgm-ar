@@ -541,6 +541,8 @@ fun ControlsBarCard(
     onLanguageSelected: (TargetLanguage) -> Unit,
     onAutoDownloadToggled: (Boolean) -> Unit,
     onPickOutputFolder: () -> Unit,
+    onKeepAwakeToggled: (Boolean) -> Unit = {},
+    onRequestBatterySettings: () -> Unit = {},
     onStartOrResume: () -> Unit,
     onPause: () -> Unit,
     onReset: () -> Unit,
@@ -863,6 +865,62 @@ fun ControlsBarCard(
                             .clip(RoundedCornerShape(8.dp))
                             .clickable { onPickOutputFolder() }
                             .padding(vertical = 4.dp, horizontal = 2.dp)
+                    )
+                }
+            }
+
+            // Background execution toggle (keeps CPU + Wi-Fi awake when screen is off)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onKeepAwakeToggled(!uiState.keepAwakeInBackground) }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = stringResource(R.string.keep_awake_label),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp)
+                    )
+                    Switch(
+                        checked = uiState.keepAwakeInBackground,
+                        onCheckedChange = onKeepAwakeToggled,
+                        colors = SwitchDefaults.colors(
+                            checkedTrackColor = MaterialTheme.colorScheme.primary
+                        ),
+                        modifier = Modifier.testTag("background_work_switch")
+                    )
+                }
+                if (uiState.keepAwakeInBackground) {
+                    val exempted = uiState.isIgnoringBatteryOptimizations
+                    Text(
+                        text = stringResource(
+                            if (exempted) R.string.battery_opt_exempt_hint
+                            else R.string.battery_opt_restricted_hint
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (exempted) MaterialTheme.colorScheme.primary else StatusWarning,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .then(
+                                if (!exempted) {
+                                    Modifier
+                                        .heightIn(min = 48.dp)
+                                        .clickable { onRequestBatterySettings() }
+                                        .testTag("battery_optimization_button")
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .padding(vertical = 6.dp, horizontal = 2.dp)
                     )
                 }
             }
@@ -1497,6 +1555,43 @@ fun FileQueueItemCard(
                             Text(
                                 text = stringResource(R.string.action_review_edit),
                                 color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+
+                    if (entity.isSupported &&
+                        entity.totalEntries > 0 &&
+                        status != FileStatus.ERROR &&
+                        status != FileStatus.SKIPPED &&
+                        (status == FileStatus.COMPLETED || entity.completedEntries > 0)
+                    ) {
+                        val hasWarnings = entity.warningCount > 0
+                        val btnTint = if (hasWarnings) StatusWarning else MaterialTheme.colorScheme.primary
+                        val btnBorder = if (hasWarnings) {
+                            StatusWarning.copy(alpha = 0.65f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        }
+                        OutlinedButton(
+                            onClick = onRetry,
+                            enabled = !isBusy,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("retranslate_missing_file_${entity.fileName}"),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, btnBorder)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = btnTint
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.action_retranslate_missing),
+                                color = btnTint
                             )
                         }
                     }

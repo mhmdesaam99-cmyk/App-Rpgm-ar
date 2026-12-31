@@ -9,8 +9,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -55,6 +57,8 @@ class TranslationForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var activeJob: Job? = null
     private lateinit var notificationManager: NotificationManager
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -97,6 +101,7 @@ class TranslationForegroundService : Service() {
     override fun onDestroy() {
         activeJob?.cancel()
         serviceScope.cancel()
+        releaseBackgroundLocks()
         AppRuntime.releaseLocalAiRuntime()
         AppRuntime.updateSnapshot {
             it.copy(
@@ -114,6 +119,7 @@ class TranslationForegroundService : Service() {
     private fun handlePauseAndStop() {
         activeJob?.cancel()
         activeJob = null
+        releaseBackgroundLocks()
         AppRuntime.releaseLocalAiRuntime()
         AppRuntime.updateSnapshot {
             it.copy(
@@ -159,6 +165,17 @@ class TranslationForegroundService : Service() {
                 activeProvider = provider,
                 rateLimitWaitSeconds = null
             )
+        }
+
+        if (apiKeyStore.isKeepAwakeInBackground()) {
+            acquireOrRenewBackgroundLocks(needWifi = provider != AiProvider.LOCAL)
+            AppRuntime.appendLog(
+                LogLevel.INFO,
+                "الخلفية",
+                "تم تفعيل منع السكون (WakeLock${if (provider != AiProvider.LOCAL) " + Wi-Fi" else ""}) لاستمرار الترجمة عند إطفاء الشاشة."
+            )
+        } else {
+            releaseBackgroundLocks()
         }
 
         activeJob = serviceScope.launch {
@@ -315,6 +332,11 @@ class TranslationForegroundService : Service() {
                     }
 
                     processedIndex++
+                    if (apiKeyStore.isKeepAwakeInBackground()) {
+                        acquireOrRenewBackgroundLocks(needWifi = provider != AiProvider.LOCAL)
+                    } else {
+                        releaseBackgroundLocks()
+                    }
                     val ok = processSingleFile(
                         filePath = entity.filePath,
                         provider = provider,
@@ -356,6 +378,7 @@ class TranslationForegroundService : Service() {
             } catch (e: CancellationException) {
                 throw e
             } finally {
+                releaseBackgroundLocks()
                 AppRuntime.updateSnapshot {
                     it.copy(
                         isRunning = false,
@@ -373,6 +396,57 @@ class TranslationForegroundService : Service() {
                 stopSelf()
             }
         }
+    }
+
+    private fun acquireOrRenewBackgroundLocks(needWifi: Boolean) {
+        runCatching {
+            val pm = applicationContext.getSystemService(PowerManager::class.java)
+            val wl = wakeLock ?: pm?.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "$packageName:TranslationWakeLock"
+            )?.apply { setReferenceCounted(false) }?.also { wakeLock = it }
+            // Renewable bounded timeout so translation runs all night while preventing leaks on crash.
+            wl?.acquire(WAKE_LOCK_TIMEOUT_MS)
+        }.onFailure {
+            Log.w(TAG, "Unable to acquire WakeLock", it)
+        }
+
+        if (needWifi) {
+            runCatching {
+                val wm = applicationContext.getSystemService(WifiManager::class.java)
+                val wifiMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                val wfl = wifiLock ?: wm?.createWifiLock(
+                    wifiMode,
+                    "$packageName:TranslationWifiLock"
+                )?.apply { setReferenceCounted(false) }?.also { wifiLock = it }
+                if (wfl != null && !wfl.isHeld) {
+                    wfl.acquire()
+                }
+            }.onFailure {
+                Log.w(TAG, "Unable to acquire WifiLock", it)
+            }
+        }
+    }
+
+    private fun releaseBackgroundLocks() {
+        runCatching {
+            wakeLock?.let { if (it.isHeld) it.release() }
+        }.onFailure {
+            Log.w(TAG, "Error releasing WakeLock", it)
+        }
+        wakeLock = null
+
+        runCatching {
+            wifiLock?.let { if (it.isHeld) it.release() }
+        }.onFailure {
+            Log.w(TAG, "Error releasing WifiLock", it)
+        }
+        wifiLock = null
     }
 
     private suspend fun processSingleFile(
@@ -526,8 +600,8 @@ class TranslationForegroundService : Service() {
             }
         }
 
-        // On explicit single-file retry, re-queue missing, warning, and untranslated English
-        // lines while strictly preserving user-edited entries.
+        // On explicit single-file retry, re-queue only missing, warning, and untranslated English
+        // lines while strictly preserving already-translated Arabic and user-edited entries.
         val pendingEntriesRaw = entries.filter { entry ->
             if (entry.id in checkpoint.userEditedIds && checkpoint.translatedMap.containsKey(entry.id)) {
                 return@filter false
@@ -537,20 +611,12 @@ class TranslationForegroundService : Service() {
             entry.id in checkpoint.warningIds ||
                 (
                     targetLanguage == TargetLanguage.ARABIC &&
-                        com.example.engine.PostCorrectionRules.isUntranslatedLatinEcho(entry.text, existing)
+                        com.example.engine.PostCorrectionRules.isUntranslatedEnglishForRetry(entry.text, existing)
                     )
         }
         if (isExplicitRetry) {
-            val requeuedRetryCount = pendingEntriesRaw.count { checkpoint.translatedMap.containsKey(it.id) }
             for (entry in pendingEntriesRaw) {
                 checkpoint.warningIds.remove(entry.id)
-            }
-            if (requeuedRetryCount > 0) {
-                AppRuntime.appendLog(
-                    LogLevel.INFO,
-                    entity.fileName,
-                    "إعادة ترجمة $requeuedRetryCount سطراً كان يحتوي على تنبيه أو بقي غير مترجم (مع الحفاظ على التعديلات اليدوية)."
-                )
             }
         }
 
@@ -605,7 +671,7 @@ class TranslationForegroundService : Service() {
             if (!isUserEdited) {
                 if (entry.id in checkpoint.warningIds) continue
                 if (targetLanguage == TargetLanguage.ARABIC &&
-                    com.example.engine.PostCorrectionRules.isUntranslatedLatinEcho(entry.text, saved)
+                    com.example.engine.PostCorrectionRules.isUntranslatedEnglishForRetry(entry.text, saved)
                 ) continue
             }
             val key = dedupKey(entry)
@@ -644,6 +710,17 @@ class TranslationForegroundService : Service() {
 
         val maskExternally = provider != AiProvider.STANDARD && provider != AiProvider.LOCAL
 
+        if (isExplicitRetry) {
+            if (pendingEntries.isNotEmpty()) {
+                val msg = getString(R.string.retranslate_missing_started_fmt, pendingEntries.size, entity.fileName)
+                AppRuntime.appendLog(LogLevel.INFO, entity.fileName, msg)
+            } else {
+                val msg = getString(R.string.retranslate_missing_none_toast_fmt, entity.fileName)
+                AppRuntime.appendLog(LogLevel.INFO, entity.fileName, msg)
+                AppRuntime.emitMessage(msg)
+            }
+        }
+
         try {
             if ((pureTagSkippedCount > 0 || arabicSkippedCount > 0 || unresolvedPending.size != pendingEntries.size) && unresolvedPending.isEmpty()) {
                 latestCheckpointRef = repository.persistBatchCheckpoint(
@@ -653,6 +730,11 @@ class TranslationForegroundService : Service() {
                 )
             }
             for ((batchIdx, batch) in batches.withIndex()) {
+                if (apiKeyStore.isKeepAwakeInBackground()) {
+                    acquireOrRenewBackgroundLocks(needWifi = provider != AiProvider.LOCAL)
+                } else {
+                    releaseBackgroundLocks()
+                }
                 val originalById = batch.associateBy { it.id }
                 val masksById = if (maskExternally) {
                     batch.associate { it.id to com.example.engine.EscapeCodeMasker.maskWithFilter(it.text, extractionFilter) }
@@ -965,9 +1047,11 @@ class TranslationForegroundService : Service() {
 
             maybeAutoSaveCompletedFile(entity.fileName, translatedContent.toByteArray(Charsets.UTF_8))
 
-            val interFileDelay = apiKeyStore.getBatchDelayMs(provider)
-            if (interFileDelay > 0L) {
-                delay(interFileDelay)
+            if (!(isExplicitRetry && pendingEntries.isEmpty())) {
+                val interFileDelay = apiKeyStore.getBatchDelayMs(provider)
+                if (interFileDelay > 0L) {
+                    delay(interFileDelay)
+                }
             }
             return true
         } catch (e: CancellationException) {
@@ -1104,6 +1188,7 @@ class TranslationForegroundService : Service() {
         private const val TAG = "TranslationFgService"
         private const val CHANNEL_ID = "rpgm_translation_progress"
         private const val NOTIFICATION_ID = 4010
+        private const val WAKE_LOCK_TIMEOUT_MS = 20L * 60L * 1000L // 20 min, renewed per file
 
         const val ACTION_START_ALL = "com.example.action.START_TRANSLATION"
         const val ACTION_RETRY_SINGLE = "com.example.action.RETRY_SINGLE_FILE"

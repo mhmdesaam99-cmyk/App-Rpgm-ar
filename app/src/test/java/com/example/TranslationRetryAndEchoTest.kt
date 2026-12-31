@@ -311,4 +311,32 @@ class TranslationRetryAndEchoTest {
         assertEquals(2, uiState.visibleQueueFiles.size)
         assertFalse(uiState.visibleQueueFiles.any { it.fileName == "Animations.json" })
     }
+
+    @Test
+    fun isUntranslatedEnglishForRetry_targetsMissedAndFailedEnglishOnly() {
+        // Missed / blank translations of English lines must be retried
+        assertTrue(PostCorrectionRules.isUntranslatedEnglishForRetry("Hello traveler!", ""))
+        assertTrue(PostCorrectionRules.isUntranslatedEnglishForRetry("Yes", "   "))
+
+        // Long and short 2–3 letter English echoes must be retried
+        assertTrue(PostCorrectionRules.isUntranslatedEnglishForRetry("I will hold it together", "I will hold it together"))
+        assertTrue(PostCorrectionRules.isUntranslatedEnglishForRetry("Yes", "Yes"))
+        assertTrue(PostCorrectionRules.isUntranslatedEnglishForRetry("Run", "Run"))
+        assertTrue(PostCorrectionRules.isUntranslatedEnglishForRetry("No", "No"))
+        assertTrue(PostCorrectionRules.isUntranslatedEnglishForRetry("\\n<Guard>Halt!", "\\n<Guard>Halt!"))
+
+        // Already-translated Arabic lines must NOT be retried
+        assertFalse(PostCorrectionRules.isUntranslatedEnglishForRetry("I will hold it together", "سأتماسك."))
+        assertFalse(PostCorrectionRules.isUntranslatedEnglishForRetry("Yes", "نعم"))
+        assertFalse(PostCorrectionRules.isUntranslatedEnglishForRetry("Hello \\n[1]", "مرحباً \\n[1]"))
+        assertFalse(PostCorrectionRules.isUntranslatedEnglishForRetry("Welcome to Summeredge", "أهلاً بك في Summeredge"))
+
+        // Technical tokens, pure control codes, metadata, and angle tags must NOT be retried
+        assertFalse(PostCorrectionRules.isUntranslatedEnglishForRetry("HP", "HP"))
+        assertFalse(PostCorrectionRules.isUntranslatedEnglishForRetry("MP", "MP"))
+        assertFalse(PostCorrectionRules.isUntranslatedEnglishForRetry("EXP", ""))
+        assertFalse(PostCorrectionRules.isUntranslatedEnglishForRetry("\\c[1]\\n[2]", "\\c[1]\\n[2]"))
+        assertFalse(PostCorrectionRules.isUntranslatedEnglishForRetry("<BGM: Town1>", "<BGM: Town1>"))
+        assertFalse(PostCorrectionRules.isUntranslatedEnglishForRetry("???", "???"))
+    }
 }
