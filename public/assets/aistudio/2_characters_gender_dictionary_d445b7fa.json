@@ -1,0 +1,1207 @@
+{
+  "meta": {
+    "purpose": "قاموس الشخصيات والأجناس الكامل (ذكر / أنثى / جماد / حيوان) بعد فحص جميع الخرائط الـ 140 وقاعدة البيانات",
+    "game": "A Struggle With Sin 0.6.3.5 Bugtest",
+    "speaker_tag_formats": [
+      "\\n[x]",
+      "\\N[x]",
+      "\\n<\\n[x]>",
+      "\\nd<\\n[x]>",
+      "\\nt<\\n[x]>",
+      "\\n<Queen \\n[122]>",
+      "\\n<King \\n[37]>"
+    ]
+  },
+  "named_speakers_without_actor_id": [
+    {
+      "tag": "\\n<Queen \\n[122]>",
+      "count": 290,
+      "gender_ar": "أنثى",
+      "note": "الملكة Ugotha"
+    },
+    {
+      "tag": "\\n<Brigand> / \\nd<Brigand>",
+      "count": 326,
+      "gender_ar": "ذكر",
+      "note": "قاطع طريق"
+    },
+    {
+      "tag": "\\n<???> / \\nd<???>",
+      "count": 200,
+      "gender_ar": "غير معروف",
+      "note": "متحدث مجهول - يعتمد على السياق"
+    },
+    {
+      "tag": "\\n<Guard>",
+      "count": 163,
+      "gender_ar": "ذكر",
+      "note": "حارس"
+    },
+    {
+      "tag": "\\n<Goblin> / \\nd<Goblin>",
+      "count": 184,
+      "gender_ar": "ذكر",
+      "note": "غوبلن"
+    },
+    {
+      "tag": "\\n<Vilina> / \\nd<Vilina>",
+      "count": 164,
+      "gender_ar": "أنثى",
+      "note": "اسم مستعار لإليزابيث"
+    },
+    {
+      "tag": "\\n<Mercenary> / \\nd<Mercenary>",
+      "count": 137,
+      "gender_ar": "ذكر",
+      "note": "مرتزق"
+    },
+    {
+      "tag": "\\n<Soldier> / \\nd<Soldier>",
+      "count": 145,
+      "gender_ar": "ذكر",
+      "note": "جندي"
+    },
+    {
+      "tag": "\\n<Bandit> / \\nd<Bandit>",
+      "count": 140,
+      "gender_ar": "ذكر",
+      "note": "قاطع طريق"
+    },
+    {
+      "tag": "\\nd<Goblin Archer> / \\n<Goblin Archer>",
+      "count": 110,
+      "gender_ar": "ذكر",
+      "note": "رامي غوبلن"
+    },
+    {
+      "tag": "\\n<Orc> / \\nd<Orc>",
+      "count": 98,
+      "gender_ar": "ذكر",
+      "note": "أورك"
+    },
+    {
+      "tag": "\\n<Hunter>",
+      "count": 71,
+      "gender_ar": "ذكر",
+      "note": "صياد"
+    },
+    {
+      "tag": "\\nd<Nobleman> / \\n<Nobleman>",
+      "count": 74,
+      "gender_ar": "ذكر",
+      "note": "نبيل"
+    },
+    {
+      "tag": "\\nd<Muscular Brigand> / \\n<Muscular Brigand>",
+      "count": 72,
+      "gender_ar": "ذكر",
+      "note": "قاطع طريق ضخم"
+    },
+    {
+      "tag": "\\n<Cultist>",
+      "count": 55,
+      "gender_ar": "ذكر (غالباً)",
+      "note": "عضو طائفة"
+    },
+    {
+      "tag": "\\nd<Rogue> / \\n<Rogue>",
+      "count": 47,
+      "gender_ar": "ذكر",
+      "note": "لص/مارق"
+    },
+    {
+      "tag": "\\nd<Brute> / \\n<Brute>",
+      "count": 45,
+      "gender_ar": "ذكر",
+      "note": "مقاتل ضخم"
+    },
+    {
+      "tag": "\\n<Elder>",
+      "count": 34,
+      "gender_ar": "ذكر",
+      "note": "شيخ القرية"
+    },
+    {
+      "tag": "\\n<King \\n[37]>",
+      "count": 32,
+      "gender_ar": "ذكر",
+      "note": "الملك Eric"
+    },
+    {
+      "tag": "\\n<Coachman>",
+      "count": 30,
+      "gender_ar": "ذكر",
+      "note": "سائق العربة"
+    },
+    {
+      "tag": "\\n<Special Force>",
+      "count": 30,
+      "gender_ar": "ذكر",
+      "note": "قوات خاصة"
+    },
+    {
+      "tag": "\\n<Woman>",
+      "count": 28,
+      "gender_ar": "أنثى",
+      "note": "امرأة"
+    },
+    {
+      "tag": "\\n<Farmer>",
+      "count": 24,
+      "gender_ar": "ذكر",
+      "note": "مزارع"
+    },
+    {
+      "tag": "\\n<Horse Trader>",
+      "count": 24,
+      "gender_ar": "ذكر",
+      "note": "تاجر خيول"
+    },
+    {
+      "tag": "\\n<Goblin Scout> / \\n<Goblin scout>",
+      "count": 44,
+      "gender_ar": "ذكر",
+      "note": "كشاف غوبلن"
+    },
+    {
+      "tag": "\\n<Beggar>",
+      "count": 20,
+      "gender_ar": "ذكر",
+      "note": "متسول"
+    },
+    {
+      "tag": "\\n<Monk>",
+      "count": 20,
+      "gender_ar": "ذكر",
+      "note": "راهب"
+    },
+    {
+      "tag": "\\n<Female Orc>",
+      "count": 13,
+      "gender_ar": "أنثى",
+      "note": "أورك أنثى"
+    },
+    {
+      "tag": "\\n<Tomak>",
+      "count": 15,
+      "gender_ar": "ذكر",
+      "note": "محارب أصلي"
+    },
+    {
+      "tag": "\\n<Scorial>",
+      "count": 21,
+      "gender_ar": "ذكر (غالباً)",
+      "note": "شخصية جانبية"
+    },
+    {
+      "tag": "\\n<Frank>",
+      "count": 20,
+      "gender_ar": "ذكر",
+      "note": "شخصية جانبية"
+    },
+    {
+      "tag": "\\n<Logan>",
+      "count": 14,
+      "gender_ar": "ذكر",
+      "note": "شخصية جانبية"
+    }
+  ],
+  "characters_by_category": {
+    "males": [
+      {
+        "code": "\\n[1]",
+        "actor_id": 1,
+        "name": "Player / Jack",
+        "gender_ar": "ذكر",
+        "note": "البطل (ابن ماركوس) - Face: Jack1"
+      },
+      {
+        "code": "\\n[2]",
+        "actor_id": 2,
+        "name": "Marcus",
+        "gender_ar": "ذكر",
+        "note": "والد البطل، صياد"
+      },
+      {
+        "code": "\\n[5]",
+        "actor_id": 5,
+        "name": "Thomas",
+        "gender_ar": "ذكر",
+        "note": "صاحب النُزُل (He's the innkeeper)"
+      },
+      {
+        "code": "\\n[8]",
+        "actor_id": 8,
+        "name": "Dave",
+        "gender_ar": "ذكر",
+        "note": "ابن العمدة (Son of the mayor)"
+      },
+      {
+        "code": "\\n[10]",
+        "actor_id": 10,
+        "name": "Giron",
+        "gender_ar": "ذكر",
+        "note": "عمدة القرية"
+      },
+      {
+        "code": "\\n[11]",
+        "actor_id": 11,
+        "name": "Rick",
+        "gender_ar": "ذكر",
+        "note": "أفضل صديق للبطل"
+      },
+      {
+        "code": "\\n[17]",
+        "actor_id": 17,
+        "name": "Lucius",
+        "gender_ar": "ذكر",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[22]",
+        "actor_id": 22,
+        "name": "John",
+        "gender_ar": "ذكر",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[24]",
+        "actor_id": 24,
+        "name": "Henry",
+        "gender_ar": "ذكر",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[26]",
+        "actor_id": 26,
+        "name": "Corven",
+        "gender_ar": "ذكر",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[30]",
+        "actor_id": 30,
+        "name": "Gurtak",
+        "gender_ar": "ذكر",
+        "note": "أورك/مقاتل (Enemy ID 1)"
+      },
+      {
+        "code": "\\n[31]",
+        "actor_id": 31,
+        "name": "Dasan",
+        "gender_ar": "ذكر",
+        "note": "قائد/مقاتل"
+      },
+      {
+        "code": "\\n[33]",
+        "actor_id": 33,
+        "name": "Ibhar",
+        "gender_ar": "ذكر",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[37]",
+        "actor_id": 37,
+        "name": "Eric",
+        "gender_ar": "ذكر",
+        "note": "الملك إيريك (King \\n[37])"
+      },
+      {
+        "code": "\\n[38]",
+        "actor_id": 38,
+        "name": "Joseph",
+        "gender_ar": "ذكر",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[46]",
+        "actor_id": 46,
+        "name": "Toren",
+        "gender_ar": "ذكر",
+        "note": "مقاتل"
+      },
+      {
+        "code": "\\n[47]",
+        "actor_id": 47,
+        "name": "Kyle",
+        "gender_ar": "ذكر",
+        "note": "مقاتل"
+      },
+      {
+        "code": "\\n[48]",
+        "actor_id": 48,
+        "name": "Odric",
+        "gender_ar": "ذكر",
+        "note": "مقاتل"
+      },
+      {
+        "code": "\\n[50]",
+        "actor_id": 50,
+        "name": "Francis",
+        "gender_ar": "ذكر",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[53]",
+        "actor_id": 53,
+        "name": "Umin",
+        "gender_ar": "ذكر",
+        "note": "تم التحقق من حوارات الخرائط"
+      },
+      {
+        "code": "\\n[57]",
+        "actor_id": 57,
+        "name": "Grant",
+        "gender_ar": "ذكر",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[58]",
+        "actor_id": 58,
+        "name": "Cornelius",
+        "gender_ar": "ذكر",
+        "note": "والد أوفيليا"
+      },
+      {
+        "code": "\\n[60]",
+        "actor_id": 60,
+        "name": "Van",
+        "gender_ar": "ذكر",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[62]",
+        "actor_id": 62,
+        "name": "Vaylen",
+        "gender_ar": "ذكر",
+        "note": "مدير جامعة Kirlic"
+      },
+      {
+        "code": "\\n[63]",
+        "actor_id": 63,
+        "name": "Roderic",
+        "gender_ar": "ذكر",
+        "note": "زوج فيرينا"
+      },
+      {
+        "code": "\\n[64]",
+        "actor_id": 64,
+        "name": "Jonnas Greymount",
+        "gender_ar": "ذكر",
+        "note": "مدرب ليفيا"
+      },
+      {
+        "code": "\\n[65]",
+        "actor_id": 65,
+        "name": "Zorad",
+        "gender_ar": "ذكر",
+        "note": "مقاتل/عدو"
+      },
+      {
+        "code": "\\n[66]",
+        "actor_id": 66,
+        "name": "Aidalin",
+        "gender_ar": "ذكر",
+        "note": "ابن البارون إيرهارد"
+      },
+      {
+        "code": "\\n[72]",
+        "actor_id": 72,
+        "name": "Erhard",
+        "gender_ar": "ذكر",
+        "note": "البارون إيرهارد"
+      },
+      {
+        "code": "\\n[74]",
+        "actor_id": 74,
+        "name": "Oliver",
+        "gender_ar": "ذكر",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[75]",
+        "actor_id": 75,
+        "name": "Mirko",
+        "gender_ar": "ذكر",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[79]",
+        "actor_id": 79,
+        "name": "Threg",
+        "gender_ar": "ذكر",
+        "note": "مقاتل/عدو"
+      },
+      {
+        "code": "\\n[80]",
+        "actor_id": 80,
+        "name": "Masked Man",
+        "gender_ar": "ذكر",
+        "note": "رجل مقنّع"
+      },
+      {
+        "code": "\\n[82]",
+        "actor_id": 82,
+        "name": "Harvald",
+        "gender_ar": "ذكر",
+        "note": "char: $Ulf"
+      },
+      {
+        "code": "\\n[84]",
+        "actor_id": 84,
+        "name": "Pietrov",
+        "gender_ar": "ذكر",
+        "note": "والد أوفيليا"
+      },
+      {
+        "code": "\\n[85]",
+        "actor_id": 85,
+        "name": "Zachary",
+        "gender_ar": "ذكر",
+        "note": "مخترع من Tumaburg"
+      },
+      {
+        "code": "\\n[86]",
+        "actor_id": 86,
+        "name": "Hekima",
+        "gender_ar": "ذكر",
+        "note": "تم التحقق من الخرائط (his men / visit him / father)"
+      },
+      {
+        "code": "\\n[90]",
+        "actor_id": 90,
+        "name": "Lodric",
+        "gender_ar": "ذكر",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[94]",
+        "actor_id": 94,
+        "name": "Bolgan",
+        "gender_ar": "ذكر",
+        "note": "مقاتل/عدو"
+      },
+      {
+        "code": "\\n[95]",
+        "actor_id": 95,
+        "name": "Gritz",
+        "gender_ar": "ذكر",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[96]",
+        "actor_id": 96,
+        "name": "William",
+        "gender_ar": "ذكر",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[97]",
+        "actor_id": 97,
+        "name": "Adson",
+        "gender_ar": "ذكر",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[98]",
+        "actor_id": 98,
+        "name": "Jorge",
+        "gender_ar": "ذكر",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[100]",
+        "actor_id": 100,
+        "name": "Mercenary",
+        "gender_ar": "ذكر",
+        "note": "مرتزق"
+      },
+      {
+        "code": "\\n[103]",
+        "actor_id": 103,
+        "name": "Antonius",
+        "gender_ar": "ذكر",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[104]",
+        "actor_id": 104,
+        "name": "Gabriel",
+        "gender_ar": "ذكر",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[105]",
+        "actor_id": 105,
+        "name": "Matthias",
+        "gender_ar": "ذكر",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[106]",
+        "actor_id": 106,
+        "name": "Ar'ganas",
+        "gender_ar": "ذكر",
+        "note": "تم التحقق من الخرائط (He is neglecting / without him)"
+      },
+      {
+        "code": "\\n[107]",
+        "actor_id": 107,
+        "name": "Irven",
+        "gender_ar": "ذكر",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[108]",
+        "actor_id": 108,
+        "name": "Morris",
+        "gender_ar": "ذكر",
+        "note": "char: $Karl"
+      },
+      {
+        "code": "\\n[110]",
+        "actor_id": 110,
+        "name": "Bjorn",
+        "gender_ar": "ذكر",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[112]",
+        "actor_id": 112,
+        "name": "Named Merc",
+        "gender_ar": "ذكر",
+        "note": "تم التحقق من الخرائط (مرتزق يخاطب Tia)"
+      },
+      {
+        "code": "\\n[113]",
+        "actor_id": 113,
+        "name": "Abraham",
+        "gender_ar": "ذكر",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[117]",
+        "actor_id": 117,
+        "name": "Elias",
+        "gender_ar": "ذكر",
+        "note": "ابن إليزابيث"
+      },
+      {
+        "code": "\\n[118]",
+        "actor_id": 118,
+        "name": "Saiel",
+        "gender_ar": "ذكر",
+        "note": "تم التحقق من الخرائط (a man has to eat / he comes from...)"
+      },
+      {
+        "code": "\\n[119]",
+        "actor_id": 119,
+        "name": "Inganno",
+        "gender_ar": "ذكر",
+        "note": "اسم مستعار للبطل"
+      },
+      {
+        "code": "\\n[124]",
+        "actor_id": 124,
+        "name": "Rurg",
+        "gender_ar": "ذكر",
+        "note": "تم التحقق من الخرائط (غوبلن/أورك يهدد Snikka)"
+      },
+      {
+        "code": "\\n[129]",
+        "actor_id": 129,
+        "name": "Mathew",
+        "gender_ar": "ذكر",
+        "note": "ابن الخباز"
+      },
+      {
+        "code": "\\n[130]",
+        "actor_id": 130,
+        "name": "Gevin",
+        "gender_ar": "ذكر",
+        "note": "من الاسم (He said)"
+      },
+      {
+        "code": "\\n[131]",
+        "actor_id": 131,
+        "name": "Renold",
+        "gender_ar": "ذكر",
+        "note": "من الاسم (a man called Renold)"
+      },
+      {
+        "code": "\\n[150]",
+        "actor_id": 150,
+        "name": "Milord",
+        "gender_ar": "ذكر",
+        "note": "لقب نبيل مذكر (سيدي)"
+      }
+    ],
+    "females": [
+      {
+        "code": "\\n[3]",
+        "actor_id": 3,
+        "name": "Mira",
+        "gender_ar": "أنثى",
+        "note": "إحدى الشخصيات الرئيسية"
+      },
+      {
+        "code": "\\n[4]",
+        "actor_id": 4,
+        "name": "Frisha",
+        "gender_ar": "أنثى",
+        "note": "إحدى الشخصيات الرئيسية"
+      },
+      {
+        "code": "\\n[7]",
+        "actor_id": 7,
+        "name": "Emily",
+        "gender_ar": "أنثى",
+        "note": "والدة ميرّا وفريشا"
+      },
+      {
+        "code": "\\n[9]",
+        "actor_id": 9,
+        "name": "Kate",
+        "gender_ar": "أنثى",
+        "note": "ابنة كلير"
+      },
+      {
+        "code": "\\n[12]",
+        "actor_id": 12,
+        "name": "Claire",
+        "gender_ar": "أنثى",
+        "note": "والدة كيت"
+      },
+      {
+        "code": "\\n[13]",
+        "actor_id": 13,
+        "name": "Lyvia",
+        "gender_ar": "أنثى",
+        "note": "قائدة حرس القرية"
+      },
+      {
+        "code": "\\n[14]",
+        "actor_id": 14,
+        "name": "Arianna",
+        "gender_ar": "أنثى",
+        "note": "أخت ريك الصغرى"
+      },
+      {
+        "code": "\\n[15]",
+        "actor_id": 15,
+        "name": "Gwen",
+        "gender_ar": "أنثى",
+        "note": "الساحرة (mistress)"
+      },
+      {
+        "code": "\\n[16]",
+        "actor_id": 16,
+        "name": "Tia",
+        "gender_ar": "أنثى",
+        "note": "شخصية رئيسية"
+      },
+      {
+        "code": "\\n[18]",
+        "actor_id": 18,
+        "name": "Katherin",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[19]",
+        "actor_id": 19,
+        "name": "Penny",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[20]",
+        "actor_id": 20,
+        "name": "Anya",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[21]",
+        "actor_id": 21,
+        "name": "Verena",
+        "gender_ar": "أنثى",
+        "note": "زوجة رودريك"
+      },
+      {
+        "code": "\\n[23]",
+        "actor_id": 23,
+        "name": "Arlessa",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[25]",
+        "actor_id": 25,
+        "name": "Imawyn",
+        "gender_ar": "أنثى",
+        "note": "من الاسم والسياق"
+      },
+      {
+        "code": "\\n[27]",
+        "actor_id": 27,
+        "name": "Bianca",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[28]",
+        "actor_id": 28,
+        "name": "Shanna",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[29]",
+        "actor_id": 29,
+        "name": "Lianna",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[32]",
+        "actor_id": 32,
+        "name": "Raaisha",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[34]",
+        "actor_id": 34,
+        "name": "Ayita",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[35]",
+        "actor_id": 35,
+        "name": "Palak",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[36]",
+        "actor_id": 36,
+        "name": "Yasmine",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[39]",
+        "actor_id": 39,
+        "name": "Julia",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[49]",
+        "actor_id": 49,
+        "name": "Natasha",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[54]",
+        "actor_id": 54,
+        "name": "Hiba",
+        "gender_ar": "أنثى",
+        "note": "char: $Native woman"
+      },
+      {
+        "code": "\\n[55]",
+        "actor_id": 55,
+        "name": "Maui",
+        "gender_ar": "أنثى",
+        "note": "char: $FOrc (Female Orc) + her"
+      },
+      {
+        "code": "\\n[56]",
+        "actor_id": 56,
+        "name": "Ophilia",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[59]",
+        "actor_id": 59,
+        "name": "Fiona",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[61]",
+        "actor_id": 61,
+        "name": "Sabrina",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[67]",
+        "actor_id": 67,
+        "name": "Syfa",
+        "gender_ar": "أنثى",
+        "note": "تم التحقق من الخرائط (regained her power / she returns)"
+      },
+      {
+        "code": "\\n[68]",
+        "actor_id": 68,
+        "name": "Gavina",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[69]",
+        "actor_id": 69,
+        "name": "Melissa",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[70]",
+        "actor_id": 70,
+        "name": "Elynea",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[71]",
+        "actor_id": 71,
+        "name": "Nyra",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[73]",
+        "actor_id": 73,
+        "name": "Liandra",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[77]",
+        "actor_id": 77,
+        "name": "Umah",
+        "gender_ar": "أنثى",
+        "note": "تم التحقق من الخرائط (charm a lady / milady / she accepts)"
+      },
+      {
+        "code": "\\n[81]",
+        "actor_id": 81,
+        "name": "Athia",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[83]",
+        "actor_id": 83,
+        "name": "Lucrecia",
+        "gender_ar": "أنثى",
+        "note": "والدة أوفيليا"
+      },
+      {
+        "code": "\\n[87]",
+        "actor_id": 87,
+        "name": "Haying",
+        "gender_ar": "أنثى",
+        "note": "تم التحقق من الخرائط (my wife / She is upstairs)"
+      },
+      {
+        "code": "\\n[88]",
+        "actor_id": 88,
+        "name": "Sophie",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[89]",
+        "actor_id": 89,
+        "name": "Helena",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[91]",
+        "actor_id": 91,
+        "name": "Belinda",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[92]",
+        "actor_id": 92,
+        "name": "Artemis",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[93]",
+        "actor_id": 93,
+        "name": "Nightingale",
+        "gender_ar": "أنثى",
+        "note": "تم التحقق من الخرائط (She is your sister / Where has she gone)"
+      },
+      {
+        "code": "\\n[99]",
+        "actor_id": 99,
+        "name": "Agatha",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[101]",
+        "actor_id": 101,
+        "name": "Heather",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[102]",
+        "actor_id": 102,
+        "name": "Bridget",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[111]",
+        "actor_id": 111,
+        "name": "Carmen",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[114]",
+        "actor_id": 114,
+        "name": "Elisabeth",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[115]",
+        "actor_id": 115,
+        "name": "Lilly",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[116]",
+        "actor_id": 116,
+        "name": "Isabell",
+        "gender_ar": "أنثى",
+        "note": "ابنة إليزابيث"
+      },
+      {
+        "code": "\\n[120]",
+        "actor_id": 120,
+        "name": "Gabriella",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[121]",
+        "actor_id": 121,
+        "name": "Snikka",
+        "gender_ar": "أنثى",
+        "note": "تم التحقق من الخرائط (little girl / mother, queen)"
+      },
+      {
+        "code": "\\n[122]",
+        "actor_id": 122,
+        "name": "Ugotha",
+        "gender_ar": "أنثى",
+        "note": "تم التحقق من الخرائط (Queen \\n[122] / My mother)"
+      },
+      {
+        "code": "\\n[123]",
+        "actor_id": 123,
+        "name": "Nibblina",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[125]",
+        "actor_id": 125,
+        "name": "Vilina",
+        "gender_ar": "أنثى",
+        "note": "اسم مستعار لإليزابيث"
+      },
+      {
+        "code": "\\n[126]",
+        "actor_id": 126,
+        "name": "Rose",
+        "gender_ar": "أنثى",
+        "note": "من الاسم"
+      },
+      {
+        "code": "\\n[127]",
+        "actor_id": 127,
+        "name": "Tessa",
+        "gender_ar": "أنثى",
+        "note": "ابنة الخباز"
+      },
+      {
+        "code": "\\n[151]",
+        "actor_id": 151,
+        "name": "Maid",
+        "gender_ar": "أنثى",
+        "note": "خادمة"
+      }
+    ],
+    "objects_and_animals": [
+      {
+        "code": "\\n[76]",
+        "actor_id": 76,
+        "name": "Cat",
+        "gender_ar": "حيوان (غير عاقل)",
+        "note": "قطة"
+      },
+      {
+        "code": "\\n[128]",
+        "actor_id": 128,
+        "name": "Horse",
+        "gender_ar": "حيوان (غير عاقل)",
+        "note": "حصان"
+      },
+      {
+        "code": "\\n[152]",
+        "actor_id": 152,
+        "name": "Ruined House",
+        "gender_ar": "جماد / مكان",
+        "note": "منزل مدمّر"
+      }
+    ],
+    "titles_and_system_placeholders": [
+      {
+        "code": "\\n[6]",
+        "actor_id": 6,
+        "name": "nobody",
+        "gender_ar": "عنصر تقني",
+        "note": "عنصر نائب فارغ"
+      },
+      {
+        "code": "\\n[40]",
+        "actor_id": 40,
+        "name": "guardian",
+        "gender_ar": "لقب (مذكر عادةً)",
+        "note": "الوصي (ماركوس)"
+      },
+      {
+        "code": "\\n[41]",
+        "actor_id": 41,
+        "name": "protege",
+        "gender_ar": "لقب (مذكر عادةً)",
+        "note": "البطل"
+      },
+      {
+        "code": "\\n[42]",
+        "actor_id": 42,
+        "name": "friend",
+        "gender_ar": "لقب (مؤنث عادةً)",
+        "note": "Face: Mira3"
+      },
+      {
+        "code": "\\n[43]",
+        "actor_id": 43,
+        "name": "khaoma",
+        "gender_ar": "لقب",
+        "note": "لقب قبلي يخاطَب به البطل"
+      },
+      {
+        "code": "\\n[44]",
+        "actor_id": 44,
+        "name": "wanita",
+        "gender_ar": "لقب (مؤنث)",
+        "note": "لقب تستخدمه Tia لوصف نفسها"
+      },
+      {
+        "code": "\\n[45]",
+        "actor_id": 45,
+        "name": "Mayor",
+        "gender_ar": "لقب (مذكر)",
+        "note": "العمدة (Giron)"
+      },
+      {
+        "code": "\\n[51]",
+        "actor_id": 51,
+        "name": "Friend",
+        "gender_ar": "لقب",
+        "note": "Face: Jack1"
+      },
+      {
+        "code": "\\n[52]",
+        "actor_id": 52,
+        "name": "Friends",
+        "gender_ar": "جمع",
+        "note": "أصدقاء"
+      },
+      {
+        "code": "\\n[153]",
+        "actor_id": 153,
+        "name": "Hunt",
+        "gender_ar": "اسم عائلة",
+        "note": "Lastname - Face: Jack1"
+      },
+      {
+        "code": "\\n[299]",
+        "actor_id": 299,
+        "name": "blocked",
+        "gender_ar": "عنصر تقني",
+        "note": "حالة حظر/اختبار"
+      },
+      {
+        "code": "\\n[300]",
+        "actor_id": 300,
+        "name": "Intro",
+        "gender_ar": "عنصر تقني",
+        "note": "مقدمة/اختبار"
+      }
+    ],
+    "needs_user_confirmation": [
+      {
+        "code": "\\n[78]",
+        "actor_id": 78,
+        "name": "Grasha",
+        "gender_ar": "يحتاج تأكيد",
+        "note": "لم يظهر ضمير صريح له في الحوارات المفحوصة"
+      },
+      {
+        "code": "\\n[109]",
+        "actor_id": 109,
+        "name": "Crow",
+        "gender_ar": "يحتاج تأكيد",
+        "note": "لقب/اسم حيادي"
+      },
+      {
+        "code": "\\n[132]",
+        "actor_id": 132,
+        "name": "Kim",
+        "gender_ar": "يحتاج تأكيد",
+        "note": "طفل شارع (Street kid) — اسم يصلح للذكر والأنثى"
+      }
+    ]
+  },
+  "generic_actor_groups": [
+    {
+      "codes": "\\n[190]-\\n[192]",
+      "names": "Cultist",
+      "gender_ar": "ذكر (غالباً)",
+      "note": "أعضاء طائفة"
+    },
+    {
+      "codes": "\\n[193]-\\n[198]",
+      "names": "Goblin, Orc, Bandit, Mercenary, Beggar, Tribesman",
+      "gender_ar": "ذكر (غالباً)",
+      "note": "شخصيات عامة"
+    },
+    {
+      "codes": "\\n[201]-\\n[209]",
+      "names": "Child Kate / Child Emily / Child Tia",
+      "gender_ar": "متغير (طفل/طفلة)",
+      "note": "أبناء/بنات محتملون"
+    }
+  ]
+}

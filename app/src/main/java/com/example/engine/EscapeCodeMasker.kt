@@ -32,15 +32,22 @@ object EscapeCodeMasker {
         val isClean: Boolean get() = allRestored && !hasLeftovers
     }
 
-    // Ordered strictly: angle-bracket tags FIRST (they can contain nested \n[ID]),
-    // then bracket tags, extended escapes, single-char codes, and % placeholders.
+    // Strict 7-priority descending order matching real RPG Maker MV/MZ game scans:
+    // 1. Speaker name tags (including nested \n<\n[50]> and mixed \n<Queen \n[122]>)
+    // 2. Bracket codes (\ii[45], \ia[20], \iw[5], \is[11], \nt[15], \n[1], \c[18], \v[14], \i[250], \m[2], etc.)
+    // 3. Font style toggles that may glue directly onto words (\fiyou've, \figift\fr, \BST)
+    // 4. Standalone \c and \v resets (no bracket or following letter)
+    // 5. Single control chars (\{, \}, \., \|, \!, \>, \<, \^, \$, \*, \\) and \G
+    // 6. System/battle % placeholders (%1, %2, %3, %10)
+    // 7. Literal \n line breaks (even when glued to words like \nShe, \nState, \nher)
     internal const val SEGMENT_CONTROL_CODE_PATTERN =
-        """\\[A-Za-z_]+<[^>]*>""" +
-            """|\\[A-Za-z_]+\[[^\]]*]""" +
-            """|\\(?:fi|fb|fr|fn|fs|auto|nw|nc)(?![a-zA-Z])""" +
-            """|\\[{}.!|<>^$*#\\]""" +
-            """|\\[cCgGvVnN](?![a-zA-Z\[<])""" +
-            """|%[0-9a-zA-Z]"""
+        """\\[nN][dDtT]?<(?:\\[nN]\[\d+]|[^>])*>|\\[A-Za-z_]+<[^>]*>""" +
+            """|\\(?i:ii|ia|iw|is|nt|[nNcCvViImM])\[\d+]|\\[A-Za-z_]+\[[^\]]*]""" +
+            """|\\(?i:fi|fb|fr|BST)|\\(?:fn|fs|auto|nw|nc)(?![a-zA-Z])""" +
+            """|\\[cCvV](?!\[|[A-Za-z])""" +
+            """|\\(?:[{}.|!><^$*#\\]|G(?![A-Za-z]))""" +
+            """|%\d+|%[a-zA-Z]""" +
+            """|\\n(?![dDtT]?<|\[\d+])"""
 
     private val CONTROL_CODE_REGEX = Regex(SEGMENT_CONTROL_CODE_PATTERN)
 
@@ -438,7 +445,7 @@ object EscapeCodeMasker {
     }
 
     private val STRUCTURAL_FRAME_TAG_REGEX = Regex(
-        """^(?:\\[nN](?:[dDtTaAgGpP])?<[^>]*>|\\[cCiI]\[\d+\]|\\(?:fi|fb|fr|fn|fs|auto|nw|nc)|\\[cC{}]|\\[.!|<>^$*#\\]|\r?\n|\\n)$"""
+        """^(?:\\[nN](?:[dDtTaAgGpP])?<[^>]*>|\\[cCiI]\[\d+\]|\\(?i:fi|fb|fr|BST)|\\(?:fn|fs|auto|nw|nc)|\\[cC{}]|\\[.!|<>^$*#\\]|\\[gG](?![a-zA-Z])|\r?\n|\\n(?![dDtT]?<|\[\d+]))$"""
     )
 
     private val SPEAKER_TAG_PARTS_REGEX = Regex(
@@ -446,23 +453,21 @@ object EscapeCodeMasker {
     )
 
     private val INNER_CODE_REGEX = Regex(
-        """\\[nNvVpPcCiI]\[\d+\]|\\(?i:ii|ia|is|m)\[\d+\]|\\[a-zA-Z]+\[[^\]]*]|\\[gGcC](?![a-zA-Z\[<])|%[0-9]+"""
+        """\\(?i:ii|ia|iw|is|nt|[nNvVpPcCiImM])\[\d+]|\\[a-zA-Z_]+\[[^\]]*]|\\[gGcCvV](?![a-zA-Z\[<])|%\d+|%[a-zA-Z]"""
     )
 
     private fun isStructuralFrameTag(tag: String): Boolean =
         STRUCTURAL_FRAME_TAG_REGEX.matches(tag)
 
-    private val ID_REFERENCE_INSIDE_TAG_REGEX = Regex("""\\[A-Za-z_]+\[[^\]]*]""")
-
     /**
-     * Returns true ONLY when [tag] is a plain-word speaker name box like `\n<Guard>` or `\nd<Soldier>`.
-     * If a speaker tag contains ANY ID reference (e.g. `\n<\n[1]>`, `\nd<\n[16]>`, `\nt<\n[16]>`),
-     * it returns false so it is masked completely and nothing inside is sent for translation.
+     * Returns true when a speaker name box contains translatable words — including mixed tags
+     * like `\n<Queen \n[122]>` or `\n<King \n[37]>` (wrapper and nested `\n[x]` stay masked
+     * while only the English role word is translated). Pure ID tags (`\n<\n[50]>`, `\nd<\n[3]>`,
+     * `\nt<\n[15]>`) and symbol-only tags (`\n<???>`) return false and are locked completely.
      */
     internal fun isTranslatableSpeakerTag(tag: String): Boolean {
         val m = SPEAKER_TAG_PARTS_REGEX.matchEntire(tag) ?: return false
         val inner = m.groupValues[2]
-        if (ID_REFERENCE_INSIDE_TAG_REGEX.containsMatchIn(inner)) return false
         val innerWithoutCodes = INNER_CODE_REGEX.replace(inner, " ")
         return innerWithoutCodes.any { it.isLetter() }
     }

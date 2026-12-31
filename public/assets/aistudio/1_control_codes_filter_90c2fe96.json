@@ -1,0 +1,214 @@
+{
+  "meta": {
+    "purpose": "قاموس الرموز وقواعد الفلترة والإخفاء (Masking) الكامل لدمجه في تطبيق مترجم RPG Maker عبر Google AI Studio",
+    "game": "A Struggle With Sin 0.6.3.5 Bugtest",
+    "scanned_files": "151 ملف JSON (قاعدة البيانات + CommonEvents + 140 خريطة Map*.json)",
+    "total_speaker_tags": 78971
+  },
+  "masking_order_rules": [
+    {
+      "priority": 1,
+      "id": "speaker_name_tags_including_mixed_and_nested",
+      "description_ar": "رموز مربعات أسماء المتحدثين: سواء كانت تحتوي على رمز متداخل مثل \\nd<\\n[3]> أو نص مدمج برمز مثل \\n<Queen \\n[122]> و \\n<King \\n[37]> أو نص مباشر مثل \\n<Soldier>",
+      "regex": "\\\\n[dt]?<(?:\\\\[nN]\\[\\d+\\]|[^>])*>",
+      "occurrences_found": {
+        "\\n<...>": 49920,
+        "\\nd<...>": 28825,
+        "\\nt<...>": 226
+      },
+      "examples": [
+        "\\n<\\n[50]>",
+        "\\nd<\\n[3]>",
+        "\\nt<\\n[15]>",
+        "\\n<Queen \\n[122]>",
+        "\\n<King \\n[37]>",
+        "\\n<Soldier>",
+        "\\nd<Brigand>",
+        "\\n<???>"
+      ],
+      "handling": "MASK_WHOLE_IF_NUMERIC_OR_SYMBOL; if inner text contains English words like 'Queen \\n[122]' or 'Brigand', keep the tag wrapper and any \\n[x] masked while optionally translating only the English role word."
+    },
+    {
+      "priority": 2,
+      "id": "bracket_codes",
+      "description_ar": "رموز الشخصيات والمتغيرات والألوان والأيقونات والعناصر والأسلحة والدروع والمهارات بصيغة \\رمز[رقم]",
+      "regex": "\\\\(?:ii|ia|iw|is|nt|[nNcCvViImM])\\[\\d+\\]",
+      "flags": "i",
+      "occurrences_found": {
+        "\\n[x]": 24218,
+        "\\N[x]": 159,
+        "\\c[x]": 8618,
+        "\\C[x]": 392,
+        "\\i[x]": 3373,
+        "\\I[x]": 46,
+        "\\ii[x]": 839,
+        "\\II[x]": 2,
+        "\\m[x]": 471,
+        "\\v[x]": 433,
+        "\\V[x]": 20,
+        "\\ia[x]": 24,
+        "\\iw[x]": 21,
+        "\\is[x]": 18,
+        "\\nt[x]": 2
+      },
+      "examples": [
+        "\\n[1]",
+        "\\c[18]",
+        "\\i[250]",
+        "\\ii[45]",
+        "\\m[2]",
+        "\\v[14]",
+        "\\ia[20]",
+        "\\iw[5]",
+        "\\is[11]",
+        "\\nt[15]"
+      ],
+      "handling": "MASK_ALWAYS"
+    },
+    {
+      "priority": 3,
+      "id": "font_style_toggles",
+      "description_ar": "رموز تبديل الخط (مائل / عريض / إعادة ضبط) — قد تلتصق بالكلمات بدون مسافة مثل \\fiyou've أو \\figift\\fr",
+      "regex": "\\\\(?:fi|fb|fr|BST)",
+      "flags": "i",
+      "occurrences_found": {
+        "\\fi": 12,
+        "\\fb": 6,
+        "\\fr": 5,
+        "\\BST": 3
+      },
+      "examples": [
+        "\\fiyou've",
+        "\\figift\\fr",
+        "\\fibut..."
+      ],
+      "handling": "MASK_ALWAYS_WITH_TEMP_SPACE_PADDING"
+    },
+    {
+      "priority": 4,
+      "id": "bare_color_and_var_resets",
+      "description_ar": "رمز \\c منفرد بدون أقواس (لإغلاق اللون) أو \\v منفرد نادر",
+      "regex": "\\\\[cv](?!\\[|[A-Za-z])",
+      "flags": "i",
+      "occurrences_found": {
+        "\\c": 66,
+        "\\v": 2
+      },
+      "examples": [
+        "\\c[10]ESC\\c",
+        "\\c[11]Talents\\c",
+        "\\c[27]He's taken off his pants?\\c"
+      ],
+      "handling": "MASK_ALWAYS"
+    },
+    {
+      "priority": 5,
+      "id": "single_control_chars",
+      "description_ar": "رموز التحكم المفردة (تكبير/تصغير/انتظار/عملة/إخفاء)",
+      "regex": "\\\\(?:[\\{\\}\\.\\|\\!\\>\\<\\^\\$\\*\\\\]|G(?![A-Za-z]))",
+      "occurrences_found": {
+        "\\{": 356,
+        "\\}": 340,
+        "\\.": 155,
+        "\\|": 111,
+        "\\*": 71,
+        "\\G": 1,
+        "\\!": 1
+      },
+      "examples": [
+        "\\{",
+        "\\}",
+        "\\.",
+        "\\|",
+        "\\*",
+        "\\G",
+        "\\!"
+      ],
+      "handling": "MASK_ALWAYS"
+    },
+    {
+      "priority": 6,
+      "id": "percent_placeholders",
+      "description_ar": "متغيرات رسائل النظام والقتال",
+      "regex": "%\\d+",
+      "occurrences_found": {
+        "%1": 76,
+        "%2": 17,
+        "%3": 9
+      },
+      "examples": [
+        "%1",
+        "%2",
+        "%3"
+      ],
+      "handling": "MASK_ALWAYS"
+    },
+    {
+      "priority": 7,
+      "id": "literal_newline_in_strings",
+      "description_ar": "فاصل السطر الحقيقي \\n (قد يظهر ملتصقاً بكلمة إنجليزية بدون مسافة مثل \\nShe أو \\nState)",
+      "regex": "\\\\n(?![dt]?<|\\[\\d+\\])",
+      "occurrences_found": {
+        "\\n (and glued words)": 94
+      },
+      "examples": [
+        "\\nState",
+        "\\nShe",
+        "\\nher"
+      ],
+      "handling": "CONVERT_TO_ACTUAL_NEWLINE_OR_MASK_BEFORE_TRANSLATION_THEN_RESTORE"
+    }
+  ],
+  "plugin_commands_code_356": {
+    "translatable_prefixes": [
+      {
+        "prefix": "Notify:",
+        "count_total": 3611,
+        "rule": "keep_prefix_translate_remainder",
+        "example": "Notify: \\c[18]The bond with \\i[1417]\\n[15] draws from your strength!"
+      },
+      {
+        "prefix": "PopUp Icon",
+        "regex": "^(PopUp Icon\\s+-?\\d+\\s+\\d+\\s+)([A-Za-z][A-Za-z0-9+\\-\\s]*?)(\\s+-?\\d+\\s+\\d+)$",
+        "rule": "keep_group_1_and_3_translate_group_2_only",
+        "examples": [
+          "PopUp Icon -1 189 Reading+1 0 1",
+          "PopUp Icon 0 87 Acceptance+1 0 1",
+          "PopUp Icon -1 1459 Corruption+1 0 1",
+          "PopUp Icon -1 1185 Hunting+1 0 -1",
+          "PopUp Icon -1 34 Strength+1 0 1",
+          "PopUp Icon 0 32 Affection+1 0 1",
+          "PopUp Icon -1 1461 Gold 5 1",
+          "PopUp Icon -1 116 XP 80 1"
+        ]
+      }
+    ],
+    "ignore_prefixes": [
+      "CallEvent",
+      "Quest Set",
+      "Quest Add",
+      "Quest ",
+      "TALENT ADDRANKS",
+      "TALENT ADDPOINTS",
+      "TALENT GETRANKS",
+      "TALENT CHECK",
+      "HideChoice",
+      "DisableChoice",
+      "clear_all_weathers",
+      "weather",
+      "AllowEventMovement",
+      "StopEventMovement",
+      "TurnFollower",
+      "StealthMode",
+      "MC Button",
+      "MC Joystick",
+      "erase_bgs",
+      "clear_aex",
+      "BUST "
+    ]
+  },
+  "translator_padding_tip": {
+    "problem": "عند استخدام Google Translate المجاني، التصاق رمز مؤقت مثل __T0__ بكلمة (مثل __T0__you've) يؤدي لبقاء النص بالإنجليزية أو حذف الرمز.",
+    "solution": "أضف مسافة مؤقتة حول الرمز المؤقت قبل الإرسال إذا كان ملاصقاً لحرف إنجليزي (مثلاً: ' __T0__ ')، ثم أعد دمجه بمكانه الأصلي بعد الترجمة."
+  }
+}

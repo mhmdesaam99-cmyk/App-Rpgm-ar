@@ -43,14 +43,14 @@ class RpgmMvSpecPipelineTest {
             .put(JSONObject.NULL)
             .put(JSONObject().put("id", 1).put("name", "Jack").put("faceName", "Jack1").put("profile", "He is the hero."))
             .put(JSONObject().put("id", 99).put("name", "Luna").put("faceName", "Luna2").put("profile", "She is a skilled mage."))
-            .put(JSONObject().put("id", 100).put("name", "MiraClone").put("faceName", "Mira4").put("profile", ""))
+            .put(JSONObject().put("id", 250).put("name", "MiraClone").put("faceName", "Mira4").put("profile", ""))
             .toString()
 
         val registry = SpeakerGenderDetector.GenderRegistry.fromActorsJson(actorsJson)
         assertEquals(SpeakerGender.MALE, registry.lookupActorId(1))
         assertEquals(SpeakerGender.FEMALE, registry.lookupActorId(99))
         // Shared face alias inherits from spec dictionary fallback ("mira" -> FEMALE)
-        assertEquals(SpeakerGender.FEMALE, registry.lookupActorId(100))
+        assertEquals(SpeakerGender.FEMALE, registry.lookupActorId(250))
         assertEquals(SpeakerGender.FEMALE, registry.lookupFace("3Athia81"))
 
         val tracker = SpeakerGenderDetector.EventGenderTracker(registry)

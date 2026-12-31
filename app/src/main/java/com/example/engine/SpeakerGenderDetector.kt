@@ -31,6 +31,9 @@ object SpeakerGenderDetector {
     private val SPEAKER_ID_TAG_REGEX = Regex(
         """^\s*\\[nN](?:[dDtT])?<\\[nN]\[(\d+)]>"""
     )
+    private val MIXED_SPEAKER_ID_TAG_REGEX = Regex(
+        """^\s*\\[nN][dDtT]?<[^>]*\\[nN]\[(\d+)][^>]*>"""
+    )
     private val SPEAKER_NAME_TAG_REGEX = Regex(
         """^\s*\\[nN](?:[dDtT])?<([^>\[\]\\]+)>"""
     )
@@ -53,22 +56,46 @@ object SpeakerGenderDetector {
         14 to SpeakerGender.FEMALE, 15 to SpeakerGender.FEMALE, 16 to SpeakerGender.FEMALE,
         17 to SpeakerGender.MALE, 18 to SpeakerGender.FEMALE, 19 to SpeakerGender.FEMALE,
         20 to SpeakerGender.FEMALE, 21 to SpeakerGender.FEMALE, 22 to SpeakerGender.MALE,
-        25 to SpeakerGender.FEMALE, 27 to SpeakerGender.FEMALE, 28 to SpeakerGender.FEMALE,
+        23 to SpeakerGender.FEMALE, 24 to SpeakerGender.MALE, 25 to SpeakerGender.FEMALE,
+        26 to SpeakerGender.MALE, 27 to SpeakerGender.FEMALE, 28 to SpeakerGender.FEMALE,
         29 to SpeakerGender.FEMALE, 30 to SpeakerGender.MALE, 31 to SpeakerGender.MALE,
         32 to SpeakerGender.FEMALE, 33 to SpeakerGender.MALE, 34 to SpeakerGender.FEMALE,
         35 to SpeakerGender.FEMALE, 36 to SpeakerGender.FEMALE, 37 to SpeakerGender.MALE,
-        39 to SpeakerGender.FEMALE, 40 to SpeakerGender.MALE, 41 to SpeakerGender.MALE,
-        42 to SpeakerGender.FEMALE, 49 to SpeakerGender.FEMALE, 50 to SpeakerGender.MALE,
+        38 to SpeakerGender.MALE, 39 to SpeakerGender.FEMALE, 40 to SpeakerGender.MALE,
+        41 to SpeakerGender.MALE, 42 to SpeakerGender.FEMALE, 44 to SpeakerGender.FEMALE,
+        45 to SpeakerGender.MALE, 46 to SpeakerGender.MALE, 47 to SpeakerGender.MALE,
+        48 to SpeakerGender.MALE, 49 to SpeakerGender.FEMALE, 50 to SpeakerGender.MALE,
         51 to SpeakerGender.MALE, 53 to SpeakerGender.MALE, 54 to SpeakerGender.FEMALE,
         55 to SpeakerGender.FEMALE, 56 to SpeakerGender.FEMALE, 57 to SpeakerGender.MALE,
-        61 to SpeakerGender.FEMALE, 63 to SpeakerGender.MALE, 65 to SpeakerGender.MALE,
-        66 to SpeakerGender.FEMALE, 67 to SpeakerGender.FEMALE, 68 to SpeakerGender.FEMALE,
-        69 to SpeakerGender.FEMALE, 70 to SpeakerGender.FEMALE, 73 to SpeakerGender.FEMALE,
-        74 to SpeakerGender.MALE, 81 to SpeakerGender.FEMALE, 82 to SpeakerGender.MALE,
-        88 to SpeakerGender.FEMALE, 89 to SpeakerGender.FEMALE, 106 to SpeakerGender.MALE,
-        107 to SpeakerGender.MALE, 108 to SpeakerGender.MALE, 110 to SpeakerGender.MALE,
-        114 to SpeakerGender.FEMALE, 115 to SpeakerGender.FEMALE, 121 to SpeakerGender.FEMALE,
-        127 to SpeakerGender.FEMALE, 130 to SpeakerGender.MALE, 153 to SpeakerGender.MALE
+        58 to SpeakerGender.MALE, 59 to SpeakerGender.FEMALE, 60 to SpeakerGender.MALE,
+        61 to SpeakerGender.FEMALE, 62 to SpeakerGender.MALE, 63 to SpeakerGender.MALE,
+        64 to SpeakerGender.MALE, 65 to SpeakerGender.MALE, 66 to SpeakerGender.MALE,
+        67 to SpeakerGender.FEMALE, 68 to SpeakerGender.FEMALE, 69 to SpeakerGender.FEMALE,
+        70 to SpeakerGender.FEMALE, 71 to SpeakerGender.FEMALE, 72 to SpeakerGender.MALE,
+        73 to SpeakerGender.FEMALE, 74 to SpeakerGender.MALE, 75 to SpeakerGender.MALE,
+        77 to SpeakerGender.FEMALE, 79 to SpeakerGender.MALE, 80 to SpeakerGender.MALE,
+        81 to SpeakerGender.FEMALE, 82 to SpeakerGender.MALE, 83 to SpeakerGender.FEMALE,
+        84 to SpeakerGender.MALE, 85 to SpeakerGender.MALE, 86 to SpeakerGender.MALE,
+        87 to SpeakerGender.FEMALE, 88 to SpeakerGender.FEMALE, 89 to SpeakerGender.FEMALE,
+        90 to SpeakerGender.MALE, 91 to SpeakerGender.FEMALE, 92 to SpeakerGender.FEMALE,
+        93 to SpeakerGender.FEMALE, 94 to SpeakerGender.MALE, 95 to SpeakerGender.MALE,
+        96 to SpeakerGender.MALE, 97 to SpeakerGender.MALE, 98 to SpeakerGender.MALE,
+        99 to SpeakerGender.FEMALE, 100 to SpeakerGender.MALE, 101 to SpeakerGender.FEMALE,
+        102 to SpeakerGender.FEMALE, 103 to SpeakerGender.MALE, 104 to SpeakerGender.MALE,
+        105 to SpeakerGender.MALE, 106 to SpeakerGender.MALE, 107 to SpeakerGender.MALE,
+        108 to SpeakerGender.MALE, 110 to SpeakerGender.MALE, 111 to SpeakerGender.FEMALE,
+        112 to SpeakerGender.MALE, 113 to SpeakerGender.MALE, 114 to SpeakerGender.FEMALE,
+        115 to SpeakerGender.FEMALE, 116 to SpeakerGender.FEMALE, 117 to SpeakerGender.MALE,
+        118 to SpeakerGender.MALE, 119 to SpeakerGender.MALE, 120 to SpeakerGender.FEMALE,
+        121 to SpeakerGender.FEMALE, 122 to SpeakerGender.FEMALE, 123 to SpeakerGender.FEMALE,
+        124 to SpeakerGender.MALE, 125 to SpeakerGender.FEMALE, 126 to SpeakerGender.FEMALE,
+        127 to SpeakerGender.FEMALE, 129 to SpeakerGender.MALE, 130 to SpeakerGender.MALE,
+        131 to SpeakerGender.MALE, 150 to SpeakerGender.MALE, 151 to SpeakerGender.FEMALE,
+        153 to SpeakerGender.MALE,
+        // Generic actor groups (Cultist, Goblin, Orc, Bandit, Mercenary, Beggar, Tribesman)
+        190 to SpeakerGender.MALE, 191 to SpeakerGender.MALE, 192 to SpeakerGender.MALE,
+        193 to SpeakerGender.MALE, 194 to SpeakerGender.MALE, 195 to SpeakerGender.MALE,
+        196 to SpeakerGender.MALE, 197 to SpeakerGender.MALE, 198 to SpeakerGender.MALE
     )
 
     val DEFAULT_GENDER_BY_FACE_KEY: Map<String, SpeakerGender> = mapOf(
@@ -98,10 +125,33 @@ object SpeakerGenderDetector {
         "lilly" to SpeakerGender.FEMALE, "tessa" to SpeakerGender.FEMALE
     )
 
+    val DEFAULT_GENDER_BY_NAME_KEY: Map<String, SpeakerGender> = DEFAULT_GENDER_BY_FACE_KEY + mapOf(
+        // Male named speakers & roles
+        "brigand" to SpeakerGender.MALE, "guard" to SpeakerGender.MALE,
+        "goblin" to SpeakerGender.MALE, "mercenary" to SpeakerGender.MALE,
+        "soldier" to SpeakerGender.MALE, "bandit" to SpeakerGender.MALE,
+        "goblin archer" to SpeakerGender.MALE, "orc" to SpeakerGender.MALE,
+        "hunter" to SpeakerGender.MALE, "nobleman" to SpeakerGender.MALE,
+        "muscular brigand" to SpeakerGender.MALE, "cultist" to SpeakerGender.MALE,
+        "rogue" to SpeakerGender.MALE, "brute" to SpeakerGender.MALE,
+        "elder" to SpeakerGender.MALE, "king" to SpeakerGender.MALE,
+        "coachman" to SpeakerGender.MALE, "special force" to SpeakerGender.MALE,
+        "farmer" to SpeakerGender.MALE, "horse trader" to SpeakerGender.MALE,
+        "goblin scout" to SpeakerGender.MALE, "beggar" to SpeakerGender.MALE,
+        "monk" to SpeakerGender.MALE, "tomak" to SpeakerGender.MALE,
+        "scorial" to SpeakerGender.MALE, "frank" to SpeakerGender.MALE,
+        "logan" to SpeakerGender.MALE, "milord" to SpeakerGender.MALE,
+        "mayor" to SpeakerGender.MALE,
+        // Female named speakers & roles
+        "queen" to SpeakerGender.FEMALE, "vilina" to SpeakerGender.FEMALE,
+        "woman" to SpeakerGender.FEMALE, "female orc" to SpeakerGender.FEMALE,
+        "maid" to SpeakerGender.FEMALE, "wanita" to SpeakerGender.FEMALE
+    )
+
     val DEFAULT_REGISTRY: GenderRegistry = GenderRegistry(
         byActorId = DEFAULT_GENDER_BY_ACTOR_ID,
         byFaceKey = DEFAULT_GENDER_BY_FACE_KEY,
-        byName = DEFAULT_GENDER_BY_FACE_KEY,
+        byName = DEFAULT_GENDER_BY_NAME_KEY,
         actorFaceKey = emptyMap()
     )
 
@@ -155,7 +205,7 @@ object SpeakerGenderDetector {
             fun fromActorsJson(rawJson: String?): GenderRegistry {
                 val actorMap = DEFAULT_GENDER_BY_ACTOR_ID.toMutableMap()
                 val faceMap = DEFAULT_GENDER_BY_FACE_KEY.toMutableMap()
-                val nameMap = DEFAULT_GENDER_BY_FACE_KEY.toMutableMap()
+                val nameMap = DEFAULT_GENDER_BY_NAME_KEY.toMutableMap()
                 val actorFace = mutableMapOf<Int, String>()
 
                 if (rawJson.isNullOrBlank()) {
@@ -247,7 +297,8 @@ object SpeakerGenderDetector {
             faceName: String?
         ): ResolvedTurn {
             val idMatch = SPEAKER_ID_TAG_REGEX.find(rawFirstLine)
-            val nameMatch = if (idMatch == null) SPEAKER_NAME_TAG_REGEX.find(rawFirstLine) else null
+            val mixedIdMatch = if (idMatch == null) MIXED_SPEAKER_ID_TAG_REGEX.find(rawFirstLine) else null
+            val nameMatch = if (idMatch == null && mixedIdMatch == null) SPEAKER_NAME_TAG_REGEX.find(rawFirstLine) else null
             val faceKey = normalizeFaceName(faceName.orEmpty())
 
             var speakerKey = ""
@@ -259,6 +310,23 @@ object SpeakerGenderDetector {
                 if (actorId != null) {
                     speakerKey = "actor:$actorId"
                     speakerGender = registry.lookupActorId(actorId)
+                }
+            } else if (mixedIdMatch != null) {
+                val actorId = mixedIdMatch.groupValues[1].toIntOrNull()
+                if (actorId != null) {
+                    speakerKey = "actor:$actorId"
+                    speakerGender = registry.lookupActorId(actorId)
+                }
+                if (speakerGender == null) {
+                    val roleName = mixedIdMatch.value
+                        .substringAfter('<', "")
+                        .substringBeforeLast('>', "")
+                        .replace(Regex("""\\[nN]\[\d+]"""), " ")
+                        .trim()
+                    if (roleName.isNotEmpty()) {
+                        speakerGender = registry.lookupName(roleName)
+                        if (speakerKey.isEmpty()) speakerKey = "name:${normalizeName(roleName)}"
+                    }
                 }
             } else if (nameMatch != null) {
                 val literalName = nameMatch.groupValues[1].trim()

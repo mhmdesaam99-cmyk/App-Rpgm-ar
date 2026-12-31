@@ -54,14 +54,16 @@ class ImprovementPlanVerificationTest {
         val input = "\\nd<Soldier \\n[122]>Ready!"
         val masked = EscapeCodeMasker.maskWithFilterAndGlossary(input, filter, emptyList())
 
-        assertEquals("\\nd<Soldier \\n[122]>", masked.fixedPrefix)
-        assertEquals("Ready!", masked.text)
+        assertTrue("Inner role word 'Soldier' must stay translatable in: ${masked.text}", masked.text.contains("Soldier"))
+        assertTrue("Ready! must stay translatable in: ${masked.text}", masked.text.contains("Ready!"))
+        assertFalse("Wrapper \\nd< must be masked in: ${masked.text}", masked.text.contains("\\nd<"))
+        assertFalse("Nested \\n[122] must be masked in: ${masked.text}", masked.text.contains("\\n[122]"))
 
-        val fakeTranslated = masked.text.replace("Ready!", "جاهز!")
+        val fakeTranslated = masked.text.replace("Soldier", "جندي").replace("Ready!", "جاهز!")
         val unmasked = EscapeCodeMasker.unmaskWithFilter(fakeTranslated, masked, HideTagInlinePattern.SAFE_QX)
 
         assertTrue(unmasked.isClean)
-        assertEquals("\\nd<Soldier \\n[122]>جاهز!", unmasked.text)
+        assertEquals("\\nd<جندي \\n[122]>جاهز!", unmasked.text)
         assertTrue(EscapeCodeValidator.validate(input, unmasked.text, ignoreCase = false).isValid)
     }
 

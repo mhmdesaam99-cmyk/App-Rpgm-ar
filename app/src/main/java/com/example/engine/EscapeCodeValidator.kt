@@ -38,11 +38,14 @@ object EscapeCodeValidator {
     // Matches structured escape codes (case-preserved so \C[1] vs \c[1] and standalone \c stay exact)
     private val STRUCTURED_CODE_REGEX = Regex(
         "\\\\(?:[vVnNpPcCiImM]|ii|iw|ia|is|nt|nf|msgevent|BST)\\[[^\\]]*\\]" +
-            "|\\\\(?:auto|fi|fb|fr|fn|fs|nw|nc)(?![a-z])" +
-            "|\\\\[cCgGnNvV](?![a-zA-Z\\[<])" +
+            "|\\\\(?i:fi|fb|fr|BST)" +
+            "|\\\\(?:auto|fn|fs|nw|nc)(?![a-zA-Z])" +
+            "|\\\\[cCvV](?!\\[|[A-Za-z])" +
+            "|\\\\G(?![A-Za-z])" +
             "|\\\\\\*" +
             "|\\\\[\\{\\}\\$\\.\\|\\!\\>\\<\\^\\\\]" +
-            "|%[0-9a-zA-Z]"
+            "|%\\d+|%[a-zA-Z]" +
+            "|\\\\n(?![dDtT]?<|\\[\\d+])"
     )
 
     // Detects leftover placeholder tokens (e.g. [[C0]], QX0XQ, @@0@@) and broken tags missing backslash

@@ -1,0 +1,271 @@
+package com.example
+
+import com.example.data.ExtractedEntry
+import com.example.data.ExtractionFilterConfig
+import com.example.data.HideTagInlinePattern
+import com.example.data.TargetLanguage
+import com.example.engine.EscapeCodeMasker
+import com.example.engine.EscapeCodeValidator
+import com.example.engine.RpgmJsonParser
+import com.example.engine.SpeakerGender
+import com.example.engine.SpeakerGenderDetector
+import com.example.engine.StandardTranslatorEngine
+import kotlinx.coroutines.runBlocking
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class ControlCodeMaskingSpecTest {
+
+    private val autoFilter = ExtractionFilterConfig(
+        hideTags = true,
+        inlinePattern = HideTagInlinePattern.SAFE_QX,
+        hideNamesAndVars = true,
+        hideColorsAndStyles = true,
+        hideFlowAndWait = true,
+        hideSpeakerTags = true,
+        hidePluginAndPlaceholders = true,
+        hideNewlineEscapes = true
+    )
+
+    @Test
+    fun priority1_pureIdAndSymbolSpeakerTagsAreLockedWhole_mixedTagsTranslateRoleOnly() {
+        val pureCases = listOf(
+            "\\n<\\n[50]>Hello!" to "\\n<\\n[50]>",
+            "\\nd<\\n[3]>Wait!" to "\\nd<\\n[3]>",
+            "\\nt<\\n[15]>Think." to "\\nt<\\n[15]>",
+            "\\n<???>Who?" to "\\n<???>"
+        )
+        for ((input, expectedPrefix) in pureCases) {
+            val masked = EscapeCodeMasker.maskWithFilterAndGlossary(input, autoFilter, emptyList())
+            assertEquals("Pure speaker tag should stay in fixedPrefix for $input", expectedPrefix, masked.fixedPrefix)
+            assertFalse("Pure tag must not leak into translatable body for $input", masked.text.contains("\\n"))
+        }
+
+        val mixedCases = listOf(
+            Triple("\\n<Queen \\n[122]>Kneel!", "Queen", "\\n<الملكة \\n[122]>اركع!"),
+            Triple("\\n<King \\n[37]>Rise!", "King", "\\n<الملك \\n[37]>انهض!"),
+            Triple("\\n<Soldier>Halt!", "Soldier", "\\n<جندي>توقف!"),
+            Triple("\\nd<Brigand>Gold!", "Brigand", "\\nd<قاطع طريق>ذهب!")
+        )
+        for ((input, role, expectedRestored) in mixedCases) {
+            val masked = EscapeCodeMasker.maskWithFilterAndGlossary(input, autoFilter, emptyList())
+            assertTrue("Role '$role' must stay translatable in: ${masked.text}", masked.text.contains(role))
+            assertFalse("Speaker wrapper must be masked in: ${masked.text}", masked.text.contains("<"))
+            assertFalse("Nested actor code must be masked in: ${masked.text}", masked.text.contains("\\n["))
+
+            val fakeOut = masked.text
+                .replace("Queen", "الملكة")
+                .replace("King", "الملك")
+                .replace("Soldier", "جندي")
+                .replace("Brigand", "قاطع طريق")
+                .replace("Kneel!", "اركع!")
+                .replace("Rise!", "انهض!")
+                .replace("Halt!", "توقف!")
+                .replace("Gold!", "ذهب!")
+            val unmasked = EscapeCodeMasker.unmaskWithFilter(fakeOut, masked, HideTagInlinePattern.SAFE_QX)
+            assertTrue("Unmask should be clean for $input", unmasked.isClean)
+            assertEquals(expectedRestored, unmasked.text)
+            assertTrue(EscapeCodeValidator.validate(input, unmasked.text, ignoreCase = false).isValid)
+        }
+    }
+
+    @Test
+    fun priorities2To7_maskAllRealGameCodesAndKeepGluedWordsSafe() {
+        val gluedTokens = listOf(
+            "\\fiyou've" to "\\fi",
+            "\\figift\\fr" to "\\fi",
+            "\\fibut..." to "\\fi",
+            "\\nState" to "\\n",
+            "\\nShe" to "\\n",
+            "\\nher" to "\\n"
+        )
+        for ((input, code) in gluedTokens) {
+            val segments = EscapeCodeMasker.splitAroundControlCodes(input)
+            assertTrue("Expected $code to be split cleanly from $input: $segments",
+                segments.any { it is EscapeCodeMasker.Segment.Code && it.value == code })
+        }
+
+        val allTokens = listOf(
+            "\\n[1]", "\\N[1]", "\\c[18]", "\\C[1]", "\\i[250]", "\\I[1461]",
+            "\\ii[45]", "\\II[33]", "\\m[2]", "\\v[14]", "\\V[44]",
+            "\\ia[20]", "\\iw[5]", "\\is[11]", "\\nt[15]",
+            "\\fi", "\\fb", "\\fr", "\\BST",
+            "\\{", "\\}", "\\.", "\\|", "\\*", "\\G", "\\!",
+            "%1", "%2", "%3", "%10"
+        )
+        for (tok in allTokens) {
+            val input = "Say $tok now"
+            val masked = EscapeCodeMasker.maskWithFilterAndGlossary(input, autoFilter, emptyList())
+            assertFalse("Token $tok must be masked in: ${masked.text}", masked.text.contains(tok))
+            val unmasked = EscapeCodeMasker.unmaskWithFilter(masked.text.replace("Say", "قل").replace("now", "الآن"), masked, HideTagInlinePattern.SAFE_QX)
+            assertTrue("Token $tok unmask must be clean", unmasked.isClean)
+            assertEquals("قل $tok الآن", unmasked.text)
+            assertTrue("Validator must pass for $tok", EscapeCodeValidator.validate(input, unmasked.text, ignoreCase = false).isValid)
+        }
+
+        // Standalone \c and \v resets (no bracket or following letter)
+        val colorResetInput = "\\c[10]ESC\\c and \\c[11]Talents\\c and \\c[27]He's taken off his pants?\\c"
+        val resetMasked = EscapeCodeMasker.maskWithFilterAndGlossary(colorResetInput, autoFilter, emptyList())
+        assertFalse("Raw \\c must not remain unmasked in: ${resetMasked.text}", resetMasked.text.contains("\\c"))
+        val resetUnmasked = EscapeCodeMasker.unmaskWithFilter(resetMasked.text, resetMasked, HideTagInlinePattern.SAFE_QX)
+        assertTrue(resetUnmasked.isClean)
+        assertEquals(colorResetInput, resetUnmasked.text)
+    }
+
+    @Test
+    fun spacePaddingAroundGluedTokens_isAddedOutboundAndStrippedOnUnmask() {
+        val giftInput = "Take this \\figift\\fr now."
+        val giftMasked = EscapeCodeMasker.maskWithFilterAndGlossary(giftInput, autoFilter, emptyList())
+        assertTrue("Expected padded space before/after placeholder in: '${giftMasked.text}'",
+            giftMasked.text.contains(" QX0XQ gift QX1XQ "))
+        val giftRestored = EscapeCodeMasker.unmaskWithFilter(
+            giftMasked.text.replace("Take this", "خذ هذه").replace("gift", "هدية").replace("now.", "الآن."),
+            giftMasked,
+            HideTagInlinePattern.SAFE_QX
+        )
+        assertTrue(giftRestored.isClean)
+        assertEquals("خذ هذه \\fiهدية\\fr الآن.", giftRestored.text)
+        assertTrue(EscapeCodeValidator.validate(giftInput, giftRestored.text, ignoreCase = false).isValid)
+
+        val newlineInput = "Hello\\nState changed."
+        val nlMasked = EscapeCodeMasker.maskWithFilterAndGlossary(newlineInput, autoFilter, emptyList())
+        assertTrue("Expected padded space around \\n placeholder in: '${nlMasked.text}'",
+            nlMasked.text.contains(" QX0XQ "))
+        val nlRestored = EscapeCodeMasker.unmaskWithFilter(
+            nlMasked.text.replace("Hello", "مرحباً").replace("State changed.", "تغيرت الحالة."),
+            nlMasked,
+            HideTagInlinePattern.SAFE_QX
+        )
+        assertTrue(nlRestored.isClean)
+        assertEquals("مرحباً\\nتغيرت الحالة.", nlRestored.text)
+    }
+
+    @Test
+    fun pluginCommands_extractsOnlyNotifyAndAllPopUpIcons_skipsEmpty401AndIgnoredCommands() {
+        val cmds = JSONArray()
+            .put(JSONObject().put("code", 101).put("indent", 0).put("parameters", JSONArray().put("").put(0).put(0).put(2)))
+            .put(JSONObject().put("code", 401).put("indent", 0).put("parameters", JSONArray().put("")))
+            .put(JSONObject().put("code", 356).put("indent", 0).put("parameters", JSONArray().put("Notify: \\c[11]\\i[1394]\\n[7] joined!")))
+            .put(JSONObject().put("code", 356).put("indent", 0).put("parameters", JSONArray().put("PopUp Icon 10 20 Affection+1 0 1")))
+            .put(JSONObject().put("code", 356).put("indent", 0).put("parameters", JSONArray().put("PopUp Icon 10 20 Reading+1 0 1")))
+            .put(JSONObject().put("code", 356).put("indent", 0).put("parameters", JSONArray().put("PopUp Icon 10 20 Corruption+1 0 1")))
+            .put(JSONObject().put("code", 356).put("indent", 0).put("parameters", JSONArray().put("PopUp Icon 10 20 Acceptance+1 0 1")))
+            .put(JSONObject().put("code", 356).put("indent", 0).put("parameters", JSONArray().put("PopUp Icon 10 20 Hunting+1 0 -1")))
+            .put(JSONObject().put("code", 356).put("indent", 0).put("parameters", JSONArray().put("PopUp Icon 10 20 Strength+1 0 1")))
+            .put(JSONObject().put("code", 356).put("indent", 0).put("parameters", JSONArray().put("PopUp Icon 10 20 Gold 5 1")))
+            .put(JSONObject().put("code", 356).put("indent", 0).put("parameters", JSONArray().put("PopUp Icon 10 20 XP 80 1")))
+
+        val ignored = listOf(
+            "CallEvent 12", "Quest Add 4", "TALENT Unlock 3", "HideChoice 2", "DisableChoice 1",
+            "clear_all_weathers", "weather rain 5", "AllowEventMovement", "StopEventMovement",
+            "TurnFollower 1 down", "StealthMode on", "MC Button hide", "MC Joystick show",
+            "erase_bgs", "clear_aex", "BUST show 1"
+        )
+        for (cmd in ignored) {
+            cmds.put(JSONObject().put("code", 356).put("indent", 0).put("parameters", JSONArray().put(cmd)))
+        }
+
+        val mapJson = JSONObject()
+            .put("displayName", "")
+            .put("events", JSONArray().put(JSONObject.NULL).put(
+                JSONObject().put("id", 1).put("name", "E1").put("pages", JSONArray().put(
+                    JSONObject().put("list", cmds)
+                ))
+            )).toString()
+
+        val entries = RpgmJsonParser.extractEntries("Map001.json", mapJson)
+        val texts = entries.map { it.text }
+
+        assertTrue(texts.contains("\\c[11]\\i[1394]\\n[7] joined!"))
+        assertTrue(texts.contains("Affection"))
+        assertTrue(texts.contains("Reading"))
+        assertTrue(texts.contains("Corruption"))
+        assertTrue(texts.contains("Acceptance"))
+        assertTrue(texts.contains("Hunting"))
+        assertTrue(texts.contains("Strength"))
+        assertTrue(texts.contains("Gold"))
+        assertTrue(texts.contains("XP"))
+        assertEquals("Only Notify + 8 PopUp Icon labels should be extracted (empty 401 and all ignored 356 skipped)", 9, entries.size)
+    }
+
+    @Test
+    fun speakerGenderDetector_usesMergedDictionaryAndMixedSpeakerTags() {
+        val tracker = SpeakerGenderDetector.EventGenderTracker()
+        assertEquals(SpeakerGender.MALE, SpeakerGenderDetector.DEFAULT_REGISTRY.lookupActorId(66))
+        assertEquals(SpeakerGender.FEMALE, tracker.resolveDialogueTurn("\\n<Queen \\n[122]>Speak.", "\\n<Queen \\n[122]>Speak.", "").speakerGender)
+        assertEquals(SpeakerGender.MALE, tracker.resolveDialogueTurn("\\n<King \\n[37]>Halt.", "\\n<King \\n[37]>Halt.", "").speakerGender)
+        assertEquals(SpeakerGender.FEMALE, tracker.resolveDialogueTurn("\\n<Vilina>Come.", "\\n<Vilina>Come.", "").speakerGender)
+        assertEquals(SpeakerGender.MALE, tracker.resolveDialogueTurn("\\nd<Brigand>Give me gold.", "\\nd<Brigand>Give me gold.", "").speakerGender)
+    }
+
+    @Test
+    fun standardEngine_recoversBySplittingAroundCodesWhenTokenDroppedOrEchoed() = runBlocking {
+        val seenQueries = mutableListOf<String>()
+        var callCount = 0
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val buf = okio.Buffer()
+            req.body?.writeTo(buf)
+            val query = java.net.URLDecoder.decode(buf.readUtf8(), "UTF-8").removePrefix("q=")
+            seenQueries.add(query)
+            callCount++
+
+            val reply = when {
+                // First call drops the placeholder QX0XQ deliberately to trigger recovery
+                callCount == 1 -> "لقد وجدت هدية الآن"
+                // Recovery sends plain-text segments without any QX placeholders
+                query.contains("You found a") -> "لقد وجدت"
+                query.contains("gift") -> "هدية"
+                else -> "الآن"
+            }
+            val body = JSONArray().put(JSONArray().put(JSONArray().put(reply).put(query))).toString()
+            Response.Builder()
+                .request(req)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(body.toResponseBody("application/json".toMediaType()))
+                .build()
+        }
+
+        val engine = StandardTranslatorEngine(
+            httpClient = OkHttpClient.Builder().addInterceptor(interceptor).build(),
+            extractionFilterProvider = { autoFilter }
+        )
+        val entry = ExtractedEntry(id = 0, text = "You found a \\figift\\fr now", path = emptyList())
+        val result = engine.translateBatchWithFallback(
+            apiKey = "",
+            targetLanguage = TargetLanguage.ARABIC,
+            batch = listOf(entry),
+            modelId = StandardTranslatorEngine.ENGINE_GOOGLE,
+            fallbackModels = emptyList(),
+            glossary = emptyList(),
+            validateEscapeCodes = true,
+            onSplittingStatus = {},
+            onRateLimitWaitSeconds = {},
+            onModelSwitched = {},
+            onLog = { _, _ -> }
+        )
+
+        assertTrue("Expected segmented recovery to clear keptOriginalIds", result.keptOriginalIds.isEmpty())
+        assertTrue("Expected escapeMismatchIds to be empty", result.escapeMismatchIds.isEmpty())
+        assertEquals("لقد وجدت \\fiهدية\\fr الآن", result.translated[0])
+        assertTrue("Expected zero-placeholder segment request during retry: $seenQueries",
+            seenQueries.drop(1).all { !it.contains("QX") })
+    }
+}

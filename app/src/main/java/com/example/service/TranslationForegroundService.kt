@@ -487,7 +487,7 @@ class TranslationForegroundService : Service() {
             hideFlowAndWait = true,
             hideSpeakerTags = true,
             hidePluginAndPlaceholders = true,
-            hideNewlineEscapes = false
+            hideNewlineEscapes = true
         )
         val meta = repository.getSessionMeta()
         val targetLanguage = TargetLanguage.fromCode(meta?.targetLanguage ?: TargetLanguage.ARABIC.code)

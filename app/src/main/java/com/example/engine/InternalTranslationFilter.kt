@@ -13,7 +13,13 @@ object InternalTranslationFilter {
      * `\v[ID]`, `\BST[id,face]`, `\nt[ID]`, `\nf[ID]`), single-char codes, and `%` args.
      */
     const val CONTROL_CODE_PATTERN =
-        """\\[A-Za-z_]+<[^>]*>|\\[A-Za-z_]+\[[^\]]*]|\\(?:fi|fb|fr|fn|fs|auto|nw|nc)(?![A-Za-z])|\\[A-Za-z.!|{}^$><]|%[0-9a-zA-Z]"""
+        """\\[nN][dDtT]?<(?:\\[nN]\[\d+]|[^>])*>|\\[A-Za-z_]+<[^>]*>""" +
+            """|\\(?i:ii|ia|iw|is|nt|[nNcCvViImM])\[\d+]|\\[A-Za-z_]+\[[^\]]*]""" +
+            """|\\(?i:fi|fb|fr|BST)|\\(?:fn|fs|auto|nw|nc)(?![a-zA-Z])""" +
+            """|\\[cCvV](?!\[|[A-Za-z])""" +
+            """|\\(?:[{}.|!><^$*#\\]|G(?![A-Za-z]))""" +
+            """|%\d+|%[a-zA-Z]""" +
+            """|\\n(?![dDtT]?<|\[\d+])"""
 
     val CONTROL_CODE_REGEX = Regex(CONTROL_CODE_PATTERN)
 

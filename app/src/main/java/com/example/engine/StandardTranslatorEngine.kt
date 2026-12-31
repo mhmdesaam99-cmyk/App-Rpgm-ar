@@ -153,23 +153,41 @@ class StandardTranslatorEngine(
                         pattern = activeFilter.inlinePattern
                     )
                     val restored = finalizeTranslatedText(unmasked.text, targetLanguage, postRules)
-                    if (!unmasked.isClean) {
-                        onLog(
-                            LogLevel.WARN,
-                            "تعذر استعادة أحد الرموز المخفية في السطر #${entry.id} عبر ${displayLabelFor(engineId)} — أُبقي النص الأصلي لحماية اللعبة."
-                        )
-                        translated[entry.id] = entry.text
-                        keptOriginal.add(entry.id)
-                        escapeMismatchIds.add(entry.id)
-                    } else if (validateEscapeCodes && !EscapeCodeValidator.validate(entry.text, restored).isValid) {
-                        val check = EscapeCodeValidator.validate(entry.text, restored)
-                        onLog(
-                            LogLevel.WARN,
-                            "تغيّر رمز تحكم في السطر #${entry.id} عبر ${displayLabelFor(engineId)} (${check.formatMismatchSummary()}) — أُبقي النص الأصلي لحماية اللعبة."
-                        )
-                        translated[entry.id] = entry.text
-                        keptOriginal.add(entry.id)
-                        escapeMismatchIds.add(entry.id)
+                    val hasEscapeMismatch = validateEscapeCodes && !EscapeCodeValidator.validate(entry.text, restored).isValid
+                    if (!unmasked.isClean || hasEscapeMismatch) {
+                        // Retry once by splitting around control codes with zero placeholders.
+                        val segmentedRecovery = if (EscapeCodeMasker.hasControlCodes(entry.text)) {
+                            if (engineId == ENGINE_GOOGLE) delay(GOOGLE_PER_LINE_PACE_MS)
+                            translateSegmentedAroundCodes(
+                                engineId = engineId,
+                                targetLanguage = targetLanguage,
+                                sourceText = entry.text,
+                                glossary = glossary,
+                                postRules = postRules
+                            )
+                        } else {
+                            null
+                        }
+                        if (segmentedRecovery != null) {
+                            translated[entry.id] = segmentedRecovery
+                        } else if (!unmasked.isClean) {
+                            onLog(
+                                LogLevel.WARN,
+                                "تعذر استعادة أحد الرموز المخفية في السطر #${entry.id} عبر ${displayLabelFor(engineId)} — أُبقي النص الأصلي لحماية اللعبة."
+                            )
+                            translated[entry.id] = entry.text
+                            keptOriginal.add(entry.id)
+                            escapeMismatchIds.add(entry.id)
+                        } else {
+                            val check = EscapeCodeValidator.validate(entry.text, restored)
+                            onLog(
+                                LogLevel.WARN,
+                                "تغيّر رمز تحكم في السطر #${entry.id} عبر ${displayLabelFor(engineId)} (${check.formatMismatchSummary()}) — أُبقي النص الأصلي لحماية اللعبة."
+                            )
+                            translated[entry.id] = entry.text
+                            keptOriginal.add(entry.id)
+                            escapeMismatchIds.add(entry.id)
+                        }
                     } else if (targetLanguage == TargetLanguage.ARABIC &&
                         PostCorrectionRules.isUntranslatedLatinEcho(entry.text, restored)
                     ) {
@@ -183,7 +201,33 @@ class StandardTranslatorEngine(
                 // Attempt targeted recovery for any lines echoed unchanged in English.
                 if (echoCandidates.isNotEmpty()) {
                     var unresolvedEchoes = echoCandidates.toList()
-                    if (engineId == ENGINE_GOOGLE && outboundItems.size > 1) {
+                    // First retry once by splitting each sentence around control codes (zero placeholders).
+                    if (unresolvedEchoes.any { EscapeCodeMasker.hasControlCodes(it.first.text) }) {
+                        val stillEcho = mutableListOf<Pair<ExtractedEntry, EscapeCodeMasker.MaskedText>>()
+                        for ((i, pair) in unresolvedEchoes.withIndex()) {
+                            val (entry, _) = pair
+                            if (!EscapeCodeMasker.hasControlCodes(entry.text)) {
+                                stillEcho.add(pair)
+                                continue
+                            }
+                            if (i > 0 && engineId == ENGINE_GOOGLE) delay(GOOGLE_PER_LINE_PACE_MS)
+                            val segmented = translateSegmentedAroundCodes(
+                                engineId = engineId,
+                                targetLanguage = targetLanguage,
+                                sourceText = entry.text,
+                                glossary = glossary,
+                                postRules = postRules
+                            )
+                            if (segmented != null) {
+                                translated[entry.id] = segmented
+                            } else {
+                                stillEcho.add(pair)
+                            }
+                        }
+                        unresolvedEchoes = stillEcho
+                    }
+
+                    if (unresolvedEchoes.isNotEmpty() && engineId == ENGINE_GOOGLE && outboundItems.size > 1) {
                         val stillEcho = mutableListOf<Pair<ExtractedEntry, EscapeCodeMasker.MaskedText>>()
                         for ((i, pair) in unresolvedEchoes.withIndex()) {
                             val (entry, masked) = pair
@@ -294,6 +338,96 @@ class StandardTranslatorEngine(
                 (finalDetail.takeIf { it.isNotBlank() }?.let { "\n$it" } ?: ""),
             cause = lastError
         )
+    }
+
+    /**
+     * Retries a single line by splitting it around every RPG Maker control code and translating
+     * each plain-text segment separately with zero placeholders, then rejoining verbatim with the
+     * original control codes and validating exact code preservation.
+     */
+    private suspend fun translateSegmentedAroundCodes(
+        engineId: String,
+        targetLanguage: TargetLanguage,
+        sourceText: String,
+        glossary: List<GlossaryEntry>,
+        postRules: List<PostCorrectionRule>
+    ): String? {
+        val segments = EscapeCodeMasker.splitAroundControlCodes(sourceText)
+        if (segments.isEmpty()) return null
+
+        val glossaryLookup = glossary.mapNotNull { entry ->
+            val key = entry.originalName.ifBlank { entry.key }.trim().lowercase()
+            val value = GlossaryTxtParser.sanitizeTargetTerm(entry.arabicName)
+            if (key.isEmpty() || value.isEmpty() || key.startsWith("\\")) null else key to value
+        }.toMap()
+
+        val sb = StringBuilder(sourceText.length + 16)
+        var translatedAnySegment = false
+
+        for (segment in segments) {
+            when (segment) {
+                is EscapeCodeMasker.Segment.Code -> sb.append(segment.value)
+                is EscapeCodeMasker.Segment.Text -> {
+                    val raw = segment.value
+                    if (raw.none { it.isLetter() }) {
+                        sb.append(raw)
+                        continue
+                    }
+                    val leadLen = raw.indexOfFirst { !it.isWhitespace() }.let { if (it < 0) raw.length else it }
+                    val trailStart = raw.indexOfLast { !it.isWhitespace() }.let { if (it < 0) leadLen else it + 1 }
+                    val leading = raw.substring(0, leadLen)
+                    val core = raw.substring(leadLen, trailStart)
+                    val trailing = raw.substring(trailStart)
+
+                    val directGlossary = glossaryLookup[core.lowercase()]
+                    if (directGlossary != null) {
+                        sb.append(leading).append(directGlossary).append(trailing)
+                        translatedAnySegment = true
+                        continue
+                    }
+
+                    val prepared = PostCorrectionRules.prepareEllipsisForMt(core)
+                    if (translatedAnySegment && engineId == ENGINE_GOOGLE) {
+                        delay(GOOGLE_PER_LINE_PACE_MS)
+                    }
+                    val translatedSeg = try {
+                        singleSegmentRequest(engineId, targetLanguage, prepared)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        return null
+                    }
+                    if (translatedSeg.isNullOrBlank()) return null
+                    val finalized = finalizeTranslatedText(translatedSeg.trim(), targetLanguage, postRules)
+                    sb.append(leading).append(finalized).append(trailing)
+                    translatedAnySegment = true
+                }
+            }
+        }
+
+        if (!translatedAnySegment) return null
+        val rejoined = sb.toString()
+        if (!EscapeCodeValidator.validate(sourceText, rejoined).isValid) return null
+        if (targetLanguage == TargetLanguage.ARABIC && PostCorrectionRules.isUntranslatedLatinEcho(sourceText, rejoined)) {
+            return null
+        }
+        return rejoined
+    }
+
+    private suspend fun singleSegmentRequest(
+        engineId: String,
+        targetLanguage: TargetLanguage,
+        plainText: String
+    ): String? {
+        val dummyEntry = ExtractedEntry(id = -1, text = plainText, path = emptyList())
+        val dummyMasked = EscapeCodeMasker.MaskedText(text = plainText, tokens = emptyList())
+        return when (engineId) {
+            ENGINE_GOOGLE -> googleSingleRequest(targetLanguage.code, plainText)
+            ENGINE_BING -> translateViaBing(targetLanguage, listOf(dummyEntry to dummyMasked))[-1]
+            ENGINE_MYMEMORY -> translateViaMyMemory(targetLanguage, listOf(dummyEntry to dummyMasked))[-1]
+            ENGINE_LINGVA -> translateViaLingva(targetLanguage, listOf(dummyEntry to dummyMasked))[-1]
+            else -> null
+        }
     }
 
     private fun finalizeTranslatedText(

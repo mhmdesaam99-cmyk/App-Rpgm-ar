@@ -89,6 +89,7 @@ data class ExtractionFilterConfig(
         if (!hideTags) return null
         val branches = buildList {
             if (hideSpeakerTags) {
+                add("""\\[nN][dDtT]?<(?:\\[nN]\[\d+]|[^>])*>""")
                 add("""\\[A-Za-z_]+<[^>]*>""")
             }
             if (hideNamesAndVars) {
@@ -98,7 +99,8 @@ data class ExtractionFilterConfig(
             if (hideColorsAndStyles) {
                 add("""\\[cCiI]\[\d+\]""")
                 add("""\\(?i:ii|iw|ia|is|m|nt|nf)\[[^\]]*]""")
-                add("""\\(?:fi|fb|fr|fn|fs)(?![a-zA-Z])""")
+                add("""\\(?i:fi|fb|fr)""")
+                add("""\\(?:fn|fs)(?![a-zA-Z])""")
                 add("""\\[cC](?![a-zA-Z\[<])""")
                 add("""\\[{}]""")
             }
@@ -106,8 +108,10 @@ data class ExtractionFilterConfig(
                 // Exclude bracket & angle tags owned by other toggleable categories so unchecking
                 // those chips actually keeps them visible.
                 add("""\\(?!(?:[nNvVpPcCiI]|(?i:ii|iw|ia|is|m|nt|nf))\[)[a-zA-Z_]+\[[^\]]*]""")
+                add("""\\(?i:BST)(?!\[)""")
                 add("""(?<!\\[nN])(?<!\\[nN][dDtTaAgGpP])<[^>\r\n]+>""")
-                add("""%[0-9a-zA-Z]""")
+                add("""%\d+""")
+                add("""%[a-zA-Z]""")
             }
             if (hideFlowAndWait) {
                 add("""\\(?:auto|nw|nc)(?![a-zA-Z])""")
@@ -116,7 +120,7 @@ data class ExtractionFilterConfig(
             }
             if (hideNewlineEscapes) {
                 add("""\r?\n""")
-                add("""\\n(?![a-zA-Z\[<])""")
+                add("""\\n(?![dDtT]?<|\[\d+])""")
             }
         }
         if (branches.isEmpty()) return null
@@ -172,7 +176,7 @@ data class ExtractionFilterConfig(
         const val SAMPLE_PREVIEW_INPUT = "\\c[18]\\n<Guard>\\n[1] Wait..\\! \nNext line %1"
 
         private const val FULL_TAG_FALLBACK_PATTERN =
-            """\\[A-Za-z_]+<[^>]*>|\\[A-Za-z_]+\[[^\]]*]|<[^>\r\n]+>|\\(?:fi|fb|fr|fn|fs|auto|nw|nc)(?![a-zA-Z])|\\[{}.!|<>^$*#\\]|%[0-9a-zA-Z]|\\[cCgGvV](?![a-zA-Z\[<])|\r?\n|\\n(?![a-zA-Z\[<])"""
+            """\\[nN][dDtT]?<(?:\\[nN]\[\d+]|[^>])*>|\\[A-Za-z_]+<[^>]*>|\\(?i:ii|ia|iw|is|nt|[nNcCvViImM])\[\d+]|\\[A-Za-z_]+\[[^\]]*]|<[^>\r\n]+>|\\(?i:fi|fb|fr|BST)|\\(?:fn|fs|auto|nw|nc)(?![a-zA-Z])|\\[cCvV](?!\[|[A-Za-z])|\\(?:[{}.|!><^$*#\\]|G(?![a-zA-Z]))|%\d+|%[a-zA-Z]|\r?\n|\\n(?![dDtT]?<|\[\d+])"""
 
         private val ARABIC_LETTER_REGEX = Regex("""[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]""")
         private val LATIN_LETTER_REGEX = Regex("""[A-Za-z]""")
