@@ -642,18 +642,22 @@ class OpenAiTranslatorEngine(
         sourceFileName: String? = null
     ): String {
         val inputArray = JSONArray()
+        val isPureNotifyBatch = items.all { it.contextTag == "notify.356" }
         for (item in items) {
+            val isNotify = item.contextTag == "notify.356"
             val obj = JSONObject()
                 .put("id", item.id)
                 .put("text", item.text)
-            if (!item.speakerContext.isNullOrBlank()) {
-                obj.put("speaker", item.speakerContext)
-            }
-            if (!item.speakerGender.isNullOrBlank() && item.speakerGender != "unknown") {
-                obj.put("speakerGender", item.speakerGender)
-            }
-            if (!item.listenerGender.isNullOrBlank() && item.listenerGender != "unknown") {
-                obj.put("listenerGender", item.listenerGender)
+            if (!isNotify) {
+                if (!item.speakerContext.isNullOrBlank()) {
+                    obj.put("speaker", item.speakerContext)
+                }
+                if (!item.speakerGender.isNullOrBlank() && item.speakerGender != "unknown") {
+                    obj.put("speakerGender", item.speakerGender)
+                }
+                if (!item.listenerGender.isNullOrBlank() && item.listenerGender != "unknown") {
+                    obj.put("listenerGender", item.listenerGender)
+                }
             }
             if (!item.contextTag.isNullOrBlank()) {
                 obj.put("context", item.contextTag)
@@ -662,7 +666,7 @@ class OpenAiTranslatorEngine(
         }
 
         val glossaryBlock = TranslationPromptHelper.formatGlossaryPromptBlock(glossary, items)
-        val disambiguationNote = if (targetLanguage == TargetLanguage.ARABIC) {
+        val disambiguationNote = if (targetLanguage == TargetLanguage.ARABIC && !isPureNotifyBatch) {
             BuiltInRpgGlossary.buildDisambiguationPromptNote(sourceFileName, items)
         } else ""
         val userPrompt = buildString {
@@ -673,6 +677,9 @@ class OpenAiTranslatorEngine(
             if (disambiguationNote.isNotEmpty()) {
                 append(disambiguationNote)
                 append("\n\n")
+            }
+            if (isPureNotifyBatch) {
+                append("NOTE: This is an isolated Notify: toast notification (context = notify.356). Translate ONLY its own text cleanly with NO map/displayName words or surrounding dialogue context.\n\n")
             }
             if (!repairHint.isNullOrBlank()) {
                 append(repairHint)

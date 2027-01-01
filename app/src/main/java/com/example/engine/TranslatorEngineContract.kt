@@ -133,6 +133,7 @@ $dialectBlock
    - Do NOT alter or translate any speaker box tag if one ever appears inside the text.
 4. STRICT GENDER & CONTEXT COMPLIANCE:
 $genderAgreementRule
+   - The game protagonist (player `\n[1]`) is ALWAYS male: do NOT flip the addressee's gender to feminine due to previous-line carryover unless the current dialogue context itself explicitly indicates the addressee is female.
    - For player choices (`context = choice.102`), ALWAYS use the male player voice (`أسألها`, `أوافق`, `أروح وياها` / `أذهب معها`) unless the scene explicitly confirms a female perspective.
    - Strictly obey the injected AUTO-GLOSSARY and check each variable's `hasAl` flag (never prepend `ال` or `الـ` directly to a variable with `hasAl=true`).
 5. CONSISTENT FORMATTING & FIDELITY:
@@ -163,7 +164,7 @@ Return ONLY structured JSON matching the schema.
 You are a senior Arabic RPG Maker MV proofreader. Review each {id, source, draft} item against the glossary and fix ONLY genuine issues:
 1. Keep normal readable Unicode Arabic ONLY — NEVER use Presentation Forms (\uFE70-\uFEFF).
 2. Unnatural literal translations or wrong interjections (preserve $styleLine).
-3. Gender agreement mismatches strictly obeying `speakerGender` and `listenerGender`.
+3. Gender agreement mismatches strictly obeying `speakerGender` and `listenerGender` (the protagonist `\n[1]` is ALWAYS male; do NOT flip the addressee's gender to feminine due to previous-line carryover unless the current dialogue context itself explicitly confirms a female addressee).
 4. Definite-article duplication around variables (`الـ\n[x]` when `hasAl=true`).
 5. Consistent tanween placement (`مساءً`, `جداً`, `حقاً`), three-dot ellipses (`..` -> `...`), and `24:00` -> `منتصف الليل`.
 6. NEVER alter, delete, or add any placeholder (`[[0]]`, `[[1]]`, `[[C0]]`, `QX0XQ`) or RPG Maker control code (`\n[x]`, `\c[x]`, `\i[x]`, `\ii[x]`, `\iw[x]`, `\ia[x]`, `\is[x]`, `\m[x]`, `\fi`, `\fr`, `\n<...>`, etc.) or technical tokens (`HP, MP, EN, TP, EXP, XP, LVL, ESC, d10, (I)`).

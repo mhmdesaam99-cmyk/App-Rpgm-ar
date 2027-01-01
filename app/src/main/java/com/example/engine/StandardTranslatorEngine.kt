@@ -642,8 +642,13 @@ class StandardTranslatorEngine(
         postRules: List<PostCorrectionRule>
     ): String {
         val ellipsisRestored = PostCorrectionRules.restoreEllipsisAfterMt(raw)
-        return if (targetLanguage == TargetLanguage.ARABIC && postRules.isNotEmpty()) {
-            PostCorrectionRules.apply(ellipsisRestored, postRules)
+        return if (targetLanguage == TargetLanguage.ARABIC) {
+            val ruled = if (postRules.isNotEmpty()) {
+                PostCorrectionRules.apply(ellipsisRestored, postRules)
+            } else {
+                ellipsisRestored
+            }
+            EscapeCodeMasker.ensureSpaceAfterActorVarBeforeArabic(ruled)
         } else {
             ellipsisRestored
         }

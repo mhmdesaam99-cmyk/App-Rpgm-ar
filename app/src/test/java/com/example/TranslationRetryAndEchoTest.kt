@@ -553,4 +553,71 @@ class TranslationRetryAndEchoTest {
         assertFalse(PostCorrectionRules.hasPartialUntranslatedEnglish(block1725, res.translated[1725]!!))
         assertFalse(PostCorrectionRules.hasPartialUntranslatedEnglish(block28_166, res.translated[100]!!))
     }
+
+    @Test
+    fun finalPolishRules_spacingAfterActorVar_maleProtagonistPrompt_andIsolatedNotify() {
+        // 1. Single space inserted after \n[x] or \N[x] when immediately followed by an Arabic letter
+        assertEquals("\\n[68] قبل", com.example.engine.EscapeCodeMasker.ensureSpaceAfterActorVarBeforeArabic("\\n[68]قبل"))
+        assertEquals("\\N[1] مرحباً", com.example.engine.EscapeCodeMasker.ensureSpaceAfterActorVarBeforeArabic("\\N[1]مرحباً"))
+        assertEquals("\\n[68] قبل", PostCorrectionRules.apply("\\n[68]قبل", emptyList()))
+        assertEquals("\\n[68] قبل", com.example.engine.EscapeCodeMasker.unmask("@@0@@قبل", listOf("\\n[68]")))
+        // Must NOT touch already-spaced text, Arabic punctuation, or speaker tags
+        assertEquals("\\n[68] قبل", com.example.engine.EscapeCodeMasker.ensureSpaceAfterActorVarBeforeArabic("\\n[68] قبل"))
+        assertEquals("\\n[68]، مرحباً", com.example.engine.EscapeCodeMasker.ensureSpaceAfterActorVarBeforeArabic("\\n[68]، مرحباً"))
+        assertEquals("\\n<\\n[68]>قبل", com.example.engine.EscapeCodeMasker.ensureSpaceAfterActorVarBeforeArabic("\\n<\\n[68]>قبل"))
+
+        // 2. Gemini & OpenAI shared system + proofread prompts explicitly lock protagonist \n[1] as male
+        val msaPrompt = com.example.engine.TranslationPromptHelper.buildSystemInstruction(
+            TargetLanguage.ARABIC, com.example.data.ArabicDialect.MSA
+        )
+        val iraqiPrompt = com.example.engine.TranslationPromptHelper.buildSystemInstruction(
+            TargetLanguage.ARABIC, com.example.data.ArabicDialect.IRAQI
+        )
+        val proofreadPrompt = com.example.engine.TranslationPromptHelper.buildProofreadSystemPrompt(
+            com.example.data.ArabicDialect.MSA
+        )
+        assertTrue(msaPrompt.contains("\\n[1]") && msaPrompt.contains("ALWAYS male"))
+        assertTrue(iraqiPrompt.contains("\\n[1]") && iraqiPrompt.contains("ALWAYS male"))
+        assertTrue(proofreadPrompt.contains("\\n[1]") && proofreadPrompt.contains("ALWAYS male"))
+
+        // 3. Notify: (code 356) entries are isolated into standalone size-1 batches without displayName or speaker leakage
+        val displayName = ExtractedEntry(id = 0, text = "Town Harbor", path = emptyList(), contextTag = "map.displayName")
+        val dialogue = ExtractedEntry(id = 1, text = "Hello!", path = emptyList(), contextTag = "dialogue.401")
+        val notify = ExtractedEntry(
+            id = 2,
+            text = "Quest updated!",
+            path = emptyList(),
+            contextTag = "notify.356",
+            speakerContext = "Guard",
+            speakerGender = "female",
+            listenerGender = "male"
+        )
+        val trailing = ExtractedEntry(id = 3, text = "Bye!", path = emptyList(), contextTag = "dialogue.401")
+        val chunks = com.example.engine.GeminiTranslatorEngine.chunkEntriesForTranslation(
+            entries = listOf(displayName, dialogue, notify, trailing),
+            maxItems = 20
+        )
+        assertEquals(3, chunks.size)
+        assertEquals(listOf(0, 1), chunks[0].map { it.id })
+        assertEquals(listOf(2), chunks[1].map { it.id })
+        assertEquals(listOf(3), chunks[2].map { it.id })
+
+        val geminiPayload = com.example.engine.GeminiTranslatorEngine().buildRequestPayload(
+            targetLanguage = TargetLanguage.ARABIC,
+            items = listOf(notify),
+            sourceFileName = "Map001.json"
+        )
+        val openAiPayload = com.example.engine.OpenAiTranslatorEngine().buildChatPayload(
+            modelId = "gpt-4.1-mini",
+            targetLanguage = TargetLanguage.ARABIC,
+            items = listOf(notify),
+            sourceFileName = "Map001.json"
+        )
+        assertTrue(geminiPayload.contains("isolated Notify: toast notification"))
+        assertTrue(openAiPayload.contains("isolated Notify: toast notification"))
+        assertFalse(geminiPayload.contains("\"speaker\":\"Guard\""))
+        assertFalse(openAiPayload.contains("\"speaker\":\"Guard\""))
+        assertFalse(geminiPayload.contains("\"speakerGender\""))
+        assertFalse(openAiPayload.contains("\"speakerGender\""))
+    }
 }

@@ -230,13 +230,15 @@ object PostCorrectionRules {
      * Applies enabled rules in a single longest-first pass outside protected spans.
      */
     fun apply(text: String, rules: List<PostCorrectionRule>): String {
-        if (text.isBlank() || rules.isEmpty() || PlainTextParser.isMetadataTagLine(text.trim())) {
+        if (text.isBlank() || PlainTextParser.isMetadataTagLine(text.trim())) {
             return text
         }
+        val spaced = EscapeCodeMasker.ensureSpaceAfterActorVarBeforeArabic(text)
+        if (rules.isEmpty()) return spaced
         val activeRules = rules
             .filter { it.enabled && it.wrongText.isNotBlank() && it.wrongText != it.rightText }
             .sortedByDescending { it.wrongText.length }
-        if (activeRules.isEmpty()) return text
+        if (activeRules.isEmpty()) return spaced
 
         val replacementByExact = HashMap<String, String>(activeRules.size)
         val patterns = ArrayList<String>(activeRules.size)
@@ -246,24 +248,24 @@ object PostCorrectionRules {
                 patterns.add(buildBoundaryPattern(key))
             }
         }
-        if (patterns.isEmpty()) return text
+        if (patterns.isEmpty()) return spaced
 
         val combinedRegex = Regex(patterns.joinToString("|"))
 
-        val sb = StringBuilder(text.length + 8)
+        val sb = StringBuilder(spaced.length + 8)
         var cursor = 0
-        for (protected in PROTECTED_SPAN_REGEX.findAll(text)) {
+        for (protected in PROTECTED_SPAN_REGEX.findAll(spaced)) {
             if (protected.range.first > cursor) {
-                val seg = text.substring(cursor, protected.range.first)
+                val seg = spaced.substring(cursor, protected.range.first)
                 sb.append(replaceInSegment(seg, combinedRegex, replacementByExact))
             }
             sb.append(protected.value)
             cursor = protected.range.last + 1
         }
-        if (cursor < text.length) {
-            sb.append(replaceInSegment(text.substring(cursor), combinedRegex, replacementByExact))
+        if (cursor < spaced.length) {
+            sb.append(replaceInSegment(spaced.substring(cursor), combinedRegex, replacementByExact))
         }
-        return sb.toString()
+        return EscapeCodeMasker.ensureSpaceAfterActorVarBeforeArabic(sb.toString())
     }
 
     /**

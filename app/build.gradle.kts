@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.rpgmtranslator.vkrtxz"
     minSdk = 24
     targetSdk = 37
-    versionCode = 9
-    versionName = "1.8"
+    versionCode = 10
+    versionName = "1.9"
 
     ndk {
       // Keep real ARM phones (64-bit & 32-bit) and 64-bit emulator while dropping unused 32-bit x86

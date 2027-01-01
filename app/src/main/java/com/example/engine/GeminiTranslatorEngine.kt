@@ -767,18 +767,22 @@ class GeminiTranslatorEngine(
         sourceFileName: String? = null
     ): String {
         val inputArray = JSONArray()
+        val isPureNotifyBatch = items.all { it.contextTag == "notify.356" }
         for (item in items) {
+            val isNotify = item.contextTag == "notify.356"
             val obj = JSONObject()
                 .put("id", item.id)
                 .put("text", item.text)
-            if (!item.speakerContext.isNullOrBlank()) {
-                obj.put("speaker", item.speakerContext)
-            }
-            if (!item.speakerGender.isNullOrBlank() && item.speakerGender != "unknown") {
-                obj.put("speakerGender", item.speakerGender)
-            }
-            if (!item.listenerGender.isNullOrBlank() && item.listenerGender != "unknown") {
-                obj.put("listenerGender", item.listenerGender)
+            if (!isNotify) {
+                if (!item.speakerContext.isNullOrBlank()) {
+                    obj.put("speaker", item.speakerContext)
+                }
+                if (!item.speakerGender.isNullOrBlank() && item.speakerGender != "unknown") {
+                    obj.put("speakerGender", item.speakerGender)
+                }
+                if (!item.listenerGender.isNullOrBlank() && item.listenerGender != "unknown") {
+                    obj.put("listenerGender", item.listenerGender)
+                }
             }
             if (!item.contextTag.isNullOrBlank()) {
                 obj.put("context", item.contextTag)
@@ -787,7 +791,7 @@ class GeminiTranslatorEngine(
         }
 
         val glossaryBlock = TranslationPromptHelper.formatGlossaryPromptBlock(glossary, items)
-        val disambiguationNote = if (targetLanguage == TargetLanguage.ARABIC) {
+        val disambiguationNote = if (targetLanguage == TargetLanguage.ARABIC && !isPureNotifyBatch) {
             BuiltInRpgGlossary.buildDisambiguationPromptNote(sourceFileName, items)
         } else ""
         val userPrompt = buildString {
@@ -798,6 +802,9 @@ class GeminiTranslatorEngine(
             if (disambiguationNote.isNotEmpty()) {
                 append(disambiguationNote)
                 append("\n\n")
+            }
+            if (isPureNotifyBatch) {
+                append("NOTE: This is an isolated Notify: toast notification (context = notify.356). Translate ONLY its own text cleanly with NO map/displayName words or surrounding dialogue context.\n\n")
             }
             if (!repairHint.isNullOrBlank()) {
                 append(repairHint)
@@ -1249,6 +1256,17 @@ Return ONLY the JSON array.
             var currentChars = 0
 
             for (entry in entries) {
+                // Keep Notify: toast commands (code 356) isolated so map displayName or scene
+                // dialogue in adjacent items never leaks into the notification translation.
+                if (entry.contextTag == "notify.356") {
+                    if (current.isNotEmpty()) {
+                        chunks.add(current)
+                        current = mutableListOf()
+                        currentChars = 0
+                    }
+                    chunks.add(listOf(entry))
+                    continue
+                }
                 val entryLen = entry.text.length
                 if (current.isNotEmpty() &&
                     (current.size >= safeMaxItems || currentChars + entryLen > safeMaxChars)

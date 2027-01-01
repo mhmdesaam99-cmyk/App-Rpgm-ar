@@ -58,6 +58,17 @@ object EscapeCodeMasker {
             """|\\n(?![dDtT]?<|\[\d+])"""
 
     private val CONTROL_CODE_REGEX = Regex(SEGMENT_CONTROL_CODE_PATTERN)
+    // Match Arabic letters only (exclude punctuation like ، ؛ ؟ so we never emit "\n[68] ،")
+    private val ACTOR_VAR_BEFORE_ARABIC_REGEX = Regex("""(\\[nN]\[\d+])([\u0621-\u064A\u0671-\u06D3])""")
+
+    /**
+     * Inserts a single space when `\n[x]` or `\N[x]` is immediately followed by an Arabic letter
+     * (e.g. `\n[68]قبل` -> `\n[68] قبل`). Leaves `\n<\n[68]>`, English text, and punctuation intact.
+     */
+    fun ensureSpaceAfterActorVarBeforeArabic(text: String): String {
+        if (text.isEmpty() || !text.contains(']')) return text
+        return ACTOR_VAR_BEFORE_ARABIC_REGEX.replace(text, "$1 $2")
+    }
 
     // Tolerates whitespace/casing artifacts that non-AI translators occasionally inject
     private val RESTORE_TOKEN_REGEX = Regex("""@\s*@\s*(\d+)\s*@\s*@""")
@@ -198,7 +209,7 @@ object EscapeCodeMasker {
 
     fun unmask(translated: String, tokens: List<String>): String {
         if (tokens.isEmpty() || translated.isEmpty()) return translated
-        return RESTORE_TOKEN_REGEX.replace(translated) { match ->
+        val restored = RESTORE_TOKEN_REGEX.replace(translated) { match ->
             val idx = match.groupValues[1].toIntOrNull()
             if (idx != null && idx in tokens.indices) {
                 tokens[idx]
@@ -206,6 +217,7 @@ object EscapeCodeMasker {
                 match.value
             }
         }
+        return ensureSpaceAfterActorVarBeforeArabic(restored)
     }
 
     /**
@@ -237,7 +249,7 @@ object EscapeCodeMasker {
         val allRestored = restoredIndices.size == tokens.size
         val hasLeftovers = hasUnrestoredSafeTokens(restored)
         return SafeUnmaskResult(
-            text = restored,
+            text = ensureSpaceAfterActorVarBeforeArabic(restored),
             allRestored = allRestored,
             hasLeftovers = hasLeftovers
         )
@@ -649,7 +661,7 @@ object EscapeCodeMasker {
         if (cursor < translatedBody.length) {
             sb.append(translatedBody, cursor, translatedBody.length)
         }
-        val restored = sb.toString()
+        val restored = ensureSpaceAfterActorVarBeforeArabic(sb.toString())
         val hasLeftovers = when (pattern) {
             com.example.data.HideTagInlinePattern.SAFE_QX -> hasUnrestoredSafeTokens(restored)
             com.example.data.HideTagInlinePattern.COMPACT_AT -> RESTORE_TOKEN_REGEX.containsMatchIn(restored)
@@ -674,7 +686,9 @@ object EscapeCodeMasker {
     ): SafeUnmaskResult {
         val bodyResult = unmaskBodyWithFilter(translated, masked, pattern)
         return bodyResult.copy(
-            text = masked.fixedPrefix + bodyResult.text + masked.fixedSuffix
+            text = ensureSpaceAfterActorVarBeforeArabic(
+                masked.fixedPrefix + bodyResult.text + masked.fixedSuffix
+            )
         )
     }
 
@@ -718,7 +732,7 @@ object EscapeCodeMasker {
             }
         }
         return SafeUnmaskResult(
-            text = restored,
+            text = ensureSpaceAfterActorVarBeforeArabic(restored),
             allRestored = restoredIndices.size == tokens.size,
             hasLeftovers = regex.containsMatchIn(restored)
         )
