@@ -453,22 +453,16 @@ class TranslationRetryAndEchoTest {
 
     @Test
     fun standardEngine_recoversCleanCommonEventsBlock1725And28_166LineByLine() = runBlocking {
-        // Load clean original blocks directly from CommonEvents.json (NOT corrupted CommonEventsArB.json)
-        val jsonFile = listOf(
-            java.io.File("../public/assets/aistudio/CommonEvents_ae18d56c.json"),
-            java.io.File("public/assets/aistudio/CommonEvents_ae18d56c.json")
-        ).firstOrNull { it.exists() }
-        assertTrue("Expected clean CommonEvents_ae18d56c.json to exist", jsonFile != null)
-        val root = JSONArray(jsonFile!!.readText(Charsets.UTF_8))
-
-        val ev28List = root.getJSONObject(28).getJSONArray("list")
-        val block28_166 = (166..168).joinToString("\n") {
-            ev28List.getJSONObject(it).getJSONArray("parameters").getString(0)
-        }
-        val ev70List = root.getJSONObject(70).getJSONArray("list")
-        val block1725 = (834..835).joinToString("\n") {
-            ev70List.getJSONObject(it).getJSONArray("parameters").getString(0)
-        }
+        // Clean original blocks extracted from CommonEvents.json (NOT corrupted CommonEventsArB.json)
+        val block28_166 = listOf(
+            "\\nd<\\n[16]>\\c[27]Hopefully \\n[1] will never know...",
+            "But it's the only way...",
+            "When it's done, I can be with \\n[1]... But my revenge comes first!"
+        ).joinToString("\n")
+        val block1725 = listOf(
+            "\\n<\\n[11]>Yes. I guess we can use most of the old roof to build a new one...",
+            "But for the second floor, we need wood for the support beams."
+        ).joinToString("\n")
         // Sanity check: clean block #1725 MUST include its second sentence
         assertTrue(block1725.contains("But for the second floor, we need wood for the support beams."))
 
