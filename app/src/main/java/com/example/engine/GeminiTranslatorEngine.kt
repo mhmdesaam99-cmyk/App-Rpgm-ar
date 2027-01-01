@@ -437,7 +437,7 @@ class GeminiTranslatorEngine(
             // Automated Escape Code Validation with automatic single-item repair retry
             if (validateEscapeCodes) {
                 for (entry in batch) {
-                    if (entry.id in keptOriginal) continue
+                    if (entry.id in keptOriginal || entry.id in safetyBlockedIds) continue
                     val currentText = translated[entry.id] ?: continue
                     val firstCheck = EscapeCodeValidator.validate(entry.text, currentText)
                     if (!firstCheck.isValid) {
@@ -502,7 +502,7 @@ class GeminiTranslatorEngine(
             // Targeted single-item retry for any plain lines returned untranslated in English
             if (targetLanguage == TargetLanguage.ARABIC) {
                 for (entry in batch) {
-                    if (entry.id in keptOriginal) continue
+                    if (entry.id in keptOriginal || entry.id in safetyBlockedIds) continue
                     val currentText = translated[entry.id] ?: continue
                     if (!PostCorrectionRules.isExactUntranslatedLatinEcho(entry.text, currentText)) continue
                     val echoHint = "CRITICAL: The previous output left this line untranslated in the source language. Translate it naturally and faithfully into Arabic while preserving all RPG Maker escape codes exactly."
@@ -1234,8 +1234,8 @@ Return ONLY the JSON array.
         private const val TAG = "GeminiTranslatorEngine"
         private const val MODELS_ENDPOINT =
             "https://generativelanguage.googleapis.com/v1beta/models"
-        const val BATCH_SIZE = 20
-        const val MAX_BATCH_CHARS = 3_500
+        const val BATCH_SIZE = 45
+        const val MAX_BATCH_CHARS = 8_000
         private const val MAX_429_RETRIES = 5
         private const val MAX_TRANSIENT_RETRIES = 3
         private const val BASE_BACKOFF_MS = 1_500L

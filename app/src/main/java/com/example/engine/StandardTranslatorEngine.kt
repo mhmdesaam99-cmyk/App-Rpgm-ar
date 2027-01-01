@@ -40,8 +40,18 @@ class StandardTranslatorEngine(
             inlinePattern = com.example.data.HideTagInlinePattern.COMPACT_AT
         )
     },
-    private val postCorrectionRulesProvider: () -> List<PostCorrectionRule> = { emptyList() }
+    private val postCorrectionRulesProvider: () -> List<PostCorrectionRule> = { emptyList() },
+    private val myMemoryEmailProvider: () -> String = { "" }
 ) : TranslatorApiEngine {
+
+    private val lingvaHttpClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .connectTimeout(LINGVA_CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .readTimeout(LINGVA_READ_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .writeTimeout(LINGVA_WRITE_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .callTimeout(LINGVA_CALL_TIMEOUT_SEC, TimeUnit.SECONDS)
+            .build()
+    }
 
     override val provider: AiProvider = AiProvider.STANDARD
     override val defaultModelChain: List<String> = DEFAULT_ENGINE_CHAIN
@@ -780,7 +790,7 @@ class StandardTranslatorEngine(
         targetLanguage: TargetLanguage,
         items: List<Pair<ExtractedEntry, EscapeCodeMasker.MaskedText>>
     ): Map<Int, String> = withContext(Dispatchers.IO) {
-        val token = getOrFetchBingAuthToken()
+        val (token, fetchedFresh) = getOrFetchBingAuthToken()
         val bingLang = mapBingTargetCode(targetLanguage.code)
         val url = BING_TRANSLATE_ENDPOINT.toHttpUrlOrNull()!!
             .newBuilder()
@@ -804,11 +814,11 @@ class StandardTranslatorEngine(
             .build()
 
         var (code, body, _) = TranslationPromptHelper.awaitCall(httpClient.newCall(request))
-        if (code == 401 || code == 403) {
-            // Token expired or rejected; refresh once
+        if ((code == 401 || code == 403) && !fetchedFresh) {
+            // Only retry once when an older cached token may have expired; never loop when a fresh token is blocked.
             cachedBingToken = null
             cachedBingTokenExpiryMs = 0L
-            val freshToken = getOrFetchBingAuthToken()
+            val (freshToken, _) = getOrFetchBingAuthToken()
             val retryReq = request.newBuilder()
                 .header("Authorization", "Bearer $freshToken")
                 .build()
@@ -817,20 +827,24 @@ class StandardTranslatorEngine(
             body = retryTriple.body
         }
         if (code !in 200..299) {
-            throw IOException("Microsoft/Bing HTTP $code")
+            if (code == 401 || code == 403) {
+                cachedBingToken = null
+                cachedBingTokenExpiryMs = 0L
+            }
+            throw IOException(formatBingHttpError("الترجمة", code))
         }
         val parsed = parseBingResponse(body)
-            ?: throw IOException("Microsoft/Bing: استجابة غير متوقعة")
+            ?: throw IOException("Microsoft Bing: استجابة غير متوقعة — سيتم التحويل تلقائياً إلى المحرك العامل (Google).")
         if (parsed.size != items.size) {
-            throw IOException("Microsoft/Bing: عدد النصوص المُرجعة غير مطابق (${parsed.size}/${items.size})")
+            throw IOException("Microsoft Bing: عدد النصوص المُرجعة غير مطابق (${parsed.size}/${items.size})")
         }
         items.mapIndexed { idx, (entry, _) -> entry.id to parsed[idx] }.toMap()
     }
 
-    private suspend fun getOrFetchBingAuthToken(): String {
+    private suspend fun getOrFetchBingAuthToken(): Pair<String, Boolean> {
         val existing = cachedBingToken
         if (!existing.isNullOrBlank() && System.currentTimeMillis() < cachedBingTokenExpiryMs) {
-            return existing
+            return existing to false
         }
         val request = Request.Builder()
             .url(BING_AUTH_ENDPOINT)
@@ -842,12 +856,22 @@ class StandardTranslatorEngine(
             .build()
         val (code, body, _) = TranslationPromptHelper.awaitCall(httpClient.newCall(request))
         val token = body.trim()
-        if (code !in 200..299 || token.isBlank() || token.startsWith("<") || token.startsWith("{")) {
-            throw IOException("تعذر الحصول على رمز Bing المؤقت (HTTP $code)")
+        if (code !in 200..299) {
+            throw IOException(formatBingHttpError("المصادقة", code))
+        }
+        if (token.isBlank() || token.startsWith("<") || token.startsWith("{")) {
+            throw IOException("Microsoft Bing (المصادقة): استجابة غير صالحة (HTTP $code) — قد يكون خادم المصادقة المجاني محظوراً مؤقتاً على الشبكة؛ سيتم التحويل تلقائياً إلى المحرك العامل (Google).")
         }
         cachedBingToken = token
         cachedBingTokenExpiryMs = System.currentTimeMillis() + BING_TOKEN_TTL_MS
-        return token
+        return token to true
+    }
+
+    internal fun formatBingHttpError(stage: String, code: Int): String = when (code) {
+        401, 403 -> "Microsoft Bing ($stage): تم رفض الوصول (HTTP $code) — قد يكون خادم المصادقة المجاني محظوراً مؤقتاً على الشبكة؛ سيتم التحويل تلقائياً إلى المحرك العامل (Google)."
+        429 -> "Microsoft Bing ($stage): تجاوز حد الطلبات (HTTP 429) — قد يكون الخادم مزدحماً مؤقتاً؛ سيتم التحويل تلقائياً إلى المحرك العامل (Google)."
+        503 -> "Microsoft Bing ($stage): الخدمة غير متاحة مؤقتاً (HTTP 503) — قد يكون الخادم محظوراً أو مزدحماً على الشبكة؛ سيتم التحويل تلقائياً إلى المحرك العامل (Google)."
+        else -> "Microsoft Bing ($stage): خطأ HTTP $code — سيتم التحويل تلقائياً إلى المحرك العامل (Google)."
     }
 
     internal suspend fun translateViaMyMemory(
@@ -856,31 +880,135 @@ class StandardTranslatorEngine(
     ): Map<Int, String> = withContext(Dispatchers.IO) {
         val map = linkedMapOf<Int, String>()
         val targetCode = mapMyMemoryTargetCode(targetLanguage.code)
-        for ((entry, masked) in items) {
-            if (masked.text.toByteArray(Charsets.UTF_8).size > MYMEMORY_MAX_BYTES) {
-                throw IOException("MyMemory: النص أطول من حد الطلب المجاني (500 بايت)")
+        val optionalEmail = myMemoryEmailProvider().trim().takeIf { it.isNotEmpty() && it.contains('@') }
+
+        // Pack short consecutive strings into UTF-8 byte-safe chunks (< 450 bytes) to reduce HTTP calls.
+        val chunks = packMyMemoryChunks(items)
+        var sentAnyRequest = false
+
+        for (chunk in chunks) {
+            if (chunk.size == 1) {
+                val (entry, masked) = chunk.first()
+                if (sentAnyRequest) delay(MYMEMORY_PER_REQUEST_DELAY_MS)
+                sentAnyRequest = true
+                map[entry.id] = myMemorySingleRequest(masked.text, targetCode, optionalEmail)
+                continue
             }
-            val sourceLang = if (looksMostlyAsciiEnglish(masked.text)) "en" else "autodetect"
-            val url = MYMEMORY_ENDPOINT.toHttpUrlOrNull()!!
-                .newBuilder()
-                .addQueryParameter("q", masked.text)
-                .addQueryParameter("langpair", "$sourceLang|$targetCode")
-                .build()
-            val request = Request.Builder()
-                .url(url)
-                .addHeader("User-Agent", DEFAULT_USER_AGENT)
-                .addHeader("Accept", "application/json")
-                .get()
-                .build()
-            val (code, body, _) = TranslationPromptHelper.awaitCall(httpClient.newCall(request))
-            if (code !in 200..299) {
-                throw IOException("MyMemory HTTP $code")
+
+            val combined = buildString {
+                chunk.forEachIndexed { idx, (_, masked) ->
+                    if (idx > 0) append('\n').append(BATCH_DELIMITER_PREFIX).append(idx).append(BATCH_DELIMITER_SUFFIX).append('\n')
+                    append(masked.text)
+                }
             }
-            val text = parseMyMemoryResponse(body)
-                ?: throw IOException("MyMemory: تجاوز الحصة اليومية أو استجابة فارغة")
-            map[entry.id] = text
+            if (sentAnyRequest) delay(MYMEMORY_PER_REQUEST_DELAY_MS)
+            sentAnyRequest = true
+            val combinedOut = myMemorySingleRequest(combined, targetCode, optionalEmail)
+            val split = splitDelimitedBatch(combinedOut, chunk.size)
+            if (split != null) {
+                chunk.forEachIndexed { idx, (entry, _) ->
+                    map[entry.id] = split[idx].trim()
+                }
+            } else {
+                // Fall back to paced single-line requests only for this chunk if delimiters got altered.
+                for ((entry, masked) in chunk) {
+                    delay(MYMEMORY_PER_REQUEST_DELAY_MS)
+                    map[entry.id] = myMemorySingleRequest(masked.text, targetCode, optionalEmail)
+                }
+            }
         }
         map
+    }
+
+    internal fun packMyMemoryChunks(
+        items: List<Pair<ExtractedEntry, EscapeCodeMasker.MaskedText>>,
+        maxBytes: Int = MYMEMORY_CHUNK_MAX_BYTES
+    ): List<List<Pair<ExtractedEntry, EscapeCodeMasker.MaskedText>>> {
+        val chunks = mutableListOf<List<Pair<ExtractedEntry, EscapeCodeMasker.MaskedText>>>()
+        var current = mutableListOf<Pair<ExtractedEntry, EscapeCodeMasker.MaskedText>>()
+        var currentBytes = 0
+
+        for (pair in items) {
+            val textBytes = pair.second.text.toByteArray(Charsets.UTF_8).size
+            if (textBytes > MYMEMORY_MAX_BYTES) {
+                throw IOException("MyMemory: النص أطول من حد الطلب المجاني (500 بايت)")
+            }
+            val delimiterBytes = if (current.isEmpty()) 0 else {
+                "\n$BATCH_DELIMITER_PREFIX${current.size}$BATCH_DELIMITER_SUFFIX\n".toByteArray(Charsets.UTF_8).size
+            }
+            if (current.isNotEmpty() && (textBytes > maxBytes || currentBytes + delimiterBytes + textBytes > maxBytes)) {
+                chunks.add(current)
+                current = mutableListOf()
+                currentBytes = 0
+            }
+            val addDelim = if (current.isEmpty()) 0 else delimiterBytes
+            current.add(pair)
+            currentBytes += addDelim + textBytes
+            if (textBytes >= maxBytes) {
+                chunks.add(current)
+                current = mutableListOf()
+                currentBytes = 0
+            }
+        }
+        if (current.isNotEmpty()) {
+            chunks.add(current)
+        }
+        return chunks
+    }
+
+    private suspend fun myMemorySingleRequest(
+        text: String,
+        targetCode: String,
+        optionalEmail: String?
+    ): String {
+        if (text.toByteArray(Charsets.UTF_8).size > MYMEMORY_MAX_BYTES) {
+            throw IOException("MyMemory: النص أطول من حد الطلب المجاني (500 بايت)")
+        }
+        val sourceLang = if (detectGoogleSourceLang(text) == "en") "en" else "autodetect"
+        val urlBuilder = MYMEMORY_ENDPOINT.toHttpUrlOrNull()!!
+            .newBuilder()
+            .addQueryParameter("q", text)
+            .addQueryParameter("langpair", "$sourceLang|$targetCode")
+        if (optionalEmail != null) {
+            urlBuilder.addQueryParameter("de", optionalEmail)
+        }
+        val request = Request.Builder()
+            .url(urlBuilder.build())
+            .addHeader("User-Agent", DEFAULT_USER_AGENT)
+            .addHeader("Accept", "application/json")
+            .get()
+            .build()
+        val (code, body, _) = TranslationPromptHelper.awaitCall(httpClient.newCall(request))
+        val quotaError = detectMyMemoryQuotaOrError(code, body)
+        if (quotaError != null) {
+            throw IOException(quotaError)
+        }
+        if (code !in 200..299) {
+            throw IOException("MyMemory HTTP $code")
+        }
+        return parseMyMemoryResponse(body)
+            ?: throw IOException("MyMemory: استجابة فارغة أو غير متوقعة")
+    }
+
+    internal fun detectMyMemoryQuotaOrError(httpCode: Int, body: String): String? {
+        if (httpCode == 429) {
+            return "استُهلكت حصة MyMemory اليومية لعنوان IP الشبكة (HTTP 429). استخدم Google Translate أو حاول لاحقاً."
+        }
+        val lower = body.lowercase()
+        val hasQuotaWarning = lower.contains("mymemory warning") ||
+            lower.contains("quota finished") ||
+            lower.contains("you used all available free translations") ||
+            lower.contains("daily limit")
+        val hasLengthWarning = lower.contains("query length limit exceeded")
+        val jsonStatus = runCatching { JSONObject(body).optInt("responseStatus", 200) }.getOrDefault(200)
+        return when {
+            hasLengthWarning -> "MyMemory: النص أطول من حد الطلب المجاني (500 بايت)."
+            jsonStatus == 429 || hasQuotaWarning ->
+                "استُهلكت حصة MyMemory اليومية لعنوان IP الشبكة (حد الاستخدام المجاني). استخدم Google Translate أو حاول لاحقاً."
+            jsonStatus >= 400 ->
+                "MyMemory: خطأ من الخادم (HTTP $jsonStatus)."
+            else -> null
+        }
     }
 
     internal suspend fun translateViaLingva(
@@ -889,24 +1017,29 @@ class StandardTranslatorEngine(
     ): Map<Int, String> = withContext(Dispatchers.IO) {
         val map = linkedMapOf<Int, String>()
         val targetCode = mapGoogleTargetCode(targetLanguage.code)
+        var sentAnyRequest = false
         for ((entry, masked) in items) {
             if (masked.text.length > LINGVA_MAX_CHARS) {
                 throw IOException("Lingva: النص أطول من حد الرابط المدعوم")
             }
+            if (sentAnyRequest) delay(LINGVA_PER_REQUEST_DELAY_MS)
+            sentAnyRequest = true
+
+            val sourceLang = detectGoogleSourceLang(masked.text)
             val sanitized = masked.text.replace("/", "／")
             val encoded = URLEncoder.encode(sanitized, "UTF-8").replace("+", "%20")
             var translatedLine: String? = null
             var lastMirrorError: IOException? = null
             for (mirror in LINGVA_MIRRORS) {
                 try {
-                    val url = "$mirror/auto/$targetCode/$encoded"
+                    val url = "$mirror/$sourceLang/$targetCode/$encoded"
                     val request = Request.Builder()
                         .url(url)
                         .addHeader("User-Agent", DEFAULT_USER_AGENT)
                         .addHeader("Accept", "application/json")
                         .get()
                         .build()
-                    val (code, body, _) = TranslationPromptHelper.awaitCall(httpClient.newCall(request))
+                    val (code, body, _) = TranslationPromptHelper.awaitCall(lingvaHttpClient.newCall(request))
                     if (code !in 200..299) {
                         lastMirrorError = IOException("Lingva HTTP $code ($mirror)")
                         continue
@@ -1087,14 +1220,21 @@ class StandardTranslatorEngine(
         private const val BING_TRANSLATE_ENDPOINT = "https://api-edge.cognitive.microsofttranslator.com/translate"
         private const val MYMEMORY_ENDPOINT = "https://api.mymemory.translated.net/get"
         private val LINGVA_MIRRORS = listOf(
-            "https://lingva.ml/api/v1",
             "https://translate.plausibility.cloud/api/v1",
-            "https://lingva.lunar.icu/api/v1"
+            "https://lingva.lunar.icu/api/v1",
+            "https://lingva.ml/api/v1"
         )
 
         private const val GOOGLE_BATCH_MAX_CHARS = 3_800
         private const val GOOGLE_PER_LINE_PACE_MS = 120L
         private const val MYMEMORY_MAX_BYTES = 480
+        private const val MYMEMORY_CHUNK_MAX_BYTES = 450
+        private const val MYMEMORY_PER_REQUEST_DELAY_MS = 400L
+        private const val LINGVA_PER_REQUEST_DELAY_MS = 250L
+        private const val LINGVA_CONNECT_TIMEOUT_SEC = 5L
+        private const val LINGVA_READ_TIMEOUT_SEC = 8L
+        private const val LINGVA_WRITE_TIMEOUT_SEC = 6L
+        private const val LINGVA_CALL_TIMEOUT_SEC = 10L
         private const val LINGVA_MAX_CHARS = 900
         private const val BING_TOKEN_TTL_MS = 8 * 60 * 1000L
         private const val BATCH_DELIMITER_PREFIX = "~~~RG"
