@@ -71,6 +71,7 @@ internal object TranslationPromptHelper {
     val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
     fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+        .retryOnConnectionFailure(true)
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)

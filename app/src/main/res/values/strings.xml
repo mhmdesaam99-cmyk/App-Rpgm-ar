@@ -99,7 +99,7 @@
     <string name="auto_download_pick_cta">اختيار مجلد الحفظ</string>
     <string name="keep_awake_label">العمل في الخلفية (عند إطفاء الشاشة)</string>
     <string name="battery_opt_exempt_hint">لا توجد قيود على البطارية — يعمل بثبات أثناء النوم</string>
-    <string name="battery_opt_restricted_hint">البطارية قد توقف التطبيق عند إطفاء الشاشة — اضغط لاستثناء التطبيق من توفير الطاقة</string>
+    <string name="battery_opt_restricted_hint">البطارية قد توقف الترجمة عند الخروج — اضغط لفتح معلومات التطبيق ثم اختر «البطارية» ← «غير مقيد»</string>
     <string name="battery_opt_settings_unavailable">تعذر فتح إعدادات البطارية تلقائياً؛ افتح معلومات التطبيق واختر «غير مقيد».</string>
     <string name="action_start_translation">بدء التعريب التلقائي</string>
     <string name="action_resume_translation">استئناف التعريب</string>
@@ -200,6 +200,8 @@
     <string name="notif_title_translating">جاري التعريب (%1$d / %2$d)</string>
     <string name="notif_title_starting">جاري تحضير التعريب…</string>
     <string name="notif_body_file">%1$s • %2$d / %3$d</string>
+    <string name="notif_title_waiting_network">بانتظار عودة الاتصال…</string>
+    <string name="notif_body_waiting_network">%1$s • إعادة المحاولة خلال %2$dث</string>
     <string name="notif_action_pause">إيقاف مؤقت</string>
 
     <!-- Model Selection & Batch Delay -->

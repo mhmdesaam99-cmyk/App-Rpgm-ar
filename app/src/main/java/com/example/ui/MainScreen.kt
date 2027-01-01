@@ -574,14 +574,14 @@ fun MainScreen(viewModel: TranslatorViewModel) {
                                                 onRequestBatterySettings = {
                                                     val opened = runCatching {
                                                         context.startActivity(
-                                                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                                                        )
-                                                    }.isSuccess || runCatching {
-                                                        context.startActivity(
                                                             Intent(
                                                                 Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                                                                 Uri.fromParts("package", context.packageName, null)
                                                             )
+                                                        )
+                                                    }.isSuccess || runCatching {
+                                                        context.startActivity(
+                                                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
                                                         )
                                                     }.isSuccess
                                                     if (!opened) {

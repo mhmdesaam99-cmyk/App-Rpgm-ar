@@ -327,7 +327,7 @@ class StandardTranslatorEngine(
                     "تعذر الاتصال بمحرك ${displayLabelFor(engineId)}: $reason"
                 )
                 if (idx < engineChain.lastIndex) {
-                    delay(350L)
+                    delay(FAILOVER_DELAY_MS)
                 }
             }
         }
@@ -354,6 +354,12 @@ class StandardTranslatorEngine(
     ): String? {
         val segments = EscapeCodeMasker.splitAroundControlCodes(sourceText)
         if (segments.isEmpty()) return null
+        val translatableSegmentCount = segments.count {
+            it is EscapeCodeMasker.Segment.Text && it.value.any(Char::isLetter)
+        }
+        if (translatableSegmentCount == 0 || translatableSegmentCount > MAX_SEGMENTED_RECOVERY_PARTS) {
+            return null
+        }
 
         val glossaryLookup = glossary.mapNotNull { entry ->
             val key = entry.originalName.ifBlank { entry.key }.trim().lowercase()
@@ -881,12 +887,15 @@ class StandardTranslatorEngine(
         private const val BING_TOKEN_TTL_MS = 8 * 60 * 1000L
         private const val BATCH_DELIMITER_PREFIX = "~~~RG"
         private const val BATCH_DELIMITER_SUFFIX = "~~~"
+        private const val FAILOVER_DELAY_MS = 1_000L
+        private const val MAX_SEGMENTED_RECOVERY_PARTS = 8
         private const val DEFAULT_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
         fun defaultStandardHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(20, TimeUnit.SECONDS)
             .build()
 

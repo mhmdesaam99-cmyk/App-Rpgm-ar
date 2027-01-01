@@ -8,6 +8,10 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -41,8 +45,17 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
+import kotlin.coroutines.resume
 
 /**
  * Android Foreground Service (type = dataSync) running the automatic localization pipeline:
@@ -56,6 +69,7 @@ class TranslationForegroundService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var activeJob: Job? = null
+    private var wakeHeartbeatJob: Job? = null
     private lateinit var notificationManager: NotificationManager
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -77,16 +91,24 @@ class TranslationForegroundService : Service() {
                 val targetPath = intent.getStringExtra(EXTRA_FILE_PATH)
                 promoteToForeground(buildStartingNotification())
                 startTranslationLoop(retryTargetPath = targetPath)
-                return START_NOT_STICKY
+                return START_REDELIVER_INTENT
             }
 
             ACTION_START_ALL, null -> {
                 promoteToForeground(buildStartingNotification())
                 startTranslationLoop(retryTargetPath = null)
-                return START_NOT_STICKY
+                return START_REDELIVER_INTENT
             }
         }
         return START_NOT_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep running in the foreground when the user leaves or swipes the app from Recents.
+        if (activeJob?.isActive == true) {
+            Log.i(TAG, "Task removed while translation is active; keeping foreground service alive.")
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
@@ -99,6 +121,7 @@ class TranslationForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        stopWakeHeartbeat()
         activeJob?.cancel()
         serviceScope.cancel()
         releaseBackgroundLocks()
@@ -117,6 +140,7 @@ class TranslationForegroundService : Service() {
     }
 
     private fun handlePauseAndStop() {
+        stopWakeHeartbeat()
         activeJob?.cancel()
         activeJob = null
         releaseBackgroundLocks()
@@ -172,16 +196,27 @@ class TranslationForegroundService : Service() {
             AppRuntime.appendLog(
                 LogLevel.INFO,
                 "الخلفية",
-                "تم تفعيل منع السكون (WakeLock${if (provider != AiProvider.LOCAL) " + Wi-Fi" else ""}) لاستمرار الترجمة عند إطفاء الشاشة."
+                "تم تفعيل منع السكون (WakeLock) وإعادة المحاولة التلقائية لاستمرار الترجمة في الخلفية."
             )
         } else {
             releaseBackgroundLocks()
         }
+        startWakeHeartbeat(apiKeyStore, needWifi = provider != AiProvider.LOCAL)
 
         activeJob = serviceScope.launch {
             try {
                 // 1. Model discovery (respects manual dropdown selection when autoMode is OFF)
-                val rankedResult = engine.fetchRankedModels(apiKey)
+                val rankedResult = withTransientNetworkRetry(
+                    label = provider.shortBadge,
+                    allowRetry = provider != AiProvider.LOCAL && provider != AiProvider.LOCAL_AI,
+                    onWaiting = { waitSec ->
+                        AppRuntime.updateSnapshot { it.copy(rateLimitWaitSeconds = waitSec) }
+                        updateWaitingNetworkNotification(provider.displayName, waitSec)
+                    }
+                ) {
+                    engine.fetchRankedModels(apiKey)
+                }
+                AppRuntime.updateSnapshot { it.copy(rateLimitWaitSeconds = null) }
                 val discoveredChain = (rankedResult.models + engine.defaultModelChain).distinct()
                 val autoMode = apiKeyStore.isAutoModelEnabled(provider)
                 val primaryModel = when {
@@ -267,13 +302,23 @@ class TranslationForegroundService : Service() {
                         }
                         if (!scanPayload.isEmpty()) {
                             try {
-                                glossary = engine.generateAutoGlossary(
-                                    apiKey = apiKey,
-                                    targetLanguage = targetLanguage,
-                                    scanPayload = scanPayload,
-                                    modelChain = listOf(activeModelId) + fallbackModels,
-                                    onLog = { lvl, msg -> AppRuntime.appendLog(lvl, "القاموس التلقائي", msg) }
-                                )
+                                glossary = withTransientNetworkRetry(
+                                    label = "القاموس التلقائي",
+                                    allowRetry = true,
+                                    onWaiting = { waitSec ->
+                                        AppRuntime.updateSnapshot { it.copy(rateLimitWaitSeconds = waitSec) }
+                                        updateWaitingNetworkNotification("القاموس التلقائي", waitSec)
+                                    }
+                                ) {
+                                    engine.generateAutoGlossary(
+                                        apiKey = apiKey,
+                                        targetLanguage = targetLanguage,
+                                        scanPayload = scanPayload,
+                                        modelChain = listOf(activeModelId) + fallbackModels,
+                                        onLog = { lvl, msg -> AppRuntime.appendLog(lvl, "القاموس التلقائي", msg) }
+                                    )
+                                }
+                                AppRuntime.updateSnapshot { it.copy(rateLimitWaitSeconds = null) }
                                 if (glossary.isNotEmpty()) {
                                     repository.saveGlossary(glossary)
                                     AppRuntime.emitMessage(getString(R.string.glossary_built_toast_fmt, glossary.size))
@@ -378,6 +423,7 @@ class TranslationForegroundService : Service() {
             } catch (e: CancellationException) {
                 throw e
             } finally {
+                stopWakeHeartbeat()
                 releaseBackgroundLocks()
                 AppRuntime.updateSnapshot {
                     it.copy(
@@ -398,6 +444,25 @@ class TranslationForegroundService : Service() {
         }
     }
 
+    private fun startWakeHeartbeat(apiKeyStore: SecureApiKeyStore, needWifi: Boolean) {
+        stopWakeHeartbeat()
+        wakeHeartbeatJob = serviceScope.launch {
+            while (isActive) {
+                delay(WAKE_LOCK_RENEW_INTERVAL_MS)
+                if (apiKeyStore.isKeepAwakeInBackground()) {
+                    acquireOrRenewBackgroundLocks(needWifi = needWifi)
+                } else {
+                    releaseBackgroundLocks()
+                }
+            }
+        }
+    }
+
+    private fun stopWakeHeartbeat() {
+        wakeHeartbeatJob?.cancel()
+        wakeHeartbeatJob = null
+    }
+
     private fun acquireOrRenewBackgroundLocks(needWifi: Boolean) {
         runCatching {
             val pm = applicationContext.getSystemService(PowerManager::class.java)
@@ -405,23 +470,21 @@ class TranslationForegroundService : Service() {
                 PowerManager.PARTIAL_WAKE_LOCK,
                 "$packageName:TranslationWakeLock"
             )?.apply { setReferenceCounted(false) }?.also { wakeLock = it }
-            // Renewable bounded timeout so translation runs all night while preventing leaks on crash.
+            // Renewable bounded timeout so translation keeps running reliably without leaking on crash.
             wl?.acquire(WAKE_LOCK_TIMEOUT_MS)
         }.onFailure {
             Log.w(TAG, "Unable to acquire WakeLock", it)
         }
 
-        if (needWifi) {
+        // Note: On Android 10+ (API 29+), WIFI_MODE_FULL_LOW_LATENCY is automatically disabled
+        // whenever the app leaves the foreground or the screen turns off, and holding it triggers
+        // aggressive OEM background-drain killers. Only acquire the legacy lock below API 29.
+        if (needWifi && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             runCatching {
                 val wm = applicationContext.getSystemService(WifiManager::class.java)
-                val wifiMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                } else {
-                    @Suppress("DEPRECATION")
-                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
-                }
+                @Suppress("DEPRECATION")
                 val wfl = wifiLock ?: wm?.createWifiLock(
-                    wifiMode,
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF,
                     "$packageName:TranslationWifiLock"
                 )?.apply { setReferenceCounted(false) }?.also { wifiLock = it }
                 if (wfl != null && !wfl.isHeld) {
@@ -447,6 +510,89 @@ class TranslationForegroundService : Service() {
             Log.w(TAG, "Error releasing WifiLock", it)
         }
         wifiLock = null
+    }
+
+    private suspend fun <T> withTransientNetworkRetry(
+        label: String,
+        allowRetry: Boolean,
+        onWaiting: (Long) -> Unit,
+        block: suspend () -> T
+    ): T {
+        var attempt = 0
+        while (true) {
+            try {
+                return block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (!allowRetry || !isTransientNetworkOrServerError(e) || attempt >= MAX_CONSECUTIVE_TRANSIENT_RETRIES) {
+                    throw e
+                }
+                val backoffMs = transientBackoffMs(attempt)
+                val waitSec = ((backoffMs + 999L) / 1000L).coerceAtLeast(1L)
+                attempt++
+                val offline = !isNetworkConnected()
+                val statusMsg = if (offline) {
+                    "انقطع الاتصال بالإنترنت — بانتظار عودة الشبكة لإكمال الترجمة تلقائياً (محاولة $attempt/$MAX_CONSECUTIVE_TRANSIENT_RETRIES)."
+                } else {
+                    "تعثر مؤقت في الشبكة أثناء الخلفية — إعادة المحاولة خلال ${waitSec}ث ($attempt/$MAX_CONSECUTIVE_TRANSIENT_RETRIES)."
+                }
+                AppRuntime.appendLog(LogLevel.WARN, label, statusMsg)
+                onWaiting(waitSec)
+                if (offline) {
+                    waitForNetworkAvailable(backoffMs.coerceAtLeast(OFFLINE_WAIT_SLICE_MS))
+                } else {
+                    delay(backoffMs)
+                }
+            }
+        }
+    }
+
+    private fun isNetworkConnected(): Boolean = runCatching {
+        val cm = applicationContext.getSystemService(ConnectivityManager::class.java) ?: return true
+        val activeNetwork = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(activeNetwork) ?: return false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }.getOrDefault(true)
+
+    private suspend fun waitForNetworkAvailable(maxWaitMs: Long) {
+        val cm = runCatching {
+            applicationContext.getSystemService(ConnectivityManager::class.java)
+        }.getOrNull()
+        if (cm == null) {
+            delay(maxWaitMs)
+            return
+        }
+        withTimeoutOrNull(maxWaitMs) {
+            suspendCancellableCoroutine<Unit> { cont ->
+                val callback = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        if (cont.isActive) cont.resume(Unit)
+                    }
+                }
+                val registered = runCatching {
+                    val req = NetworkRequest.Builder()
+                        .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                        .build()
+                    cm.registerNetworkCallback(req, callback)
+                    true
+                }.getOrDefault(false)
+                if (!registered) {
+                    cont.resume(Unit)
+                    return@suspendCancellableCoroutine
+                }
+                cont.invokeOnCancellation {
+                    runCatching { cm.unregisterNetworkCallback(callback) }
+                }
+                // Re-check immediately after registration to avoid missing an already-restored link.
+                if (isNetworkConnected() && cont.isActive) {
+                    runCatching { cm.unregisterNetworkCallback(callback) }
+                    cont.resume(Unit)
+                }
+            }
+        }
+        // Small settle delay so DNS/TLS is ready right after the interface comes back up.
+        delay(NETWORK_SETTLE_DELAY_MS)
     }
 
     private suspend fun processSingleFile(
@@ -763,27 +909,36 @@ class TranslationForegroundService : Service() {
                         keptOriginalIds = emptySet()
                     )
                 } else {
-                    engine.translateBatchWithFallback(
-                        apiKey = apiKey,
-                        targetLanguage = targetLanguage,
-                        batch = outboundBatch,
-                        modelId = currentModel,
-                        fallbackModels = fallbackModels.filter { it != currentModel },
-                        glossary = outboundGlossary,
-                        validateEscapeCodes = !maskExternally,
-                        onSplittingStatus = { splitting ->
-                            AppRuntime.updateSnapshot { it.copy(isSplittingFallback = splitting) }
-                        },
-                        onRateLimitWaitSeconds = { waitSec ->
+                    withTransientNetworkRetry(
+                        label = entity.fileName,
+                        allowRetry = provider != AiProvider.LOCAL && provider != AiProvider.LOCAL_AI,
+                        onWaiting = { waitSec ->
                             AppRuntime.updateSnapshot { it.copy(rateLimitWaitSeconds = waitSec) }
-                            AppRuntime.emitMessage(getString(R.string.rate_limit_retrying_fmt, waitSec))
-                        },
-                        onModelSwitched = { nextModel ->
-                            currentModel = nextModel
-                            onModelSwitched(nextModel)
-                        },
-                        onLog = { lvl, msg -> AppRuntime.appendLog(lvl, entity.fileName, msg) }
-                    )
+                            updateWaitingNetworkNotification(entity.fileName, waitSec)
+                        }
+                    ) {
+                        engine.translateBatchWithFallback(
+                            apiKey = apiKey,
+                            targetLanguage = targetLanguage,
+                            batch = outboundBatch,
+                            modelId = currentModel,
+                            fallbackModels = fallbackModels.filter { it != currentModel },
+                            glossary = outboundGlossary,
+                            validateEscapeCodes = !maskExternally,
+                            onSplittingStatus = { splitting ->
+                                AppRuntime.updateSnapshot { it.copy(isSplittingFallback = splitting) }
+                            },
+                            onRateLimitWaitSeconds = { waitSec ->
+                                AppRuntime.updateSnapshot { it.copy(rateLimitWaitSeconds = waitSec) }
+                                AppRuntime.emitMessage(getString(R.string.rate_limit_retrying_fmt, waitSec))
+                            },
+                            onModelSwitched = { nextModel ->
+                                currentModel = nextModel
+                                onModelSwitched(nextModel)
+                            },
+                            onLog = { lvl, msg -> AppRuntime.appendLog(lvl, entity.fileName, msg) }
+                        )
+                    }
                 }
                 AppRuntime.updateSnapshot { it.copy(rateLimitWaitSeconds = null) }
 
@@ -1110,7 +1265,11 @@ class TranslationForegroundService : Service() {
         } else {
             0
         }
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType)
+        runCatching {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType)
+        }.onFailure {
+            Log.e(TAG, "Unable to promote TranslationForegroundService to foreground", it)
+        }
     }
 
     private fun ensureNotificationChannel() {
@@ -1146,7 +1305,24 @@ class TranslationForegroundService : Service() {
             .setContentText(getString(R.string.notif_body_file, fileName, doneEntries, totalEntries))
             .setProgress(totalEntries.coerceAtLeast(1), doneEntries.coerceAtMost(totalEntries.coerceAtLeast(1)), false)
             .build()
-        notificationManager.notify(NOTIFICATION_ID, notification)
+        runCatching {
+            notificationManager.notify(NOTIFICATION_ID, notification)
+        }.onFailure {
+            Log.w(TAG, "Failed updating progress notification", it)
+        }
+    }
+
+    private fun updateWaitingNetworkNotification(fileName: String, waitSec: Long) {
+        val notification = baseNotificationBuilder()
+            .setContentTitle(getString(R.string.notif_title_waiting_network))
+            .setContentText(getString(R.string.notif_body_waiting_network, fileName, waitSec))
+            .setProgress(0, 0, true)
+            .build()
+        runCatching {
+            notificationManager.notify(NOTIFICATION_ID, notification)
+        }.onFailure {
+            Log.w(TAG, "Failed updating waiting-network notification", it)
+        }
     }
 
     private fun baseNotificationBuilder(): NotificationCompat.Builder {
@@ -1175,6 +1351,9 @@ class TranslationForegroundService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setSilent(true)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(openPending)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .addAction(
@@ -1188,12 +1367,66 @@ class TranslationForegroundService : Service() {
         private const val TAG = "TranslationFgService"
         private const val CHANNEL_ID = "rpgm_translation_progress"
         private const val NOTIFICATION_ID = 4010
-        private const val WAKE_LOCK_TIMEOUT_MS = 20L * 60L * 1000L // 20 min, renewed per file
+        private const val WAKE_LOCK_TIMEOUT_MS = 20L * 60L * 1000L // 20 min, renewed by heartbeat
+        private const val WAKE_LOCK_RENEW_INTERVAL_MS = 5L * 60L * 1000L // renew every 5 min
+        private const val MAX_CONSECUTIVE_TRANSIENT_RETRIES = 12
+        private const val OFFLINE_WAIT_SLICE_MS = 20_000L
+        private const val NETWORK_SETTLE_DELAY_MS = 1_500L
 
         const val ACTION_START_ALL = "com.example.action.START_TRANSLATION"
         const val ACTION_RETRY_SINGLE = "com.example.action.RETRY_SINGLE_FILE"
         const val ACTION_PAUSE = "com.example.action.PAUSE_TRANSLATION"
         const val EXTRA_FILE_PATH = "extra_file_path"
+
+        internal fun transientBackoffMs(attempt: Int): Long = when {
+            attempt <= 0 -> 5_000L
+            attempt == 1 -> 10_000L
+            attempt == 2 -> 20_000L
+            attempt == 3 -> 30_000L
+            attempt == 4 -> 45_000L
+            else -> 60_000L
+        }
+
+        internal fun isTransientNetworkOrServerError(error: Throwable): Boolean {
+            var current: Throwable? = error
+            var depth = 0
+            while (current != null && depth < 6) {
+                when (current) {
+                    is UnknownHostException,
+                    is SocketTimeoutException,
+                    is ConnectException,
+                    is SSLException,
+                    is IOException -> {
+                        val msg = current.message.orEmpty().lowercase()
+                        if (!isPermanentConfigErrorMessage(msg)) return true
+                    }
+                }
+                val msg = current.message.orEmpty().lowercase()
+                if (isPermanentConfigErrorMessage(msg)) return false
+                if (TRANSIENT_ERROR_MARKERS.any { msg.contains(it) }) return true
+                current = current.cause
+                depth++
+            }
+            return false
+        }
+
+        private fun isPermanentConfigErrorMessage(lowerMsg: String): Boolean =
+            PERMANENT_ERROR_MARKERS.any { lowerMsg.contains(it) }
+
+        private val PERMANENT_ERROR_MARKERS = listOf(
+            "http 400", "http 401", "http 403", "http 404",
+            "api key", "مفتاح", "غير صحيح", "غير صالح", "غير موجود",
+            "gguf", "llama.cpp", "غير مهيأ", "غير محمّل"
+        )
+
+        private val TRANSIENT_ERROR_MARKERS = listOf(
+            "تعذر الاتصال", "انتهت مهلة", "تجاوز حد الطلبات", "تجاوز مؤقت للطلبات",
+            "ازدحام مؤقت", "فشل الاتصال", "خطأ شبكة مؤقت",
+            "http 429", "http 500", "http 502", "http 503", "http 504",
+            "failed to connect", "unable to resolve host", "timeout", "timed out",
+            "connection reset", "connection aborted", "broken pipe", "network is unreachable",
+            "software caused connection abort", "unexpected end of stream"
+        )
 
         fun startAll(context: Context) {
             val intent = Intent(context, TranslationForegroundService::class.java).apply {
