@@ -84,7 +84,8 @@ class StandardTranslatorEngine(
         onSplittingStatus: (Boolean) -> Unit,
         onRateLimitWaitSeconds: (Long) -> Unit,
         onModelSwitched: (String) -> Unit,
-        onLog: (LogLevel, String) -> Unit
+        onLog: (LogLevel, String) -> Unit,
+        sourceFileName: String?
     ): BatchTranslationResult {
         if (batch.isEmpty()) return BatchTranslationResult(emptyMap(), emptySet())
 
@@ -100,7 +101,32 @@ class StandardTranslatorEngine(
         } else {
             emptyList()
         }
-        val maskedItems = batch.map {
+        val translated = linkedMapOf<Int, String>()
+        val keptOriginal = linkedSetOf<Int>()
+        val escapeMismatchIds = linkedSetOf<Int>()
+        val entriesForMt = mutableListOf<ExtractedEntry>()
+        for (entry in batch) {
+            if (targetLanguage == TargetLanguage.ARABIC &&
+                BuiltInRpgGlossary.isSystemOrUiContext(sourceFileName, entry.contextTag)
+            ) {
+                val uiHit = BuiltInRpgGlossary.translateExactPhrase(
+                    input = entry.text,
+                    mergedGlossary = glossary,
+                    localizePunctuation = true,
+                    fileName = sourceFileName,
+                    contextTag = entry.contextTag
+                )
+                if (uiHit != null && (!validateEscapeCodes || EscapeCodeValidator.validate(entry.text, uiHit).isValid)) {
+                    translated[entry.id] = finalizeTranslatedText(uiHit, targetLanguage, postRules)
+                    continue
+                }
+            }
+            entriesForMt.add(entry)
+        }
+        if (entriesForMt.isEmpty()) {
+            return BatchTranslationResult(translated, keptOriginal)
+        }
+        val maskedItems = entriesForMt.map {
             it to EscapeCodeMasker.maskWithFilterAndGlossary(it.text, activeFilter, glossary)
         }
         val outboundItems = maskedItems
@@ -108,9 +134,6 @@ class StandardTranslatorEngine(
             .map { (entry, masked) ->
                 entry to masked.copy(text = PostCorrectionRules.prepareEllipsisForMt(masked.text))
             }
-        val translated = linkedMapOf<Int, String>()
-        val keptOriginal = linkedSetOf<Int>()
-        val escapeMismatchIds = linkedSetOf<Int>()
         var lastError: Exception? = null
 
         if (outboundItems.isEmpty()) {

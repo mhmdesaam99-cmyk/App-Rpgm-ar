@@ -221,7 +221,8 @@ class LocalTranslatorEngine(
         onSplittingStatus: (Boolean) -> Unit,
         onRateLimitWaitSeconds: (Long) -> Unit,
         onModelSwitched: (String) -> Unit,
-        onLog: (LogLevel, String) -> Unit
+        onLog: (LogLevel, String) -> Unit,
+        sourceFileName: String?
     ): BatchTranslationResult {
         if (batch.isEmpty()) return BatchTranslationResult(emptyMap(), emptySet())
 
@@ -242,7 +243,8 @@ class LocalTranslatorEngine(
                 batch = batch,
                 mergedGlossary = mergedGlossary,
                 validateEscapeCodes = validateEscapeCodes,
-                onLog = onLog
+                onLog = onLog,
+                sourceFileName = sourceFileName
             )
         }
 
@@ -313,10 +315,19 @@ class LocalTranslatorEngine(
                         null
                     },
                     onStats = onLocalStatsDelta,
+                    sourceFileName = sourceFileName,
+                    contextTag = entry.contextTag,
                     translateFn = { text -> callMlKitWithResilience(srcMlKit, dstMlKit, text) }
                 )
                 when (outcome) {
-                    is NeuralLineOutcome.Translated -> translated[entry.id] = outcome.text
+                    is NeuralLineOutcome.Translated -> {
+                        translated[entry.id] = outcome.text
+                        if (targetLanguage == TargetLanguage.ARABIC) {
+                            for (w in LocalArabicRefiner.inspectQuality(original, outcome.text)) {
+                                onLog(LogLevel.WARN, "ملاحظة جودة في السطر #${entry.id}: ${w.message}")
+                            }
+                        }
+                    }
                     is NeuralLineOutcome.Skipped -> translated[entry.id] = outcome.text
                     is NeuralLineOutcome.MismatchFallback -> {
                         onLog(
@@ -395,6 +406,8 @@ class LocalTranslatorEngine(
         tmLookup: (suspend (String) -> String?)? = null,
         tmSave: (suspend (original: String, translation: String, origin: TmOrigin) -> Unit)? = null,
         onStats: (tmDelta: Int, dictDelta: Int, engineDelta: Int, warningDelta: Int) -> Unit = { _, _, _, _ -> },
+        sourceFileName: String? = null,
+        contextTag: String? = null,
         translateFn: suspend (String) -> String
     ): NeuralLineOutcome {
         if (original.isBlank()) return NeuralLineOutcome.Skipped(original)
@@ -423,9 +436,21 @@ class LocalTranslatorEngine(
 
         // Step 3: Exact whole-line glossary shortcut (never mid-sentence built-in masking)
         if (targetLanguage == TargetLanguage.ARABIC) {
-            val exactUser = BuiltInRpgGlossary.translateExactPhrase(original, userGlossary, localizePunctuation)
+            val exactUser = BuiltInRpgGlossary.translateExactPhrase(
+                input = original,
+                mergedGlossary = userGlossary,
+                localizePunctuation = localizePunctuation,
+                fileName = sourceFileName,
+                contextTag = contextTag
+            )
             val exactHit = exactUser ?: if (includeBuiltInExact) {
-                BuiltInRpgGlossary.translateExactPhrase(original, BuiltInRpgGlossary.entries, localizePunctuation)
+                BuiltInRpgGlossary.translateExactPhrase(
+                    input = original,
+                    mergedGlossary = BuiltInRpgGlossary.entries,
+                    localizePunctuation = localizePunctuation,
+                    fileName = sourceFileName,
+                    contextTag = contextTag
+                )
             } else {
                 null
             }
@@ -660,7 +685,8 @@ class LocalTranslatorEngine(
         batch: List<ExtractedEntry>,
         mergedGlossary: List<GlossaryEntry>,
         validateEscapeCodes: Boolean,
-        onLog: (LogLevel, String) -> Unit
+        onLog: (LogLevel, String) -> Unit,
+        sourceFileName: String? = null
     ): BatchTranslationResult {
         val translated = linkedMapOf<Int, String>()
         val keptOriginal = linkedSetOf<Int>()
@@ -679,7 +705,13 @@ class LocalTranslatorEngine(
                 continue
             }
 
-            val exactHit = BuiltInRpgGlossary.translateExactPhrase(original, mergedGlossary)
+            val exactHit = BuiltInRpgGlossary.translateExactPhrase(
+                input = original,
+                mergedGlossary = mergedGlossary,
+                localizePunctuation = true,
+                fileName = sourceFileName,
+                contextTag = entry.contextTag
+            )
             val candidateRaw = if (exactHit != null) {
                 exactHit
             } else {

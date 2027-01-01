@@ -57,6 +57,86 @@ object BuiltInRpgGlossary {
     }
 
     /**
+     * High-risk ambiguous RPG terms where machine translators often pick the wrong sense in
+     * system menus/buttons (e.g., "Save" -> "إنقاذ", "Continue" -> "سيرة ذاتية").
+     * Applied strictly in system/UI contexts — NEVER forced inside story dialogue.
+     */
+    val CONTEXT_SENSITIVE_SYSTEM_TERMS: Map<String, String> = linkedMapOf(
+        "save" to "حفظ",
+        "load" to "تحميل",
+        "continue" to "استئناف",
+        "resume" to "استئناف",
+        "back" to "رجوع",
+        "close" to "إغلاق",
+        "equip" to "تجهيز",
+        "item" to "عنصر",
+        "skill" to "مهارة",
+        "escape" to "هروب",
+        "guard" to "دفاع"
+    )
+
+    private val UI_CONTEXT_MARKERS = listOf(
+        "system.",
+        "terms.",
+        "command",
+        "button",
+        "menu",
+        "ui.",
+        "header",
+        "title",
+        "label"
+    )
+
+    private val DIALOGUE_CONTEXT_MARKERS = listOf(
+        "dialogue",
+        "scroll",
+        "comment",
+        "speaker",
+        "story",
+        "choice",
+        "message",
+        "txt.line"
+    )
+
+    /**
+     * Returns true when [fileName] or [contextTag] identifies a system menu, command, or UI label
+     * where context-sensitive RPG terms (Save=حفظ, Continue=استئناف, etc.) should be enforced.
+     */
+    fun isSystemOrUiContext(fileName: String?, contextTag: String?): Boolean {
+        val tagLower = contextTag?.trim()?.lowercase().orEmpty()
+        if (tagLower.isNotEmpty()) {
+            if (DIALOGUE_CONTEXT_MARKERS.any { it in tagLower }) {
+                return false
+            }
+            if (UI_CONTEXT_MARKERS.any { tagLower.startsWith(it) || it in tagLower }) {
+                return true
+            }
+        }
+        val base = fileName?.let { RpgmJsonParser.normalizeBaseName(it) }.orEmpty()
+        return base == "system"
+    }
+
+    /**
+     * Builds a concise disambiguation instruction block for AI engines (Gemini/OpenAI)
+     * when translating system/UI entries or mixed RPG Maker files.
+     */
+    fun buildDisambiguationPromptNote(
+        fileName: String?,
+        items: List<com.example.data.ExtractedEntry> = emptyList()
+    ): String {
+        val hasSystemOrUi = isSystemOrUiContext(fileName, null) ||
+            items.any { isSystemOrUiContext(fileName, it.contextTag) }
+        return if (hasSystemOrUi) {
+            "RPG SYSTEM/UI TERMINOLOGY DISAMBIGUATION (strictly for System.json menus, UI labels, and commands — NEVER force inside story dialogue): " +
+                "Save = حفظ (NOT إنقاذ), Load = تحميل, Continue/Resume = استئناف (NOT سيرة ذاتية), " +
+                "Back = رجوع, Close = إغلاق, Equip = تجهيز, Item = عنصر, Skill = مهارة, Escape = هروب, Guard = دفاع. " +
+                "Inside story dialogue keep natural context (e.g., \"Save me!\" = \"أنقذني!\")."
+        } else {
+            "CONTEXTUAL RPG DISAMBIGUATION: Only use menu meanings (Save=حفظ, Continue=استئناف, Back=رجوع, Close=إغلاق, Equip=تجهيز, Item=عنصر, Skill=مهارة, Escape=هروب, Guard=دفاع) for isolated UI/command labels; inside story dialogue translate naturally by context (e.g., \"Save me!\" = \"أنقذني!\")."
+        }
+    }
+
+    /**
      * Looks up a whole line (ignoring leading/trailing whitespace and simple outer punctuation)
      * in the merged glossary. Useful for instant zero-latency translation of UI commands,
      * battle labels, items, and exact user `.txt` entries.
@@ -64,14 +144,21 @@ object BuiltInRpgGlossary {
     fun translateExactPhrase(
         input: String,
         mergedGlossary: List<GlossaryEntry>,
-        localizePunctuation: Boolean = true
+        localizePunctuation: Boolean = true,
+        fileName: String? = null,
+        contextTag: String? = null
     ): String? {
-        if (input.isBlank() || mergedGlossary.isEmpty()) return null
+        if (input.isBlank()) return null
         val leadingWs = input.takeWhile { it.isWhitespace() }
         val trailingWs = input.takeLastWhile { it.isWhitespace() }
         val core = input.trim()
         if (core.isEmpty() || core.startsWith("\\")) return null
 
+        val inSystemOrUi = isSystemOrUiContext(fileName, contextTag)
+        val normalizedLower = core.lowercase()
+
+        // Explicit user-supplied glossary entries always take precedence over defaults.
+        // Only consult built-in context-sensitive overrides when in a System/UI context.
         val lookup = HashMap<String, String>(mergedGlossary.size)
         for (entry in mergedGlossary) {
             val k = entry.originalName.ifBlank { entry.key }.trim()
@@ -81,12 +168,30 @@ object BuiltInRpgGlossary {
             }
         }
 
+        // Prevent ambiguous single-word UI meanings from hijacking story dialogue lines.
+        val isAmbiguousWord = normalizedLower in CONTEXT_SENSITIVE_SYSTEM_TERMS
+        if (isAmbiguousWord && !inSystemOrUi && contextTag != null) {
+            // Only honor if a non-default explicit translation exists in user glossary
+            val candidate = lookup[normalizedLower]
+            val builtInDefault = entries.firstOrNull { it.originalName.equals(core, ignoreCase = true) }?.arabicName
+            if (candidate == null || candidate == builtInDefault) {
+                return null
+            }
+        }
+
         // Exact core match
-        lookup[core.lowercase()]?.let { return "$leadingWs$it$trailingWs" }
+        lookup[normalizedLower]?.let { return "$leadingWs$it$trailingWs" }
+        if (inSystemOrUi) {
+            CONTEXT_SENSITIVE_SYSTEM_TERMS[normalizedLower]?.let { return "$leadingWs$it$trailingWs" }
+        }
 
         // Core match stripping simple trailing punctuation (., !, ?, :, ...)
         val strippedTrailing = core.trimEnd('.', '!', '?', ':', '…')
         if (strippedTrailing.isNotEmpty() && strippedTrailing.length < core.length) {
+            val strippedLower = strippedTrailing.lowercase()
+            if (strippedLower in CONTEXT_SENSITIVE_SYSTEM_TERMS && !inSystemOrUi) {
+                return null
+            }
             val suffix = core.substring(strippedTrailing.length)
             val localizedSuffix = if (localizePunctuation) {
                 suffix
@@ -96,8 +201,13 @@ object BuiltInRpgGlossary {
             } else {
                 suffix
             }
-            lookup[strippedTrailing.lowercase()]?.let {
+            lookup[strippedLower]?.let {
                 return "$leadingWs$it$localizedSuffix$trailingWs"
+            }
+            if (inSystemOrUi) {
+                CONTEXT_SENSITIVE_SYSTEM_TERMS[strippedLower]?.let {
+                    return "$leadingWs$it$localizedSuffix$trailingWs"
+                }
             }
         }
 
@@ -113,7 +223,7 @@ object BuiltInRpgGlossary {
     private val RAW_TERMS: List<RawTerm> = listOf(
         // Main Menu & System
         RawTerm("New Game", "لعبة جديدة"),
-        RawTerm("Continue", "متابعة"),
+        RawTerm("Continue", "استئناف"),
         RawTerm("Options", "الإعدادات"),
         RawTerm("Settings", "الإعدادات"),
         RawTerm("Load Game", "تحميل لعبة"),
@@ -210,7 +320,7 @@ object BuiltInRpgGlossary {
 
         // In-Game Menu Categories
         RawTerm("Menu", "القائمة"),
-        RawTerm("Item", "أداة"),
+        RawTerm("Item", "عنصر"),
         RawTerm("Items", "الأدوات"),
         RawTerm("Key Item", "أداة مهمة"),
         RawTerm("Key Items", "الأدوات المهمة"),

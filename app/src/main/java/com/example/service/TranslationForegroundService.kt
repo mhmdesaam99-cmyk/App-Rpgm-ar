@@ -931,7 +931,8 @@ class TranslationForegroundService : Service() {
                                 currentModel = nextModel
                                 onModelSwitched(nextModel)
                             },
-                            onLog = { lvl, msg -> AppRuntime.appendLog(lvl, entity.fileName, msg) }
+                            onLog = { lvl, msg -> AppRuntime.appendLog(lvl, entity.fileName, msg) },
+                            sourceFileName = entity.fileName
                         )
                     }
                 }
@@ -972,7 +973,8 @@ class TranslationForegroundService : Service() {
                                         onSplittingStatus = {},
                                         onRateLimitWaitSeconds = {},
                                         onModelSwitched = {},
-                                        onLog = { lvl, msg -> AppRuntime.appendLog(lvl, entity.fileName, msg) }
+                                        onLog = { lvl, msg -> AppRuntime.appendLog(lvl, entity.fileName, msg) },
+                                        sourceFileName = entity.fileName
                                     )
                                 } catch (e: CancellationException) {
                                     throw e
@@ -1043,7 +1045,8 @@ class TranslationForegroundService : Service() {
                                         onSplittingStatus = {},
                                         onRateLimitWaitSeconds = {},
                                         onModelSwitched = {},
-                                        onLog = { lvl, msg -> AppRuntime.appendLog(lvl, entity.fileName, msg) }
+                                        onLog = { lvl, msg -> AppRuntime.appendLog(lvl, entity.fileName, msg) },
+                                        sourceFileName = entity.fileName
                                     )
                                 } catch (e: CancellationException) {
                                     throw e
@@ -1149,6 +1152,15 @@ class TranslationForegroundService : Service() {
                                 entity.fileName,
                                 "السطر #$repId بقي بالإنجليزية دون ترجمة — تم تمييزه بتنبيه للمراجعة أو إعادة المحاولة."
                             )
+                        } else {
+                            val qualityWarnings = com.example.engine.LocalArabicRefiner.inspectQuality(origEntry.text, translatedText)
+                            if (qualityWarnings.isNotEmpty()) {
+                                AppRuntime.appendLog(
+                                    LogLevel.WARN,
+                                    entity.fileName,
+                                    "تنبيه جودة في السطر #$repId: ${qualityWarnings.joinToString(" | ") { it.message }}"
+                                )
+                            }
                         }
                     }
                 }
@@ -1248,7 +1260,11 @@ class TranslationForegroundService : Service() {
                     if (checkpoint.warningIds.isNotEmpty()) " مع ${checkpoint.warningIds.size} تنبيه." else "."
             )
 
-            maybeAutoSaveCompletedFile(entity.fileName, translatedContent.toByteArray(Charsets.UTF_8))
+            maybeAutoSaveCompletedFile(
+                fileName = entity.fileName,
+                bytes = translatedContent.toByteArray(Charsets.UTF_8),
+                originalContent = originalContent
+            )
 
             if (!(isExplicitRetry && pendingEntries.isEmpty())) {
                 val interFileDelay = apiKeyStore.getBatchDelayMs(provider)
@@ -1292,12 +1308,31 @@ class TranslationForegroundService : Service() {
         }
     }
 
-    private suspend fun maybeAutoSaveCompletedFile(fileName: String, bytes: ByteArray) {
+    private suspend fun maybeAutoSaveCompletedFile(
+        fileName: String,
+        bytes: ByteArray,
+        originalContent: String? = null
+    ) {
         val repository = AppRuntime.getRepository(applicationContext)
         val meta = repository.getSessionMeta() ?: return
         if (!meta.autoDownload) return
         val treeUriString = meta.outputTreeUri ?: return
         val treeUri = runCatching { Uri.parse(treeUriString) }.getOrNull() ?: return
+        if (originalContent != null && com.example.engine.PlainTextParser.isJsonFile(fileName)) {
+            val audit = com.example.engine.RpgmStructuralAuditor.auditJson(
+                fileName = fileName,
+                originalJson = originalContent,
+                translatedJson = bytes.toString(Charsets.UTF_8)
+            )
+            if (audit is com.example.engine.RpgmStructuralAuditor.AuditResult.Invalid) {
+                AppRuntime.appendLog(
+                    LogLevel.ERROR,
+                    fileName,
+                    "تم إيقاف الحفظ التلقائي للملف بسبب خلل بنيوي: ${audit.reason}"
+                )
+                return
+            }
+        }
         val ok = SafZipManager.saveFileToOutputTree(applicationContext, treeUri, fileName, bytes)
         if (ok) {
             AppRuntime.appendLog(LogLevel.INFO, fileName, "تم الحفظ التلقائي داخل مجلد الإخراج.")

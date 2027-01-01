@@ -333,7 +333,8 @@ class GeminiTranslatorEngine(
         onSplittingStatus: (Boolean) -> Unit,
         onRateLimitWaitSeconds: (Long) -> Unit,
         onModelSwitched: (String) -> Unit,
-        onLog: (LogLevel, String) -> Unit
+        onLog: (LogLevel, String) -> Unit,
+        sourceFileName: String?
     ): BatchTranslationResult {
         if (batch.isEmpty()) return BatchTranslationResult(emptyMap(), emptySet())
         val modelChain = (listOf(modelId) + fallbackModels)
@@ -368,7 +369,8 @@ class GeminiTranslatorEngine(
                 repairHint = null,
                 onRateLimitWaitSeconds = onRateLimitWaitSeconds,
                 onModelSwitched = onModelSwitched,
-                onLog = onLog
+                onLog = onLog,
+                sourceFileName = sourceFileName
             )
             currentModelIndex = nextModelIdx
 
@@ -455,7 +457,8 @@ class GeminiTranslatorEngine(
                                 repairHint = repairNote,
                                 onRateLimitWaitSeconds = onRateLimitWaitSeconds,
                                 onModelSwitched = onModelSwitched,
-                                onLog = onLog
+                                onLog = onLog,
+                                sourceFileName = sourceFileName
                             )
                             currentModelIndex = nextIdx
                             val repaired = (retryOutcome as? ApiCallOutcome.Parsed)?.map?.get(entry.id)
@@ -518,7 +521,8 @@ class GeminiTranslatorEngine(
                             repairHint = echoHint,
                             onRateLimitWaitSeconds = onRateLimitWaitSeconds,
                             onModelSwitched = onModelSwitched,
-                            onLog = onLog
+                            onLog = onLog,
+                            sourceFileName = sourceFileName
                         )
                         currentModelIndex = nextIdx
                         val retried = (retryOutcome as? ApiCallOutcome.Parsed)?.map?.get(entry.id)
@@ -574,9 +578,10 @@ class GeminiTranslatorEngine(
         repairHint: String?,
         onRateLimitWaitSeconds: (Long) -> Unit,
         onModelSwitched: (String) -> Unit,
-        onLog: (LogLevel, String) -> Unit
+        onLog: (LogLevel, String) -> Unit,
+        sourceFileName: String? = null
     ): Pair<ApiCallOutcome, Int> {
-        val requestBodyJson = buildRequestPayload(targetLanguage, items, glossary, repairHint)
+        val requestBodyJson = buildRequestPayload(targetLanguage, items, glossary, repairHint, sourceFileName)
         var lastError: Exception? = null
 
         for (modelIdx in startModelIndex until modelChain.size) {
@@ -758,7 +763,8 @@ class GeminiTranslatorEngine(
         targetLanguage: TargetLanguage,
         items: List<ExtractedEntry>,
         glossary: List<GlossaryEntry> = emptyList(),
-        repairHint: String? = null
+        repairHint: String? = null,
+        sourceFileName: String? = null
     ): String {
         val inputArray = JSONArray()
         for (item in items) {
@@ -781,9 +787,16 @@ class GeminiTranslatorEngine(
         }
 
         val glossaryBlock = TranslationPromptHelper.formatGlossaryPromptBlock(glossary, items)
+        val disambiguationNote = if (targetLanguage == TargetLanguage.ARABIC) {
+            BuiltInRpgGlossary.buildDisambiguationPromptNote(sourceFileName, items)
+        } else ""
         val userPrompt = buildString {
             if (glossaryBlock.isNotEmpty()) {
                 append(glossaryBlock)
+                append("\n\n")
+            }
+            if (disambiguationNote.isNotEmpty()) {
+                append(disambiguationNote)
                 append("\n\n")
             }
             if (!repairHint.isNullOrBlank()) {

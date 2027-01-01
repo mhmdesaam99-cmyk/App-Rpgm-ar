@@ -205,27 +205,45 @@ object SafZipManager {
         results
     }
 
+    data class ZipExportResult(
+        val exportedCount: Int,
+        val skippedFiles: List<Pair<String, String>>
+    )
+
     suspend fun exportAllAsZip(
         context: Context,
         destZipUri: Uri,
         repository: SessionRepository,
         files: List<FileQueueEntity>
-    ) = withContext(Dispatchers.IO) {
+    ): ZipExportResult = withContext(Dispatchers.IO) {
         val writtenNames = mutableSetOf<String>()
+        val skipped = mutableListOf<Pair<String, String>>()
+        var exportedCount = 0
         context.contentResolver.openOutputStream(destZipUri, "wt")?.use { outStream ->
             ZipOutputStream(outStream.buffered()).use { zos ->
                 for (entity in files) {
                     val safeName = sanitizeArchivePath(entity.filePath) ?: sanitizeArchivePath(entity.fileName) ?: continue
                     if (!writtenNames.add(safeName.lowercase())) continue
                     val bytes = repository.readTranslatedOrOriginalBytes(entity)
+                    if (PlainTextParser.isJsonFile(entity.fileName)) {
+                        val origJson = repository.readOriginalText(entity.originalFileRef)
+                        val outJson = bytes.toString(Charsets.UTF_8)
+                        val audit = RpgmStructuralAuditor.auditJson(entity.fileName, origJson, outJson)
+                        if (audit is RpgmStructuralAuditor.AuditResult.Invalid) {
+                            skipped.add(entity.fileName to audit.reason)
+                            continue
+                        }
+                    }
                     val entry = ZipEntry(safeName)
                     zos.putNextEntry(entry)
                     zos.write(bytes)
                     zos.closeEntry()
+                    exportedCount++
                 }
                 zos.finish()
             }
         } ?: throw IllegalStateException("تعذر إنشاء ملف ZIP في الموقع المحدد.")
+        ZipExportResult(exportedCount = exportedCount, skippedFiles = skipped)
     }
 
     suspend fun writeBytesToUri(

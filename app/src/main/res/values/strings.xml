@@ -270,6 +270,8 @@
     <string name="review_edit_clean_body_label">النص المُترجم فقط</string>
     <string name="review_codes_valid">رموز التحكم متطابقة وآمنة (مطابقة دقيقة لحالة الأحرف).</string>
     <string name="review_untranslated_english_warning">تنبيه: يبدو أن النص ما زال يحتوي على ترجمة إنجليزية غير مترجمة.</string>
+    <string name="review_quality_warning_title">ملاحظة جودة عربية (للمراجعة):</string>
+    <string name="review_quality_badge">جودة</string>
     <string name="review_restore_auto_action">استعادة الأصل المترجم آلياً</string>
     <string name="review_save_update_action">حفظ وتحديث الملف</string>
     <string name="review_unsaved_title">تجاهل التعديل غير المحفوظ؟</string>

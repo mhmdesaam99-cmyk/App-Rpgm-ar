@@ -265,7 +265,8 @@ class OpenAiTranslatorEngine(
         onSplittingStatus: (Boolean) -> Unit,
         onRateLimitWaitSeconds: (Long) -> Unit,
         onModelSwitched: (String) -> Unit,
-        onLog: (LogLevel, String) -> Unit
+        onLog: (LogLevel, String) -> Unit,
+        sourceFileName: String?
     ): BatchTranslationResult {
         if (batch.isEmpty()) return BatchTranslationResult(emptyMap(), emptySet())
         val modelChain = (listOf(modelId) + fallbackModels)
@@ -298,7 +299,8 @@ class OpenAiTranslatorEngine(
                 repairHint = null,
                 onRateLimitWaitSeconds = onRateLimitWaitSeconds,
                 onModelSwitched = onModelSwitched,
-                onLog = onLog
+                onLog = onLog,
+                sourceFileName = sourceFileName
             )
             currentModelIndex = nextModelIdx
 
@@ -375,7 +377,8 @@ class OpenAiTranslatorEngine(
                                 repairHint = repairNote,
                                 onRateLimitWaitSeconds = onRateLimitWaitSeconds,
                                 onModelSwitched = onModelSwitched,
-                                onLog = onLog
+                                onLog = onLog,
+                                sourceFileName = sourceFileName
                             )
                             currentModelIndex = nextIdx
                             val repaired = (retryOutcome as? ApiCallOutcome.Parsed)?.map?.get(entry.id)
@@ -471,7 +474,8 @@ class OpenAiTranslatorEngine(
         repairHint: String?,
         onRateLimitWaitSeconds: (Long) -> Unit,
         onModelSwitched: (String) -> Unit,
-        onLog: (LogLevel, String) -> Unit
+        onLog: (LogLevel, String) -> Unit,
+        sourceFileName: String? = null
     ): Pair<ApiCallOutcome, Int> {
         var lastError: Exception? = null
 
@@ -484,7 +488,7 @@ class OpenAiTranslatorEngine(
                 onModelSwitched(activeModel)
             }
 
-            val requestBodyJson = buildChatPayload(activeModel, targetLanguage, items, glossary, repairHint)
+            val requestBodyJson = buildChatPayload(activeModel, targetLanguage, items, glossary, repairHint, sourceFileName)
             var rateLimitAttempts = 0
             var transientAttempts = 0
 
@@ -634,7 +638,8 @@ class OpenAiTranslatorEngine(
         targetLanguage: TargetLanguage,
         items: List<ExtractedEntry>,
         glossary: List<GlossaryEntry> = emptyList(),
-        repairHint: String? = null
+        repairHint: String? = null,
+        sourceFileName: String? = null
     ): String {
         val inputArray = JSONArray()
         for (item in items) {
@@ -657,9 +662,16 @@ class OpenAiTranslatorEngine(
         }
 
         val glossaryBlock = TranslationPromptHelper.formatGlossaryPromptBlock(glossary, items)
+        val disambiguationNote = if (targetLanguage == TargetLanguage.ARABIC) {
+            BuiltInRpgGlossary.buildDisambiguationPromptNote(sourceFileName, items)
+        } else ""
         val userPrompt = buildString {
             if (glossaryBlock.isNotEmpty()) {
                 append(glossaryBlock)
+                append("\n\n")
+            }
+            if (disambiguationNote.isNotEmpty()) {
+                append(disambiguationNote)
                 append("\n\n")
             }
             if (!repairHint.isNullOrBlank()) {

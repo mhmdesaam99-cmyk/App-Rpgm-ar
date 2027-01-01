@@ -1340,6 +1340,21 @@ class TranslatorViewModel(
         viewModelScope.launch {
             try {
                 val bytes = repository.readTranslatedOrOriginalBytes(entity)
+                if (com.example.engine.PlainTextParser.isJsonFile(entity.fileName)) {
+                    val originalJson = repository.readOriginalText(entity.originalFileRef)
+                    val outJson = bytes.toString(Charsets.UTF_8)
+                    val audit = com.example.engine.RpgmStructuralAuditor.auditJson(
+                        fileName = entity.fileName,
+                        originalJson = originalJson,
+                        translatedJson = outJson
+                    )
+                    if (audit is com.example.engine.RpgmStructuralAuditor.AuditResult.Invalid) {
+                        val msg = "تم إيقاف تصدير الملف بسبب خلل بنيوي: ${audit.reason}"
+                        AppRuntime.appendLog(LogLevel.ERROR, entity.fileName, msg)
+                        emitMessage("تم إيقاف تصدير ${entity.fileName} بسبب خلل بنيوي — راجع سجل التشخيص.")
+                        return@launch
+                    }
+                }
                 SafZipManager.writeBytesToUri(appContext, destUri, bytes)
                 emitMessage("تم حفظ الملف: ${entity.fileName}")
             } catch (e: Exception) {
@@ -1355,8 +1370,21 @@ class TranslatorViewModel(
             _uiState.update { it.copy(isExportingZip = true) }
             try {
                 val files = repository.getAllFiles()
-                SafZipManager.exportAllAsZip(appContext, destZipUri, repository, files)
-                emitMessage("تم حفظ data_translated.zip بنجاح")
+                val report = SafZipManager.exportAllAsZip(appContext, destZipUri, repository, files)
+                if (report.skippedFiles.isNotEmpty()) {
+                    for ((fileName, reason) in report.skippedFiles) {
+                        AppRuntime.appendLog(
+                            LogLevel.ERROR,
+                            fileName,
+                            "تم إيقاف تصدير الملف داخل ZIP بسبب خلل بنيوي: $reason"
+                        )
+                    }
+                    emitMessage(
+                        "تم تصدير ${report.exportedCount} ملف واستبعاد ${report.skippedFiles.size} ملف لخلل بنيوي — راجع السجل."
+                    )
+                } else {
+                    emitMessage("تم حفظ data_translated.zip بنجاح")
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "Failed exporting ZIP", e)
                 AppRuntime.appendLog(LogLevel.ERROR, "التصدير", "تعذر إنشاء ملف ZIP: ${e.message}")

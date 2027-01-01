@@ -493,6 +493,38 @@ fun ReviewEditDialogScreen(
                             }
                         }
 
+                        val qualityWarnings = remember(item.sourceText, draftText) {
+                            com.example.engine.LocalArabicRefiner.inspectQuality(item.sourceText, draftText)
+                        }
+                        if (qualityWarnings.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = StatusWarningBg.copy(alpha = 0.7f),
+                                border = BorderStroke(1.dp, StatusWarning.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("review_quality_warning_banner")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.review_quality_warning_title),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = StatusWarning
+                                    )
+                                    for (warning in qualityWarnings) {
+                                        Text(
+                                            text = "• ${warning.message}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         if (item.autoOriginalText != draftText && item.isUserEdited) {
                             OutlinedButton(
                                 onClick = {
@@ -622,6 +654,16 @@ private fun ReviewEntryCard(
                     }
                     if (item.isSuspicious) {
                         ReviewStatusBadge("مشكوك فيه", StatusTranslating, StatusTranslatingBg)
+                    }
+                    val cardQualityWarnings = remember(item.sourceText, item.currentText) {
+                        com.example.engine.LocalArabicRefiner.inspectQuality(item.sourceText, item.currentText)
+                    }
+                    if (cardQualityWarnings.isNotEmpty()) {
+                        ReviewStatusBadge(
+                            stringResource(R.string.review_quality_badge),
+                            StatusWarning,
+                            StatusWarningBg
+                        )
                     }
                     if (item.isUntranslated) {
                         ReviewStatusBadge("غير مترجم", MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surfaceVariant)

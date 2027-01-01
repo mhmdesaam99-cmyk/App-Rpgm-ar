@@ -61,7 +61,8 @@ interface TranslatorApiEngine {
         onSplittingStatus: (Boolean) -> Unit = {},
         onRateLimitWaitSeconds: (Long) -> Unit = {},
         onModelSwitched: (String) -> Unit = {},
-        onLog: (LogLevel, String) -> Unit = { _, _ -> }
+        onLog: (LogLevel, String) -> Unit = { _, _ -> },
+        sourceFileName: String? = null
     ): BatchTranslationResult
 }
 

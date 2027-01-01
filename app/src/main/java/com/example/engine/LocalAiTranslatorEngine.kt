@@ -90,7 +90,8 @@ class LocalAiTranslatorEngine(
         onSplittingStatus: (Boolean) -> Unit,
         onRateLimitWaitSeconds: (Long) -> Unit,
         onModelSwitched: (String) -> Unit,
-        onLog: (LogLevel, String) -> Unit
+        onLog: (LogLevel, String) -> Unit,
+        sourceFileName: String?
     ): BatchTranslationResult {
         if (batch.isEmpty()) {
             return BatchTranslationResult(
@@ -119,6 +120,23 @@ class LocalAiTranslatorEngine(
                 continue
             }
 
+            // Context-aware RPG System/UI terminology shortcut (never forced onto story dialogue)
+            if (targetLanguage == TargetLanguage.ARABIC &&
+                BuiltInRpgGlossary.isSystemOrUiContext(sourceFileName, entry.contextTag)
+            ) {
+                val uiHit = BuiltInRpgGlossary.translateExactPhrase(
+                    input = original,
+                    mergedGlossary = glossary,
+                    localizePunctuation = true,
+                    fileName = sourceFileName,
+                    contextTag = entry.contextTag
+                )
+                if (uiHit != null && (!validateEscapeCodes || EscapeCodeValidator.validate(original, uiHit).isValid)) {
+                    translated[entry.id] = uiHit
+                    continue
+                }
+            }
+
             val outcome = translateSingleEntryProtected(
                 runtime = runtime,
                 original = original,
@@ -129,7 +147,15 @@ class LocalAiTranslatorEngine(
             )
 
             when (outcome) {
-                is EntryOutcome.Success -> translated[entry.id] = outcome.text
+                is EntryOutcome.Success -> {
+                    translated[entry.id] = outcome.text
+                    if (targetLanguage == TargetLanguage.ARABIC) {
+                        val warnings = LocalArabicRefiner.inspectQuality(original, outcome.text)
+                        for (warning in warnings) {
+                            onLog(LogLevel.WARN, "ملاحظة جودة في السطر #${entry.id}: ${warning.message}")
+                        }
+                    }
+                }
                 EntryOutcome.EscapeMismatch -> {
                     translated[entry.id] = original
                     keptOriginalIds.add(entry.id)
