@@ -417,4 +417,65 @@ class ControlCodeMaskingSpecTest {
         assertTrue("Expected zero-placeholder segment request during retry: $seenQueries",
             seenQueries.drop(1).all { !it.contains("QX") })
     }
+
+    @Test
+    fun all35RealGameCodes_nestedAndUppercase_maskAndValidateCleanly() {
+        val nestedSamples = listOf(
+            "\\n<\\n[1]>\\c[1]\\n[\\v[4882]] probably is his real father." to "\\n[\\v[4882]]",
+            "That \\n[\\V[60]] agreed to..." to "\\n[\\V[60]]",
+            "\\n<\\n[1]>Everything is fine with \\v[\\n[1142]]." to "\\v[\\n[1142]]"
+        )
+        for ((src, expectedToken) in nestedSamples) {
+            val masked = EscapeCodeMasker.maskWithFilter(src, autoFilter)
+            val protectedByPrefixOrSuffix = masked.fixedPrefix.contains(expectedToken) || masked.fixedSuffix.contains(expectedToken)
+            assertTrue(
+                "Expected nested token $expectedToken in tokens=${masked.tokens}, prefix='${masked.fixedPrefix}', suffix='${masked.fixedSuffix}' (body='${masked.text}')",
+                expectedToken in masked.tokens || protectedByPrefixOrSuffix
+            )
+            assertFalse("Trailing ']' leaked outside token in '${masked.text}'", masked.text.contains(']'))
+            assertFalse("Nested token leaked raw into body '${masked.text}'", masked.text.contains(expectedToken))
+            val unmasked = EscapeCodeMasker.unmaskWithFilter(masked.text, masked, autoFilter.inlinePattern)
+            assertTrue(unmasked.isClean)
+            assertEquals(src, unmasked.text)
+            assertTrue(EscapeCodeValidator.validate(src, unmasked.text).isValid)
+            assertFalse(
+                "Validator must reject dropped nested token $expectedToken",
+                EscapeCodeValidator.validate(src, unmasked.text.replace(expectedToken, "")).isValid
+            )
+            // Also verify ExtractionFilterConfig.isPureTagOnly treats the standalone nested token as pure tag
+            assertTrue(autoFilter.isPureTagOnly(expectedToken))
+            // And verify splitAroundControlCodes keeps it as a single Code segment
+            val segments = EscapeCodeMasker.splitAroundControlCodes(expectedToken)
+            assertEquals(listOf(EscapeCodeMasker.Segment.Code(expectedToken)), segments)
+        }
+
+        // Uppercase \II[33] must be masked AND strictly validated (including case sensitivity)
+        val upperIiSrc = "Notify: You open a \\II[33] and hand it to \\n[19]"
+        val upperIiMasked = EscapeCodeMasker.maskWithFilter(upperIiSrc, autoFilter)
+        assertTrue("\\II[33]" in upperIiMasked.tokens)
+        assertFalse("Validator must catch dropped \\II[33]", EscapeCodeValidator.validate(upperIiSrc, "Notify: فتحت وأعطيته لـ \\n[19]").isValid)
+        assertFalse("Validator must catch case change \\II[33] -> \\ii[33]", EscapeCodeValidator.validate(upperIiSrc, "Notify: فتحت \\ii[33] وأعطيته لـ \\n[19]").isValid)
+        assertTrue(EscapeCodeValidator.validate(upperIiSrc, "Notify: فتحت \\II[33] وأعطيته لـ \\n[19]").isValid)
+
+        // All remaining tricky game samples round-trip cleanly through mask/unmask + validator
+        val trickySamples = listOf(
+            "Sadly, you are \\nt[15], so it's harder to hit the deer. (\\c[10]+5\\c)",
+            "\\n<\\n[3]>\\n[1], you're back... Do you feel better now?\\|\n.\\...\\...\\BST[3,Mira3]Stupid question... Sorry!",
+            "\\n<\\n[1]>Let's check.\n\\BST[3,Jack1]I will show them! \\BST[8,Jack1]Ready!",
+            "\\m[2]What...\\|\nHuh?!\\!",
+            "\\nd<\\n[73]>Good! It's \\fi*huff*\\fr starting to feel good!",
+            "\\n<\\n[8]>\\fbwe\\fb are the ones!",
+            "\\n<\\n[1]>\\c[1]But no sign of \\n[\\V[86]...\nThey must have taken her.",
+            "Notify: \\n[5] gives you \\V[44]\\I[1461]\\V[45]\\I[1462]\\V[58]\\I[163].",
+            "\\*\\n[2]\\n's Hut",
+            "Smelt \\iw[5]s into \\ii[68]s? \\ia[66] \\is[45] \\{Hey\\} \\."
+        )
+        for (sample in trickySamples) {
+            val masked = EscapeCodeMasker.maskWithFilter(sample, autoFilter)
+            val unmasked = EscapeCodeMasker.unmaskWithFilter(masked.text, masked, autoFilter.inlinePattern)
+            assertTrue("Unmask not clean for: $sample -> $unmasked", unmasked.isClean)
+            assertEquals("Round-trip mismatch for: $sample", sample, unmasked.text)
+            assertTrue("Validator rejected identical round-trip for: $sample", EscapeCodeValidator.validate(sample, unmasked.text).isValid)
+        }
+    }
 }

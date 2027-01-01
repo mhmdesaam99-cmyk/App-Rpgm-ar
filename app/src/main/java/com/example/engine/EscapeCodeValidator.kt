@@ -37,7 +37,7 @@ object EscapeCodeValidator {
 
     // Matches structured escape codes (case-preserved so \C[1] vs \c[1] and standalone \c stay exact)
     private val STRUCTURED_CODE_REGEX = Regex(
-        "\\\\(?:[vVnNpPcCiImM]|ii|iw|ia|is|nt|nf|msgevent|BST)\\[[^\\]]*\\]" +
+        "\\\\(?:[vVnNpPcCiImM]|(?i:ii|iw|ia|is|nt|nf|msgevent|bst))\\[(?:\\\\[A-Za-z_]+\\[[^\\]]*\\]|[^\\[\\]])*\\]" +
             "|\\\\(?i:fi|fb|fr|BST)" +
             "|\\\\(?:auto|fn|fs|nw|nc)(?![a-zA-Z])" +
             "|\\\\[cCvV](?!\\[|[A-Za-z])" +

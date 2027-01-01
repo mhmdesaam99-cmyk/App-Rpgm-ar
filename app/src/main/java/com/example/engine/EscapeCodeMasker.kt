@@ -50,6 +50,7 @@ object EscapeCodeMasker {
     // 7. Literal \n line breaks (even when glued to words like \nShe, \nState, \nher)
     internal const val SEGMENT_CONTROL_CODE_PATTERN =
         """\\[nN][dDtT]?<(?:\\[nN]\[\d+]|[^>])*>|\\[A-Za-z_]+<[^>]*>""" +
+            """|\\[A-Za-z_]+\[(?:\\[A-Za-z_]+\[[^\]]*]|[^\[\]])*]""" +
             """|\\(?i:ii|ia|iw|is|nt|[nNcCvViImM])\[\d+]|\\[A-Za-z_]+\[[^\]]*]""" +
             """|\\(?i:fi|fb|fr|BST)|\\(?:fn|fs|auto|nw|nc)(?![a-zA-Z])""" +
             """|\\[cCvV](?!\[|[A-Za-z])""" +
@@ -373,14 +374,16 @@ object EscapeCodeMasker {
                 add("""\\[A-Za-z_]+<[^>]*>""")
             }
             if (filter.hideNamesAndVars) {
+                add("""\\[nNvVpP]\[(?:\\[nNvVpPcCiI]\[\d+]|[^\[\]])*]""")
                 add("""\\[nNvVpP]\[\d+]""")
             }
             if (filter.hideColorsAndStyles) {
                 val alt = listOf("ii", "ia", "iw", "is", "nt", "nf", "[cCiImM]").joinToString("|")
+                add("""\\(?i:$alt)\[(?:\\[A-Za-z_]+\[[^\]]*]|[^\[\]])*]""")
                 add("""\\(?i:$alt)\[\d+]""")
             }
             if (filter.hidePluginAndPlaceholders) {
-                add("""\\(?!(?:[nNvVpPcCiI]|(?i:ii|ia|iw|is|m|nt|nf))\[)[a-zA-Z_]+\[[^\]]*]""")
+                add("""\\(?!(?:[nNvVpPcCiI]|(?i:ii|ia|iw|is|m|nt|nf))\[)[a-zA-Z_]+\[(?:\\[A-Za-z_]+\[[^\]]*]|[^\[\]])*]""")
             }
             if (filter.hideColorsAndStyles) {
                 add("""\\(?i:fi|fb|fr)""")
@@ -410,14 +413,16 @@ object EscapeCodeMasker {
     private fun buildSuffixTokenRegex(filter: com.example.data.ExtractionFilterConfig): Regex? {
         val branches = buildList {
             if (filter.hideNamesAndVars) {
+                add("""\\[nNvVpP]\[(?:\\[nNvVpPcCiI]\[\d+]|[^\[\]])*]""")
                 add("""\\[nNvVpP]\[\d+]""")
             }
             if (filter.hideColorsAndStyles) {
                 val alt = listOf("ii", "ia", "iw", "is", "nt", "nf", "[cCiImM]").joinToString("|")
+                add("""\\(?i:$alt)\[(?:\\[A-Za-z_]+\[[^\]]*]|[^\[\]])*]""")
                 add("""\\(?i:$alt)\[\d+]""")
             }
             if (filter.hidePluginAndPlaceholders) {
-                add("""\\(?!(?:[nNvVpPcCiI]|(?i:ii|ia|iw|is|m|nt|nf))\[)[a-zA-Z_]+\[[^\]]*]""")
+                add("""\\(?!(?:[nNvVpPcCiI]|(?i:ii|ia|iw|is|m|nt|nf))\[)[a-zA-Z_]+\[(?:\\[A-Za-z_]+\[[^\]]*]|[^\[\]])*]""")
                 add("""\\(?i:BST)(?!\[)""")
             }
             if (filter.hideColorsAndStyles) {
@@ -585,7 +590,7 @@ object EscapeCodeMasker {
     )
 
     private val INNER_CODE_REGEX = Regex(
-        """\\(?i:ii|ia|iw|is|nt|[nNvVpPcCiImM])\[\d+]|\\[a-zA-Z_]+\[[^\]]*]|\\[gGcCvV](?![a-zA-Z\[<])|%\d+|%[a-zA-Z]"""
+        """\\[A-Za-z_]+\[(?:\\[A-Za-z_]+\[[^\]]*]|[^\[\]])*]|\\(?i:ii|ia|iw|is|nt|[nNvVpPcCiImM])\[\d+]|\\[a-zA-Z_]+\[[^\]]*]|\\[gGcCvV](?![a-zA-Z\[<])|%\d+|%[a-zA-Z]"""
     )
 
     /**
