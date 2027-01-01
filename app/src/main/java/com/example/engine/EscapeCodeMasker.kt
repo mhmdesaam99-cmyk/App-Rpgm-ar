@@ -360,6 +360,9 @@ object EscapeCodeMasker {
                 add("""\\[nN][dDtT]?<(?:\\[nN]\[\d+]|[^>])*>""")
                 add("""\\[A-Za-z_]+<[^>]*>""")
             }
+            if (filter.hideNamesAndVars) {
+                add("""\\[nNvVpP]\[\d+]""")
+            }
             if (filter.hideColorsAndStyles) {
                 val alt = listOf("ii", "ia", "iw", "is", "nt", "nf", "[cCiImM]").joinToString("|")
                 add("""\\(?i:$alt)\[\d+]""")
@@ -394,6 +397,9 @@ object EscapeCodeMasker {
 
     private fun buildSuffixTokenRegex(filter: com.example.data.ExtractionFilterConfig): Regex? {
         val branches = buildList {
+            if (filter.hideNamesAndVars) {
+                add("""\\[nNvVpP]\[\d+]""")
+            }
             if (filter.hideColorsAndStyles) {
                 val alt = listOf("ii", "ia", "iw", "is", "nt", "nf", "[cCiImM]").joinToString("|")
                 add("""\\(?i:$alt)\[\d+]""")

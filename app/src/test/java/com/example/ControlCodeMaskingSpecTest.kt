@@ -158,6 +158,82 @@ class ControlCodeMaskingSpecTest {
     }
 
     @Test
+    fun edgeNamesVarsAndDefaultBracketNum_andGlossaryLessRetryWork() = runBlocking {
+        // Default inlinePattern is BRACKET_NUM in both constructor and fromRaw
+        assertEquals(HideTagInlinePattern.BRACKET_NUM, ExtractionFilterConfig().inlinePattern)
+        assertEquals(HideTagInlinePattern.BRACKET_NUM, HideTagInlinePattern.fromRaw(null))
+        assertEquals(HideTagInlinePattern.BRACKET_NUM, HideTagInlinePattern.fromRaw("unknown_value"))
+
+        // Leading/trailing \n[x], \v[x], \p[x] strip to fixedPrefix / fixedSuffix when hideNamesAndVars is true
+        val defaults = ExtractionFilterConfig()
+        val leadN = EscapeCodeMasker.maskWithFilter("\\n[1] Hello!", defaults)
+        assertEquals("\\n[1] ", leadN.fixedPrefix)
+        assertEquals("Hello!", leadN.text)
+
+        val trailV = EscapeCodeMasker.maskWithFilter("Gold: \\v[12]", defaults)
+        assertEquals("Gold:", trailV.bodyOrEmpty())
+        assertEquals(" \\v[12]", trailV.fixedSuffix)
+
+        val leadP = EscapeCodeMasker.maskWithFilter("\\p[2] Ready?", defaults)
+        assertEquals("\\p[2] ", leadP.fixedPrefix)
+        assertEquals("Ready?", leadP.text)
+
+        // When hideNamesAndVars is false, \n[x], \v[x], \p[x] are NOT stripped
+        val noNamesVars = defaults.copy(hideNamesAndVars = false)
+        val keepN = EscapeCodeMasker.maskWithFilter("\\n[1] Hello!", noNamesVars)
+        assertEquals("", keepN.fixedPrefix)
+        assertTrue(keepN.text.contains("\\n[1]"))
+
+        // StandardTranslatorEngine retries without glossary placeholders if unmask fails on plain line
+        val queries = mutableListOf<String>()
+        var call = 0
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val buf = okio.Buffer()
+            chain.request().body?.writeTo(buf)
+            val q = java.net.URLDecoder.decode(buf.readUtf8(), "UTF-8").removePrefix("q=")
+            queries.add(q)
+            call++
+            val reply = if (call == 1) {
+                // Deliberately drop [[0]] placeholder to simulate MT corrupting a glossary token
+                "أخذ السحري"
+            } else {
+                "أخذ سيف النار"
+            }
+            val body = JSONArray().put(JSONArray().put(JSONArray().put(reply).put(q))).toString()
+            Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(body.toResponseBody("application/json".toMediaType()))
+                .build()
+        }.build()
+
+        val engine = StandardTranslatorEngine(
+            httpClient = client,
+            extractionFilterProvider = { defaults }
+        )
+        val glossary = listOf(com.example.data.GlossaryEntry("Fire Sword", "Fire Sword", "سيف النار"))
+        val res = engine.translateBatchWithFallback(
+            apiKey = "",
+            targetLanguage = TargetLanguage.ARABIC,
+            batch = listOf(ExtractedEntry(id = 42, text = "Take the Fire Sword", path = emptyList())),
+            modelId = StandardTranslatorEngine.ENGINE_GOOGLE,
+            fallbackModels = emptyList(),
+            glossary = glossary,
+            validateEscapeCodes = true
+        )
+        assertEquals(2, queries.size)
+        assertTrue("First attempt should contain [[0]]: ${queries[0]}", queries[0].contains("[[0]]"))
+        assertEquals("Take the Fire Sword", queries[1])
+        assertEquals("أخذ سيف النار", res.translated[42])
+        assertTrue(res.keptOriginalIds.isEmpty())
+        assertTrue(res.escapeMismatchIds.isEmpty())
+    }
+
+    private fun EscapeCodeMasker.MaskedText.bodyOrEmpty(): String = text
+
+    @Test
     fun priorities2To7_maskAllRealGameCodesAndKeepGluedWordsSafe() {
         val gluedTokens = listOf(
             "\\fiyou've" to "\\fi",

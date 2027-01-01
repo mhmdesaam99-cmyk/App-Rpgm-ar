@@ -65,9 +65,8 @@ class ExtractionFilterTest {
         val input = """\c[18]\n[1] took the Sword."""
         val masked = EscapeCodeMasker.maskWithFilterAndGlossary(input, filter, glossary)
 
-        assertEquals("""\c[18]""", masked.fixedPrefix)
+        assertEquals("""\c[18]\n[1] """, masked.fixedPrefix)
         assertTrue(masked.text.contains("@@0@@"))
-        assertTrue(masked.text.contains("@@1@@"))
         assertFalse(masked.text.contains("Sword"))
 
         val simulated = masked.text.replace("took the", "أخذ")
@@ -248,7 +247,7 @@ class ExtractionFilterTest {
     @Test
     fun realGameLine_inlineTokenAdjacentToApostropheIsPaddedThenRestoredWithoutExtraSpace() {
         val input = """\n<\n[1]>That's it... I just give the horse some of \n[17]'s \ii[4]."""
-        val filter = ExtractionFilterConfig()
+        val filter = ExtractionFilterConfig(inlinePattern = HideTagInlinePattern.SAFE_QX)
         val masked = EscapeCodeMasker.maskWithFilter(input, filter)
 
         assertEquals("""\n<\n[1]>""", masked.fixedPrefix)

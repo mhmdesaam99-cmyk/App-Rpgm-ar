@@ -165,6 +165,33 @@ class StandardTranslatorEngine(
                                 glossary = glossary,
                                 postRules = postRules
                             )
+                        } else if (!unmasked.isClean && masked.tokens.isNotEmpty()) {
+                            // No control codes means the corrupted placeholder came from a glossary term.
+                            // Retry once without glossary placeholders instead of leaving the line in English.
+                            if (engineId == ENGINE_GOOGLE) delay(GOOGLE_PER_LINE_PACE_MS)
+                            val leading = entry.text.takeWhile { it.isWhitespace() }
+                            val trailing = entry.text.takeLastWhile { it.isWhitespace() }
+                            val core = entry.text.trim()
+                            val plainRaw = if (core.isEmpty()) null else try {
+                                singleSegmentRequest(
+                                    engineId = engineId,
+                                    targetLanguage = targetLanguage,
+                                    plainText = PostCorrectionRules.prepareEllipsisForMt(core)
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            }
+                            plainRaw?.takeIf { it.isNotBlank() }?.let { raw ->
+                                val finalized = finalizeTranslatedText(raw.trim(), targetLanguage, postRules)
+                                val candidate = "$leading$finalized$trailing"
+                                val okNoLeftovers = !EscapeCodeMasker.hasUnrestoredSafeTokens(candidate)
+                                val okEscape = !validateEscapeCodes || EscapeCodeValidator.validate(entry.text, candidate).isValid
+                                val notEcho = targetLanguage != TargetLanguage.ARABIC ||
+                                    !PostCorrectionRules.isUntranslatedLatinEcho(entry.text, candidate)
+                                if (okNoLeftovers && okEscape && notEcho) candidate else null
+                            }
                         } else {
                             null
                         }

@@ -51,7 +51,7 @@ enum class HideTagInlinePattern(
         private val BRACKET_NUM_EXACT_REGEX = Regex("""\[\s*\[\s*\d+\s*]\s*]""")
 
         fun fromRaw(raw: String?): HideTagInlinePattern =
-            entries.firstOrNull { it.rawValue.equals(raw, ignoreCase = true) } ?: SAFE_QX
+            entries.firstOrNull { it.rawValue.equals(raw, ignoreCase = true) } ?: BRACKET_NUM
     }
 }
 
@@ -63,7 +63,7 @@ enum class HideTagInlinePattern(
  */
 data class ExtractionFilterConfig(
     val hideTags: Boolean = true,
-    val inlinePattern: HideTagInlinePattern = HideTagInlinePattern.SAFE_QX,
+    val inlinePattern: HideTagInlinePattern = HideTagInlinePattern.BRACKET_NUM,
     val hideDuplicates: Boolean = true,
     val includeScripts: Boolean = false,
     val skipPureTagLines: Boolean = true,

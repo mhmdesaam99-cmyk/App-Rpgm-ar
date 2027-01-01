@@ -1536,7 +1536,7 @@ class RpgmCoreLogicTest {
                 googleCalls.incrementAndGet()
                 val body = JSONArray().put(
                     JSONArray()
-                        .put(JSONArray().put("مرحباً @@0@@\n~~~RG1~~~\nوداعاً"))
+                        .put(JSONArray().put("مرحباً\n~~~RG1~~~\nوداعاً"))
                 ).toString()
                 Response.Builder()
                     .request(chain.request())
@@ -1590,7 +1590,7 @@ class RpgmCoreLogicTest {
                         .build()
 
                     url.contains("api-edge.cognitive.microsofttranslator.com") -> {
-                        val json = """[{"translations":[{"text":"أهلاً @@0@@"}]},{"translations":[{"text":"انطلق"}]}]"""
+                        val json = """[{"translations":[{"text":"أهلاً"}]},{"translations":[{"text":"انطلق"}]}]"""
                         Response.Builder()
                             .request(chain.request())
                             .protocol(Protocol.HTTP_1_1)
@@ -1885,7 +1885,11 @@ class RpgmCoreLogicTest {
 
     @Test
     fun localTranslatorEngine_mlkitMode_usesSafeTokensAndFallsBackWithoutLeakingGarbage() = runTest {
-        val engine = LocalTranslatorEngine()
+        val engine = LocalTranslatorEngine(
+            extractionFilterProvider = {
+                com.example.data.ExtractionFilterConfig(inlinePattern = com.example.data.HideTagInlinePattern.SAFE_QX)
+            }
+        )
         val userGlossary = listOf(
             GlossaryEntry("Fire Sword", "Fire Sword", "نصل اللهب")
         )
