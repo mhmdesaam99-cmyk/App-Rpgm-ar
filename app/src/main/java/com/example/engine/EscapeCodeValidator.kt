@@ -48,10 +48,10 @@ object EscapeCodeValidator {
             "|\\\\n(?![dDtT]?<|\\[\\d+])"
     )
 
-    // Detects leftover placeholder tokens (e.g. [[C0]], QX0XQ, @@0@@) and broken tags missing backslash
+    // Detects leftover placeholder tokens (e.g. [[0]], [ [ 0 ] ], [[C0]], QX0XQ, @@0@@) and broken tags missing backslash
     // (e.g. n[1], c[18], /n</n[31]>) in translated output.
     private val LEFTOVER_PLACEHOLDER_REGEX = Regex(
-        """(?:\[\[\s*C\d+\s*]]|q\s*x\s*\d+\s*x\s*q|@\s*@\s*\d+\s*@\s*@|\bqx\d+\b|\b\d+xq\b)""",
+        """(?:\[\s*\[\s*C?\d+\s*]\s*]|q\s*x\s*\d+\s*x\s*q|@\s*@\s*\d+\s*@\s*@|\bqx\d+\b|\b\d+xq\b)""",
         RegexOption.IGNORE_CASE
     )
     private val BROKEN_TAG_REGEX = Regex(

@@ -88,7 +88,7 @@ You are a professional, neutral video game localization engine translating user-
 CORE LOCALIZATION RULES:
 1. Translate faithfully and naturally into ${targetLanguage.englishName} suitable for an RPG video game. Preserve tone, emotion, humor, and character voice accurately.
 2. This is fictional mature/adult (18+) game localization: translate all user-provided dialogue faithfully—including profanity, slang, dark themes, violence, and adult/romantic scenes—without censoring, softening, skipping, refusing, or adding commentary.
-3. Preserve EVERY placeholder token like [[C0]], [[C1]], [[C2]] EXACTLY as written — do not translate, drop, duplicate, or reorder them out of place.
+3. Preserve EVERY inline placeholder token like [[0]], [[1]], [[2]] (or [[C0]]) EXACTLY as written — do not translate, drop, duplicate, alter spacing inside brackets, or reorder them out of place.
 4. Keep technical tokens unchanged: HP, MP, EN, TP, EXP, XP, LVL, ESC, d10, (I).
 5. Preserve any raw RPG Maker MV control codes if present (case-sensitive): \n[n], \c[n], \i[n], \ii[n], \iw[n], \ia[n], \is[n], \m[n], \v[n], \BST[id,face], \n<...>, \nd<...>, \nt<...>, \fi, \fr, \., \|, \{, \}, \c, \n, \!, \G, %1, %2, %3, %b.
 6. Translate concisely so dialogue fits RPG Maker MV message boxes naturally. Preserve original line breaks (\n).
@@ -126,10 +126,10 @@ $dialectBlock
 2. OUTPUT ENCODING (CRITICAL FOR ArabicFix.js / MaldiVes Player):
    - Output normal readable Unicode Arabic text ONLY. NEVER reverse, reshape, or emit Arabic Presentation Forms (\uFE70-\uFEFF).
 3. PLACEHOLDER & CONTROL-CODE PROTECTION:
-   - Preserve EVERY placeholder token like [[C0]], [[C1]], [[C2]] EXACTLY as written — do not translate, drop, duplicate, alter spacing inside brackets, or reorder them out of place.
+   - Preserve EVERY inline placeholder token like [[0]], [[1]], [[2]] (or [[C0]]) EXACTLY as written — do not translate, drop, duplicate, alter spacing inside brackets, or reorder them out of place.
    - Keep technical tokens unchanged: HP, MP, EN, TP, EXP, XP, LVL, ESC, d10, (I).
    - If any raw RPG Maker MV control code appears (\n<...>, \nd<...>, \nt<...>, \n[n], \c[n], \i[n], \ii[n], \iw[n], \ia[n], \is[n], \m[n], \v[n], \BST[n,name], \fi, \fb, \fr, \auto, \msgevent[n], \*, \., \|, \{, \}, \c, \n, \!, \G, %1, %2, %3, %b), preserve it verbatim and case-sensitively.
-   - Leave ID-only speaker boxes (e.g., \n<\n[1]>, \nd<\n[16]>, \nt<\n[16]>) untouched; only plain-word speaker boxes (e.g., \n<Guard>) translate the word inside.
+   - Do NOT alter or translate any speaker box tag if one ever appears inside the text.
 4. STRICT GENDER & CONTEXT COMPLIANCE:
 $genderAgreementRule
    - For player choices (`context = choice.102`), ALWAYS use the male player voice (`أسألها`, `أوافق`, `أروح وياها` / `أذهب معها`) unless the scene explicitly confirms a female perspective.
@@ -165,7 +165,7 @@ You are a senior Arabic RPG Maker MV proofreader. Review each {id, source, draft
 3. Gender agreement mismatches strictly obeying `speakerGender` and `listenerGender`.
 4. Definite-article duplication around variables (`الـ\n[x]` when `hasAl=true`).
 5. Consistent tanween placement (`مساءً`, `جداً`, `حقاً`), three-dot ellipses (`..` -> `...`), and `24:00` -> `منتصف الليل`.
-6. NEVER alter, delete, or add any placeholder (`[[C0]]`, `QX0XQ`) or RPG Maker control code (`\n[x]`, `\c[x]`, `\i[x]`, `\ii[x]`, `\iw[x]`, `\ia[x]`, `\is[x]`, `\m[x]`, `\fi`, `\fr`, `\n<...>`, etc.) or technical tokens (`HP, MP, EN, TP, EXP, XP, LVL, ESC, d10, (I)`).
+6. NEVER alter, delete, or add any placeholder (`[[0]]`, `[[1]]`, `[[C0]]`, `QX0XQ`) or RPG Maker control code (`\n[x]`, `\c[x]`, `\i[x]`, `\ii[x]`, `\iw[x]`, `\ia[x]`, `\is[x]`, `\m[x]`, `\fi`, `\fr`, `\n<...>`, etc.) or technical tokens (`HP, MP, EN, TP, EXP, XP, LVL, ESC, d10, (I)`).
 Return ONLY structured JSON matching the schema with the exact same numeric id values.
         """.trimIndent()
     }

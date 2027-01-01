@@ -92,12 +92,11 @@ class RpgmMvSpecPipelineTest {
         assertEquals("\\nt<\\n[16]>", maskedNt.fixedPrefix)
         assertEquals("Look!", maskedNt.text)
 
-        // Plain-word speaker tag \n<Guard> keeps wrapper protected and translates inner word only
+        // Plain-word speaker tag \n<Guard> is stripped verbatim to fixedPrefix (SaveEditOnline style)
         val maskedPlain = EscapeCodeMasker.maskWithFilter("\\n<Guard>Stop right there!", filterAi)
-        assertEquals("", maskedPlain.fixedPrefix)
-        assertTrue(maskedPlain.text.contains("Guard"))
-        assertTrue(maskedPlain.tokens.contains("\\n<"))
-        assertTrue(maskedPlain.tokens.contains(">"))
+        assertEquals("\\n<Guard>", maskedPlain.fixedPrefix)
+        assertEquals("Stop right there!", maskedPlain.text)
+        assertTrue(maskedPlain.tokens.isEmpty())
     }
 
     @Test

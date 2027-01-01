@@ -613,16 +613,11 @@ class TranslationForegroundService : Service() {
         val localQualityRepo = AppRuntime.getLocalQualityRepository(applicationContext)
         val apiKeyStore = AppRuntime.getApiKeyStore(applicationContext)
 
-        // Silent, always-on internal protection config:
-        // Cloud AI (Gemini/OpenAI) uses [[C0]], free MT & local engines keep QX0XQ.
-        val inlinePattern = if (provider.requiresApiKey) {
-            com.example.data.HideTagInlinePattern.BRACKET_C
-        } else {
-            com.example.data.HideTagInlinePattern.SAFE_QX
-        }
+        // Silent, always-on SaveEditOnline-style Hide Tags:
+        // Leading/trailing tags stay verbatim in prefix/suffix, and only inline tags use [[0]].
         val extractionFilter = com.example.data.ExtractionFilterConfig(
             hideTags = true,
-            inlinePattern = inlinePattern,
+            inlinePattern = com.example.data.HideTagInlinePattern.BRACKET_NUM,
             hideDuplicates = true,
             includeScripts = false,
             skipPureTagLines = true,
@@ -946,6 +941,7 @@ class TranslationForegroundService : Service() {
                 // validate token integrity BEFORE proofreading. If a token is lost or corrupted,
                 // automatically retry that SINGLE line once before falling back to original text.
                 val extraWarningRepIds = mutableSetOf<Int>()
+                val safetyHandledRepIds = mutableSetOf<Int>()
                 val unmaskedDraftMap = if (maskExternally) {
                     buildMap<Int, String> {
                         for (origEntry in batch) {
@@ -953,6 +949,58 @@ class TranslationForegroundService : Service() {
                             val mask = masksById[repId]
                             if (mask != null && mask.text.isBlank()) {
                                 put(repId, mask.fixedPrefix + mask.fixedSuffix)
+                                continue
+                            }
+                            if (repId in result.safetyBlockedIds) {
+                                safetyHandledRepIds.add(repId)
+                                val blockReason = result.safetyBlockReasons[repId] ?: "SAFETY"
+                                AppRuntime.appendLog(
+                                    LogLevel.WARN,
+                                    entity.fileName,
+                                    "محتوى محظور من فلتر أمان Gemini في السطر #$repId ($blockReason) — جاري توجيهه تلقائياً إلى Google Translate المجاني."
+                                )
+                                val fallbackRes = try {
+                                    AppRuntime.standardEngine.translateBatchWithFallback(
+                                        apiKey = "",
+                                        targetLanguage = targetLanguage,
+                                        batch = listOf(origEntry),
+                                        modelId = com.example.engine.StandardTranslatorEngine.ENGINE_GOOGLE,
+                                        fallbackModels = com.example.engine.StandardTranslatorEngine.DEFAULT_ENGINE_CHAIN
+                                            .filter { it != com.example.engine.StandardTranslatorEngine.ENGINE_GOOGLE },
+                                        glossary = outboundGlossary,
+                                        validateEscapeCodes = true,
+                                        onSplittingStatus = {},
+                                        onRateLimitWaitSeconds = {},
+                                        onModelSwitched = {},
+                                        onLog = { lvl, msg -> AppRuntime.appendLog(lvl, entity.fileName, msg) }
+                                    )
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    null
+                                }
+                                val fallbackText = fallbackRes?.translated?.get(repId)
+                                val fallbackOk = fallbackText != null &&
+                                    repId !in fallbackRes.keptOriginalIds &&
+                                    repId !in fallbackRes.escapeMismatchIds &&
+                                    com.example.engine.EscapeCodeValidator.validate(origEntry.text, fallbackText).isValid &&
+                                    !com.example.engine.EscapeCodeMasker.hasUnrestoredSafeTokens(fallbackText)
+                                if (fallbackOk && fallbackText != null) {
+                                    AppRuntime.appendLog(
+                                        LogLevel.INFO,
+                                        entity.fileName,
+                                        "تمت ترجمة السطر #$repId عبر Google Translate المجاني بعد حظره من فلتر أمان Gemini."
+                                    )
+                                    put(repId, fallbackText)
+                                } else {
+                                    AppRuntime.appendLog(
+                                        LogLevel.WARN,
+                                        entity.fileName,
+                                        "محتوى محظور من فلتر أمان Gemini في السطر #$repId — تعذرت ترجمته عبر البديل المجاني، أُبقي النص الأصلي."
+                                    )
+                                    put(repId, origEntry.text)
+                                    extraWarningRepIds.add(repId)
+                                }
                                 continue
                             }
                             val translatedText = result.translated[repId]
@@ -1041,7 +1089,7 @@ class TranslationForegroundService : Service() {
 
                 // Optional fast second-pass Arabic proofreading on clean translated entries
                 val proofreadMap = if (enableProofreading && targetLanguage == TargetLanguage.ARABIC) {
-                    val skippedIds = result.keptOriginalIds + extraWarningRepIds
+                    val skippedIds = result.keptOriginalIds + extraWarningRepIds + safetyHandledRepIds
                     val cleanEntries = batch.filter { it.id !in skippedIds }
                     if (cleanEntries.isNotEmpty()) {
                         AppRuntime.updateSnapshot { it.copy(isProofreading = true) }

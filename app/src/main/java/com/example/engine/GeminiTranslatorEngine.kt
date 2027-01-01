@@ -48,7 +48,9 @@ data class BatchTranslationResult(
     val translated: Map<Int, String>,
     val keptOriginalIds: Set<Int>,
     val hadSplitFallback: Boolean = false,
-    val escapeMismatchIds: Set<Int> = emptySet()
+    val escapeMismatchIds: Set<Int> = emptySet(),
+    val safetyBlockedIds: Set<Int> = emptySet(),
+    val safetyBlockReasons: Map<Int, String> = emptyMap()
 )
 
 /**
@@ -345,6 +347,8 @@ class GeminiTranslatorEngine(
         val translated = linkedMapOf<Int, String>()
         val keptOriginal = linkedSetOf<Int>()
         val escapeMismatchIds = linkedSetOf<Int>()
+        val safetyBlockedIds = linkedSetOf<Int>()
+        val safetyBlockReasons = linkedMapOf<Int, String>()
         var didSplit = false
 
         suspend fun processRecursive(items: List<ExtractedEntry>, depth: Int) {
@@ -403,9 +407,18 @@ class GeminiTranslatorEngine(
                     if (items.size <= 1) {
                         val single = items.first()
                         Log.w(TAG, "Preserving original text for id=${single.id}: ${outcome.reason}")
-                        onLog(LogLevel.WARN, "أُبقي السطر #${single.id} أصلياً: ${outcome.reason}")
                         translated[single.id] = single.text
                         keptOriginal.add(single.id)
+                        if (isSafetyBlockReason(outcome.reason)) {
+                            safetyBlockedIds.add(single.id)
+                            safetyBlockReasons[single.id] = outcome.reason
+                            onLog(
+                                LogLevel.WARN,
+                                "محتوى محظور من فلتر أمان Gemini للسطر #${single.id} (${outcome.reason})."
+                            )
+                        } else {
+                            onLog(LogLevel.WARN, "أُبقي السطر #${single.id} أصلياً: ${outcome.reason}")
+                        }
                     } else {
                         onLog(LogLevel.WARN, "تقسيم دفعة (${items.size} نصوص): ${outcome.reason}")
                         val mid = items.size / 2
@@ -446,9 +459,19 @@ class GeminiTranslatorEngine(
                             )
                             currentModelIndex = nextIdx
                             val repaired = (retryOutcome as? ApiCallOutcome.Parsed)?.map?.get(entry.id)
+                            val retryBlockReason = (retryOutcome as? ApiCallOutcome.RetryableBatchSplit)?.reason
                             if (repaired != null && EscapeCodeValidator.validate(entry.text, repaired).isValid) {
                                 translated[entry.id] = repaired
                                 onLog(LogLevel.INFO, "تم إصلاح رموز التحكم للسطر #${entry.id} بنجاح.")
+                            } else if (retryBlockReason != null && isSafetyBlockReason(retryBlockReason)) {
+                                translated[entry.id] = entry.text
+                                keptOriginal.add(entry.id)
+                                safetyBlockedIds.add(entry.id)
+                                safetyBlockReasons[entry.id] = retryBlockReason
+                                onLog(
+                                    LogLevel.WARN,
+                                    "محتوى محظور من فلتر أمان Gemini للسطر #${entry.id} ($retryBlockReason)."
+                                )
                             } else {
                                 translated[entry.id] = entry.text
                                 keptOriginal.add(entry.id)
@@ -499,10 +522,20 @@ class GeminiTranslatorEngine(
                         )
                         currentModelIndex = nextIdx
                         val retried = (retryOutcome as? ApiCallOutcome.Parsed)?.map?.get(entry.id)
+                        val echoBlockReason = (retryOutcome as? ApiCallOutcome.RetryableBatchSplit)?.reason
                         val escapeOk = retried != null && (!validateEscapeCodes || EscapeCodeValidator.validate(entry.text, retried).isValid)
                         if (retried != null && escapeOk && !PostCorrectionRules.isUntranslatedLatinEcho(entry.text, retried)) {
                             translated[entry.id] = retried
                             onLog(LogLevel.INFO, "تمت إعادة ترجمة السطر #${entry.id} بنجاح.")
+                        } else if (echoBlockReason != null && isSafetyBlockReason(echoBlockReason)) {
+                            translated[entry.id] = entry.text
+                            keptOriginal.add(entry.id)
+                            safetyBlockedIds.add(entry.id)
+                            safetyBlockReasons[entry.id] = echoBlockReason
+                            onLog(
+                                LogLevel.WARN,
+                                "محتوى محظور من فلتر أمان Gemini للسطر #${entry.id} ($echoBlockReason)."
+                            )
                         } else {
                             keptOriginal.add(entry.id)
                             onLog(LogLevel.WARN, "السطر #${entry.id} لا يزال بالإنجليزية بعد إعادة المحاولة — تم تمييزه بتنبيه للمراجعة.")
@@ -525,7 +558,9 @@ class GeminiTranslatorEngine(
             translated = translated,
             keptOriginalIds = keptOriginal,
             hadSplitFallback = didSplit,
-            escapeMismatchIds = escapeMismatchIds
+            escapeMismatchIds = escapeMismatchIds,
+            safetyBlockedIds = safetyBlockedIds,
+            safetyBlockReasons = safetyBlockReasons
         )
     }
 
@@ -1285,6 +1320,16 @@ Return ONLY the JSON array.
             "SPII",
             "OTHER"
         )
+
+        internal fun isSafetyBlockReason(reason: String): Boolean {
+            val upper = reason.uppercase(Locale.US)
+            return upper.contains("PROHIBITED_CONTENT") ||
+                upper.contains("SAFETY") ||
+                upper.contains("PROMPT BLOCKED") ||
+                upper.contains("RECITATION") ||
+                upper.contains("BLOCKLIST") ||
+                upper.contains("SPII")
+        }
 
         private fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .retryOnConnectionFailure(true)

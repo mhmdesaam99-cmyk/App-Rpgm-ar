@@ -7,18 +7,21 @@ enum class HideTagInlinePattern(
 ) {
     SAFE_QX("safe_qx", "آمن للمترجم الآلي (QX0XQ)", "QX0XQ"),
     COMPACT_AT("compact_at", "مضغوط بالرموز (@@0@@)", "@@0@@"),
-    BRACKET_C("bracket_c", "رموز AI ([[C0]])", "[[C0]]");
+    BRACKET_C("bracket_c", "رموز AI ([[C0]])", "[[C0]]"),
+    BRACKET_NUM("bracket_num", "رموز رقمية ([[0]])", "[[0]]");
 
     fun formatToken(index: Int): String = when (this) {
         SAFE_QX -> "QX${index}XQ"
         COMPACT_AT -> "@@${index}@@"
         BRACKET_C -> "[[C${index}]]"
+        BRACKET_NUM -> "[[${index}]]"
     }
 
     fun tokenBranchRegex(): String = when (this) {
         SAFE_QX -> """QX\d+XQ"""
         COMPACT_AT -> """@@\d+@@"""
         BRACKET_C -> """\[\[\s*C\d+\s*]]"""
+        BRACKET_NUM -> """\[\s*\[\s*\d+\s*]\s*]"""
     }
 
     fun isToken(value: String): Boolean = when (this) {
@@ -41,9 +44,12 @@ enum class HideTagInlinePattern(
                         inner.substring(1).all { it.isDigit() }
                 }
         }
+        BRACKET_NUM -> BRACKET_NUM_EXACT_REGEX.matches(value.trim())
     }
 
     companion object {
+        private val BRACKET_NUM_EXACT_REGEX = Regex("""\[\s*\[\s*\d+\s*]\s*]""")
+
         fun fromRaw(raw: String?): HideTagInlinePattern =
             entries.firstOrNull { it.rawValue.equals(raw, ignoreCase = true) } ?: SAFE_QX
     }
@@ -119,7 +125,6 @@ data class ExtractionFilterConfig(
                 add("""\\[vV](?![a-zA-Z\[<])""")
             }
             if (hideNewlineEscapes) {
-                add("""\r?\n""")
                 add("""\\n(?![dDtT]?<|\[\d+])""")
             }
         }

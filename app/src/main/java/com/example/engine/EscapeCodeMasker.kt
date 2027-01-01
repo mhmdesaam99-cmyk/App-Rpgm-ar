@@ -19,6 +19,14 @@ object EscapeCodeMasker {
         val paddedAfter: List<Boolean> = emptyList()
     )
 
+    data class SplitText(
+        val prefix: String,
+        val body: String,
+        val suffix: String
+    ) {
+        val hasProtectedEdges: Boolean get() = prefix.isNotEmpty() || suffix.isNotEmpty()
+    }
+
     sealed interface Segment {
         data class Text(val value: String) : Segment
         data class Code(val value: String) : Segment
@@ -56,10 +64,12 @@ object EscapeCodeMasker {
 
     // Alphanumeric sentinel used for ML Kit / Free MT (avoids '@' punctuation splitting/garbling)
     private val SAFE_TOKEN_REGEX = Regex("""q\s*x\s*(\d+)\s*x\s*q""", RegexOption.IGNORE_CASE)
-    // Bracket sentinel used for Cloud AI (Gemini / OpenAI) per spec
+    // Bracket sentinel used for Cloud AI (Gemini / OpenAI) per legacy spec
     private val BRACKET_C_TOKEN_REGEX = Regex("""\[\[\s*C(\d+)\s*]]""", RegexOption.IGNORE_CASE)
+    // Flexible numeric bracket sentinel ([[0]], [[ 0 ]], [ [ 0 ] ]) for SaveEditOnline-style Hide Tags
+    private val BRACKET_NUM_TOKEN_REGEX = Regex("""\[\s*\[\s*(\d+)\s*]\s*]""")
     private val LEFTOVER_TOKEN_REGEX = Regex(
-        """(?:\[\[\s*C\d+\s*]]|q\s*x\s*\d+\s*x\s*q|@\s*@\s*\d+\s*@\s*@|\bqx\d+\b|\b\d+xq\b)""",
+        """(?:\[\s*\[\s*C?\d+\s*]\s*]|q\s*x\s*\d+\s*x\s*q|@\s*@\s*\d+\s*@\s*@|\bqx\d+\b|\b\d+xq\b)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -260,6 +270,168 @@ object EscapeCodeMasker {
      *    so translators never see garbled words like `QX0XQI'm` or `QX0XQQX1XQ`.
      *    Those synthetic spaces are removed verbatim during [unmaskWithFilter].
      */
+    /**
+     * Splits text into three clean parts matching `translate.saveeditonline.com` "Hide tags":
+     * - [SplitText.prefix]: consecutive leading whitespace + `Notify: `, speaker tags (`\n<...>`,
+     *   `\nd<...>`, `\nt<...>` including nested `\n[x]`), bracket codes, `\fi`/`\fb`/`\fr`/`\BST`,
+     *   standalone `\c`/`\v`, single control symbols (`\{`, `\}`, `\.`, `\|`, `\!`, `\*`, `\G`, etc.),
+     *   and trailing whitespace right after the last leading tag.
+     * - [SplitText.suffix]: consecutive trailing RPG Maker control codes, trailing literal `\n`,
+     *   and trailing whitespace (scanned right-to-left to avoid catastrophic regex backtracking).
+     * - [SplitText.body]: clean middle text sent to the translator.
+     */
+    fun splitPrefixSuffix(
+        input: String,
+        filter: com.example.data.ExtractionFilterConfig = ALL_TAGS_SPLIT_FILTER
+    ): SplitText {
+        if (input.isEmpty() || !filter.hideTags) return SplitText("", input, "")
+
+        val activePrefixRegex = buildPrefixTokenRegex(filter)
+        var start = 0
+        var matchedAnyPrefixTag = false
+        if (activePrefixRegex != null) {
+            while (start < input.length) {
+                var wsEnd = start
+                while (wsEnd < input.length && input[wsEnd].isWhitespace()) wsEnd++
+                val m = activePrefixRegex.matchAt(input, wsEnd) ?: break
+                start = m.range.last + 1
+                matchedAnyPrefixTag = true
+            }
+            if (matchedAnyPrefixTag) {
+                while (start < input.length && (input[start] == ' ' || input[start] == '\t')) {
+                    start++
+                }
+            }
+        }
+        val fixedPrefix = input.substring(0, start)
+
+        val suffixTokenRegex = buildSuffixTokenRegex(filter)
+        var end = input.length
+        while (end > start) {
+            val ch = input[end - 1]
+            if (ch.isWhitespace()) {
+                end--
+                continue
+            }
+            // Always hold trailing literal "\n" escapes (e.g. "\*House \n[68]\n") in suffix
+            if (end - start >= 2 && input[end - 2] == '\\' && input[end - 1] == 'n') {
+                end -= 2
+                continue
+            }
+            val matchedStart = findTrailingTagStart(input, start, end, suffixTokenRegex)
+            if (matchedStart != null) {
+                end = matchedStart
+            } else {
+                break
+            }
+        }
+        val fixedSuffix = input.substring(end)
+        val body = input.substring(start, end)
+        return SplitText(prefix = fixedPrefix, body = body, suffix = fixedSuffix)
+    }
+
+    private fun findTrailingTagStart(
+        input: String,
+        minStart: Int,
+        end: Int,
+        suffixRegex: Regex?
+    ): Int? {
+        if (suffixRegex == null || end <= minStart) return null
+        // Bound the right-hand scan window so huge dialogue lines remain O(1).
+        val windowStart = (end - 48).coerceAtLeast(minStart)
+        val window = input.substring(windowStart, end)
+        val lastMatch = suffixRegex.findAll(window).lastOrNull { it.range.last + 1 == window.length }
+            ?: return null
+        val candidateStart = windowStart + lastMatch.range.first
+        // Guard against matching "\n" inside "\n[68]" or "\c" inside "\c[1]" or escaped backslashes
+        val value = lastMatch.value
+        if (value.equals("\\n", ignoreCase = true) && candidateStart > minStart && input[candidateStart - 1] == '\\') {
+            return null
+        }
+        return candidateStart
+    }
+
+    private fun buildPrefixTokenRegex(filter: com.example.data.ExtractionFilterConfig): Regex? {
+        val branches = buildList {
+            if (filter.hidePluginAndPlaceholders) {
+                add("""(?i:Notify:)\s*""")
+            }
+            if (filter.hideSpeakerTags) {
+                add("""\\[nN][dDtT]?<(?:\\[nN]\[\d+]|[^>])*>""")
+                add("""\\[A-Za-z_]+<[^>]*>""")
+            }
+            if (filter.hideColorsAndStyles) {
+                val alt = listOf("ii", "ia", "iw", "is", "nt", "nf", "[cCiImM]").joinToString("|")
+                add("""\\(?i:$alt)\[\d+]""")
+            }
+            if (filter.hidePluginAndPlaceholders) {
+                add("""\\(?!(?:[nNvVpPcCiI]|(?i:ii|ia|iw|is|m|nt|nf))\[)[a-zA-Z_]+\[[^\]]*]""")
+            }
+            if (filter.hideColorsAndStyles) {
+                add("""\\(?i:fi|fb|fr)""")
+                add("""\\(?:fn|fs)(?![a-zA-Z])""")
+                add("""\\[cC](?!\[|[A-Za-z])""")
+                add("""\\[{}]""")
+            }
+            if (filter.hidePluginAndPlaceholders) {
+                add("""\\(?i:BST)(?!\[)""")
+            }
+            if (filter.hideFlowAndWait) {
+                add("""\\(?:auto|nw|nc)(?![a-zA-Z])""")
+                add("""\\[vV](?!\[|[A-Za-z])""")
+                add("""\\[.!|><^$*#\\]""")
+            }
+            if (filter.hideNamesAndVars) {
+                add("""\\[gG](?![a-zA-Z])""")
+            }
+            if (filter.hideNewlineEscapes) {
+                add("""\\n(?![dDtT]?<|\[\d+])""")
+            }
+        }
+        if (branches.isEmpty()) return null
+        return Regex(branches.joinToString("|"))
+    }
+
+    private fun buildSuffixTokenRegex(filter: com.example.data.ExtractionFilterConfig): Regex? {
+        val branches = buildList {
+            if (filter.hideColorsAndStyles) {
+                val alt = listOf("ii", "ia", "iw", "is", "nt", "nf", "[cCiImM]").joinToString("|")
+                add("""\\(?i:$alt)\[\d+]""")
+            }
+            if (filter.hidePluginAndPlaceholders) {
+                add("""\\(?!(?:[nNvVpPcCiI]|(?i:ii|ia|iw|is|m|nt|nf))\[)[a-zA-Z_]+\[[^\]]*]""")
+                add("""\\(?i:BST)(?!\[)""")
+            }
+            if (filter.hideColorsAndStyles) {
+                add("""\\(?i:fi|fb|fr)""")
+                add("""\\(?:fn|fs)(?![a-zA-Z])""")
+                add("""\\[cC](?!\[|[A-Za-z])""")
+                add("""\\[{}]""")
+            }
+            if (filter.hideFlowAndWait) {
+                add("""\\(?:auto|nw|nc)(?![a-zA-Z])""")
+                add("""\\[vV](?!\[|[A-Za-z])""")
+                add("""\\[.!|><^$*#\\]""")
+            }
+            if (filter.hideNamesAndVars) {
+                add("""\\[gG](?![a-zA-Z])""")
+            }
+        }
+        if (branches.isEmpty()) return null
+        return Regex(branches.joinToString("|"))
+    }
+
+    private val ALL_TAGS_SPLIT_FILTER = com.example.data.ExtractionFilterConfig(
+        hideTags = true,
+        inlinePattern = com.example.data.HideTagInlinePattern.BRACKET_NUM,
+        hideNamesAndVars = true,
+        hideColorsAndStyles = true,
+        hideFlowAndWait = true,
+        hideSpeakerTags = true,
+        hidePluginAndPlaceholders = true,
+        hideNewlineEscapes = true
+    )
+
     fun maskWithFilterAndGlossary(
         input: String,
         filter: com.example.data.ExtractionFilterConfig,
@@ -268,49 +440,21 @@ object EscapeCodeMasker {
         if (input.isEmpty()) return MaskedText(input, emptyList())
         val activeRegex = if (filter.hideTags) filter.buildActiveTagRegex() else null
 
-        val isPureTagsOnly = activeRegex != null && activeRegex.replace(input, "").none { it.isLetter() }
-        var start = 0
-        if (activeRegex != null) {
-            while (start < input.length) {
-                val match = activeRegex.find(input, start) ?: break
-                if (match.range.first != start) break
-                if (!isPureTagsOnly && !isStructuralFrameTag(match.value)) break
-                // Keep speaker name boxes that contain translatable text (e.g. \n<Guard>) inside
-                // the body so their wrapper is protected while the speaker name gets translated.
-                if (!isPureTagsOnly && isTranslatableSpeakerTag(match.value)) break
-                start = match.range.last + 1
-            }
+        val split = if (activeRegex != null) {
+            splitPrefixSuffix(input, filter)
+        } else {
+            SplitText("", input, "")
         }
-        val fixedPrefix = input.substring(0, start)
+        val fixedPrefix = split.prefix
+        val fixedSuffix = split.suffix
+        val body = split.body
 
-        var end = input.length
-        if (activeRegex != null && start < end) {
-            val middleMatches = activeRegex.findAll(input.substring(start, end)).toList()
-            var idx = middleMatches.lastIndex
-            while (idx >= 0) {
-                val m = middleMatches[idx]
-                val absStart = start + m.range.first
-                val absEnd = start + m.range.last + 1
-                if (absEnd == end && (isPureTagsOnly || (isStructuralFrameTag(m.value) && !isTranslatableSpeakerTag(m.value)))) {
-                    end = absStart
-                    idx--
-                } else {
-                    break
-                }
-            }
-        }
-        // Always hold trailing literal "\n" escapes (e.g. map displayName "\*House \n[68]\n")
-        // outside the translator so they never jump before the translated Arabic text.
-        while (end - start >= 2 && input[end - 2] == '\\' && input[end - 1] == 'n') {
-            end -= 2
-        }
-        val fixedSuffix = input.substring(end)
-        val body = input.substring(start, end)
-        if (body.isEmpty()) {
+        // If cleanBody is empty or contains zero letters after stripping edges, skip translation.
+        if (body.isEmpty() || (activeRegex != null && activeRegex.replace(body, "").none { it.isLetter() })) {
             return MaskedText(
                 text = "",
                 tokens = emptyList(),
-                fixedPrefix = fixedPrefix,
+                fixedPrefix = fixedPrefix + body,
                 fixedSuffix = fixedSuffix
             )
         }
@@ -338,34 +482,8 @@ object EscapeCodeMasker {
                 if (match.range.first > cursor) {
                     sb.append(body, cursor, match.range.first)
                 }
-                val speakerMatch = if (filter.hideSpeakerTags) SPEAKER_TAG_PARTS_REGEX.matchEntire(match.value) else null
-                if (speakerMatch != null && isTranslatableSpeakerTag(match.value)) {
-                    val opener = speakerMatch.groupValues[1]
-                    val inner = speakerMatch.groupValues[2]
-                    val closer = speakerMatch.groupValues[3]
-                    appendProtectedToken(opener, inner.firstOrNull())
-                    if (filter.hideNamesAndVars || filter.hideColorsAndStyles || filter.hideFlowAndWait || filter.hidePluginAndPlaceholders) {
-                        var innerCursor = 0
-                        for (innerMatch in INNER_CODE_REGEX.findAll(inner)) {
-                            if (innerMatch.range.first > innerCursor) {
-                                sb.append(inner, innerCursor, innerMatch.range.first)
-                            }
-                            val nextInner = if (innerMatch.range.last + 1 < inner.length) inner[innerMatch.range.last + 1] else closer.firstOrNull()
-                            appendProtectedToken(innerMatch.value, nextInner)
-                            innerCursor = innerMatch.range.last + 1
-                        }
-                        if (innerCursor < inner.length) {
-                            sb.append(inner, innerCursor, inner.length)
-                        }
-                    } else {
-                        sb.append(inner)
-                    }
-                    val afterCloser = if (match.range.last + 1 < body.length) body[match.range.last + 1] else null
-                    appendProtectedToken(closer, afterCloser)
-                } else {
-                    val nextChar = if (match.range.last + 1 < body.length) body[match.range.last + 1] else null
-                    appendProtectedToken(match.value, nextChar)
-                }
+                val nextChar = if (match.range.last + 1 < body.length) body[match.range.last + 1] else null
+                appendProtectedToken(match.value, nextChar)
                 cursor = match.range.last + 1
             }
             if (cursor < body.length) {
@@ -444,10 +562,6 @@ object EscapeCodeMasker {
         )
     }
 
-    private val STRUCTURAL_FRAME_TAG_REGEX = Regex(
-        """^(?:\\[nN](?:[dDtTaAgGpP])?<[^>]*>|\\[cCiI]\[\d+\]|\\(?i:fi|fb|fr|BST)|\\(?:fn|fs|auto|nw|nc)|\\[cC{}]|\\[.!|<>^$*#\\]|\\[gG](?![a-zA-Z])|\r?\n|\\n(?![dDtT]?<|\[\d+]))$"""
-    )
-
     private val SPEAKER_TAG_PARTS_REGEX = Regex(
         """^(\\[nN](?:[dDtTaAgGpP])?<)([^>]*)(>)$"""
     )
@@ -456,14 +570,9 @@ object EscapeCodeMasker {
         """\\(?i:ii|ia|iw|is|nt|[nNvVpPcCiImM])\[\d+]|\\[a-zA-Z_]+\[[^\]]*]|\\[gGcCvV](?![a-zA-Z\[<])|%\d+|%[a-zA-Z]"""
     )
 
-    private fun isStructuralFrameTag(tag: String): Boolean =
-        STRUCTURAL_FRAME_TAG_REGEX.matches(tag)
-
     /**
-     * Returns true when a speaker name box contains translatable words — including mixed tags
-     * like `\n<Queen \n[122]>` or `\n<King \n[37]>` (wrapper and nested `\n[x]` stay masked
-     * while only the English role word is translated). Pure ID tags (`\n<\n[50]>`, `\nd<\n[3]>`,
-     * `\nt<\n[15]>`) and symbol-only tags (`\n<???>`) return false and are locked completely.
+     * Kept as an internal helper for speaker-role inspection (e.g., tests/diagnostics).
+     * Automatic Hide Tags now strips all leading speaker boxes verbatim into `fixedPrefix`.
      */
     internal fun isTranslatableSpeakerTag(tag: String): Boolean {
         val m = SPEAKER_TAG_PARTS_REGEX.matchEntire(tag) ?: return false
@@ -491,6 +600,7 @@ object EscapeCodeMasker {
                 com.example.data.HideTagInlinePattern.SAFE_QX -> hasUnrestoredSafeTokens(translatedBody)
                 com.example.data.HideTagInlinePattern.COMPACT_AT -> RESTORE_TOKEN_REGEX.containsMatchIn(translatedBody)
                 com.example.data.HideTagInlinePattern.BRACKET_C -> BRACKET_C_TOKEN_REGEX.containsMatchIn(translatedBody)
+                com.example.data.HideTagInlinePattern.BRACKET_NUM -> BRACKET_NUM_TOKEN_REGEX.containsMatchIn(translatedBody)
             }
             return SafeUnmaskResult(text = translatedBody, allRestored = true, hasLeftovers = leftovers)
         }
@@ -502,6 +612,7 @@ object EscapeCodeMasker {
             com.example.data.HideTagInlinePattern.SAFE_QX -> SAFE_TOKEN_REGEX
             com.example.data.HideTagInlinePattern.COMPACT_AT -> RESTORE_TOKEN_REGEX
             com.example.data.HideTagInlinePattern.BRACKET_C -> BRACKET_C_TOKEN_REGEX
+            com.example.data.HideTagInlinePattern.BRACKET_NUM -> BRACKET_NUM_TOKEN_REGEX
         }
 
         val restoredIndices = mutableSetOf<Int>()
@@ -537,6 +648,7 @@ object EscapeCodeMasker {
             com.example.data.HideTagInlinePattern.SAFE_QX -> hasUnrestoredSafeTokens(restored)
             com.example.data.HideTagInlinePattern.COMPACT_AT -> RESTORE_TOKEN_REGEX.containsMatchIn(restored)
             com.example.data.HideTagInlinePattern.BRACKET_C -> BRACKET_C_TOKEN_REGEX.containsMatchIn(restored)
+            com.example.data.HideTagInlinePattern.BRACKET_NUM -> BRACKET_NUM_TOKEN_REGEX.containsMatchIn(restored)
         }
         return SafeUnmaskResult(
             text = restored,
@@ -561,7 +673,7 @@ object EscapeCodeMasker {
     }
 
     /**
-     * Restores placeholders inserted by [maskWithFilter] for `QX0XQ`, `@@0@@`, or `[[C0]]` patterns.
+     * Restores placeholders inserted by [maskWithFilter] for `QX0XQ`, `@@0@@`, `[[C0]]`, or `[[0]]` patterns.
      */
     fun unmaskWithFilter(
         translated: String,
@@ -571,6 +683,7 @@ object EscapeCodeMasker {
         com.example.data.HideTagInlinePattern.SAFE_QX -> unmaskSafeTokensChecked(translated, tokens)
         com.example.data.HideTagInlinePattern.COMPACT_AT -> unmaskWithRegex(translated, tokens, RESTORE_TOKEN_REGEX)
         com.example.data.HideTagInlinePattern.BRACKET_C -> unmaskWithRegex(translated, tokens, BRACKET_C_TOKEN_REGEX)
+        com.example.data.HideTagInlinePattern.BRACKET_NUM -> unmaskWithRegex(translated, tokens, BRACKET_NUM_TOKEN_REGEX)
     }
 
     private fun unmaskWithRegex(

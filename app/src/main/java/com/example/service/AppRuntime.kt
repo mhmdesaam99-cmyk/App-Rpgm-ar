@@ -151,7 +151,16 @@ object AppRuntime {
     val standardEngine: StandardTranslatorEngine by lazy {
         StandardTranslatorEngine(
             extractionFilterProvider = {
-                apiKeyStore?.getExtractionFilter() ?: com.example.data.ExtractionFilterConfig()
+                (apiKeyStore?.getExtractionFilter() ?: com.example.data.ExtractionFilterConfig()).copy(
+                    hideTags = true,
+                    inlinePattern = com.example.data.HideTagInlinePattern.BRACKET_NUM,
+                    hideNamesAndVars = true,
+                    hideColorsAndStyles = true,
+                    hideFlowAndWait = true,
+                    hideSpeakerTags = true,
+                    hidePluginAndPlaceholders = true,
+                    hideNewlineEscapes = true
+                )
             },
             postCorrectionRulesProvider = {
                 localQualityRepository?.getRulesSnapshot().orEmpty()

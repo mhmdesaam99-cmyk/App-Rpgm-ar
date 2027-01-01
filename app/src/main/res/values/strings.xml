@@ -265,6 +265,9 @@
     <string name="review_empty_filter">لا توجد أسطر ضمن هذا التصنيف حالياً.</string>
     <string name="review_edit_dialog_title_fmt">تعديل السطر #%1$d</string>
     <string name="review_edit_field_label">الترجمة العربية</string>
+    <string name="review_edit_full_original_label">النص الأصلي الكامل</string>
+    <string name="review_edit_protected_edges_note">تم فصل الوسوم الطرفية تلقائياً وتُعاد كما هي — الجزء المُرسل للترجمة فقط:</string>
+    <string name="review_edit_clean_body_label">النص المُترجم فقط</string>
     <string name="review_codes_valid">رموز التحكم متطابقة وآمنة (مطابقة دقيقة لحالة الأحرف).</string>
     <string name="review_untranslated_english_warning">تنبيه: يبدو أن النص ما زال يحتوي على ترجمة إنجليزية غير مترجمة.</string>
     <string name="review_restore_auto_action">استعادة الأصل المترجم آلياً</string>

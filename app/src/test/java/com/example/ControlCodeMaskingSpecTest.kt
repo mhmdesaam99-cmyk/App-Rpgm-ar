@@ -43,45 +43,118 @@ class ControlCodeMaskingSpecTest {
     )
 
     @Test
-    fun priority1_pureIdAndSymbolSpeakerTagsAreLockedWhole_mixedTagsTranslateRoleOnly() {
-        val pureCases = listOf(
-            "\\n<\\n[50]>Hello!" to "\\n<\\n[50]>",
-            "\\nd<\\n[3]>Wait!" to "\\nd<\\n[3]>",
-            "\\nt<\\n[15]>Think." to "\\nt<\\n[15]>",
-            "\\n<???>Who?" to "\\n<???>"
+    fun priority1_allLeadingSpeakerTagsStayInPrefixAndOnlyCleanBodyIsTranslated() {
+        val cases = listOf(
+            "\\n<\\n[50]>Hello!" to Pair("\\n<\\n[50]>", "Hello!"),
+            "\\nd<\\n[3]>Wait!" to Pair("\\nd<\\n[3]>", "Wait!"),
+            "\\nt<\\n[15]>Think." to Pair("\\nt<\\n[15]>", "Think."),
+            "\\n<???>Who?" to Pair("\\n<???>", "Who?"),
+            "\\n<Queen \\n[122]>Kneel!" to Pair("\\n<Queen \\n[122]>", "Kneel!"),
+            "\\n<King \\n[37]>Rise!" to Pair("\\n<King \\n[37]>", "Rise!"),
+            "\\n<Soldier>Halt!" to Pair("\\n<Soldier>", "Halt!"),
+            "\\nd<Brigand>Gold!" to Pair("\\nd<Brigand>", "Gold!"),
+            "\\n<Goblin scout>Help! Humans come!\nInform the others!" to
+                Pair("\\n<Goblin scout>", "Help! Humans come!\nInform the others!"),
+            "\\n<Brute>Umi! Umi here?!" to Pair("\\n<Brute>", "Umi! Umi here?!"),
+            "\\nd<Bandit>That's what I wanted to hear!" to
+                Pair("\\nd<Bandit>", "That's what I wanted to hear!")
         )
-        for ((input, expectedPrefix) in pureCases) {
+        for ((input, expected) in cases) {
+            val (expectedPrefix, expectedBody) = expected
             val masked = EscapeCodeMasker.maskWithFilterAndGlossary(input, autoFilter, emptyList())
-            assertEquals("Pure speaker tag should stay in fixedPrefix for $input", expectedPrefix, masked.fixedPrefix)
-            assertFalse("Pure tag must not leak into translatable body for $input", masked.text.contains("\\n"))
-        }
+            assertEquals("Speaker tag must stay in fixedPrefix for $input", expectedPrefix, masked.fixedPrefix)
+            assertEquals("Only cleanBody must be sent for $input", expectedBody, masked.text)
+            assertEquals("", masked.fixedSuffix)
+            assertTrue("No inline tokens expected for $input", masked.tokens.isEmpty())
 
-        val mixedCases = listOf(
-            Triple("\\n<Queen \\n[122]>Kneel!", "Queen", "\\n<الملكة \\n[122]>اركع!"),
-            Triple("\\n<King \\n[37]>Rise!", "King", "\\n<الملك \\n[37]>انهض!"),
-            Triple("\\n<Soldier>Halt!", "Soldier", "\\n<جندي>توقف!"),
-            Triple("\\nd<Brigand>Gold!", "Brigand", "\\nd<قاطع طريق>ذهب!")
-        )
-        for ((input, role, expectedRestored) in mixedCases) {
-            val masked = EscapeCodeMasker.maskWithFilterAndGlossary(input, autoFilter, emptyList())
-            assertTrue("Role '$role' must stay translatable in: ${masked.text}", masked.text.contains(role))
-            assertFalse("Speaker wrapper must be masked in: ${masked.text}", masked.text.contains("<"))
-            assertFalse("Nested actor code must be masked in: ${masked.text}", masked.text.contains("\\n["))
-
-            val fakeOut = masked.text
-                .replace("Queen", "الملكة")
-                .replace("King", "الملك")
-                .replace("Soldier", "جندي")
-                .replace("Brigand", "قاطع طريق")
-                .replace("Kneel!", "اركع!")
-                .replace("Rise!", "انهض!")
-                .replace("Halt!", "توقف!")
-                .replace("Gold!", "ذهب!")
-            val unmasked = EscapeCodeMasker.unmaskWithFilter(fakeOut, masked, HideTagInlinePattern.SAFE_QX)
+            val fakeTranslated = "ترجمة تجريبية"
+            val unmasked = EscapeCodeMasker.unmaskWithFilter(fakeTranslated, masked, HideTagInlinePattern.SAFE_QX)
             assertTrue("Unmask should be clean for $input", unmasked.isClean)
-            assertEquals(expectedRestored, unmasked.text)
+            assertEquals(expectedPrefix + fakeTranslated, unmasked.text)
             assertTrue(EscapeCodeValidator.validate(input, unmasked.text, ignoreCase = false).isValid)
         }
+    }
+
+    @Test
+    fun saveEditOnlineStyle_prefixSuffixAndFlexibleBracketNumTokensWork() {
+        val bracketFilter = autoFilter.copy(inlinePattern = HideTagInlinePattern.BRACKET_NUM)
+
+        val notify = EscapeCodeMasker.maskWithFilter("Notify: \\c[11]You gained XP", bracketFilter)
+        assertEquals("Notify: \\c[11]", notify.fixedPrefix)
+        assertEquals("You gained XP", notify.text)
+        assertEquals("", notify.fixedSuffix)
+
+        val esc = EscapeCodeMasker.maskWithFilter("\\c[10]ESC\\c", bracketFilter)
+        assertEquals("\\c[10]", esc.fixedPrefix)
+        assertEquals("ESC", esc.text)
+        assertEquals("\\c", esc.fixedSuffix)
+
+        val glued = EscapeCodeMasker.maskWithFilter("\\fiyou've", bracketFilter)
+        assertEquals("\\fi", glued.fixedPrefix)
+        assertEquals("you've", glued.text)
+        assertEquals("", glued.fixedSuffix)
+        assertTrue(glued.tokens.isEmpty())
+
+        val pureTags = EscapeCodeMasker.maskWithFilter("\\n<\\n[50]>\\c[1]\\|\\.", bracketFilter)
+        assertEquals("", pureTags.text)
+        assertEquals("\\n<\\n[50]>\\c[1]\\|\\.", pureTags.fixedPrefix + pureTags.fixedSuffix)
+
+        // Inline tag with temporary padding and space-tolerant [[0]] restoration
+        val inlineInput = "You return to \\n[68]'s house..."
+        val inlineMasked = EscapeCodeMasker.maskWithFilter(inlineInput, bracketFilter)
+        assertEquals("", inlineMasked.fixedPrefix)
+        assertEquals("", inlineMasked.fixedSuffix)
+        assertEquals("You return to [[0]] 's house...", inlineMasked.text)
+
+        for (spacedToken in listOf("[[0]]", "[[ 0 ]]", "[ [ 0 ] ]", "[ [0] ]")) {
+            val simulated = "تعود إلى $spacedToken 's منزل..."
+            val restored = EscapeCodeMasker.unmaskWithFilter(simulated, inlineMasked, HideTagInlinePattern.BRACKET_NUM)
+            assertTrue("Restore must be clean for $spacedToken", restored.isClean)
+            assertEquals("تعود إلى \\n[68]'s منزل...", restored.text)
+            assertTrue(EscapeCodeValidator.validate(inlineInput, restored.text, ignoreCase = false).isValid)
+        }
+
+        // Leftover [[0]] or [ [ 0 ] ] must fail validation
+        assertFalse(EscapeCodeValidator.validate("Hi \\n[1]", "مرحباً [[0]]").isValid)
+        assertFalse(EscapeCodeValidator.validate("Hi \\n[1]", "مرحباً [ [ 0 ] ]").isValid)
+    }
+
+    @Test
+    fun geminiSafetyBlock_isClassifiedSeparatelyFromEscapeErrors() = runBlocking {
+        val safetyBody = JSONObject()
+            .put("candidates", JSONArray().put(
+                JSONObject().put("finishReason", "PROHIBITED_CONTENT")
+            )).toString()
+        val engine = com.example.engine.GeminiTranslatorEngine(
+            httpClient = OkHttpClient.Builder().addInterceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(safetyBody.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }.build()
+        )
+        val entry = ExtractedEntry(id = 2767, text = "Some mature line", path = emptyList())
+        val result = engine.translateBatchWithFallback(
+            apiKey = "test-key",
+            targetLanguage = TargetLanguage.ARABIC,
+            batch = listOf(entry),
+            modelId = "gemini-2.5-flash",
+            fallbackModels = emptyList(),
+            glossary = emptyList(),
+            validateEscapeCodes = true,
+            onSplittingStatus = {},
+            onRateLimitWaitSeconds = {},
+            onModelSwitched = {},
+            onLog = { _, _ -> }
+        )
+
+        assertTrue(2767 in result.safetyBlockedIds)
+        assertTrue(result.safetyBlockReasons[2767]?.contains("PROHIBITED_CONTENT") == true)
+        assertTrue(result.escapeMismatchIds.isEmpty())
+        assertTrue(2767 in result.keptOriginalIds)
     }
 
     @Test

@@ -32,38 +32,38 @@ import org.robolectric.annotation.Config
 class ImprovementPlanVerificationTest {
 
     @Test
-    fun speakerNameBox_protectsWrapperAndTranslatesInnerName() {
-        val filter = ExtractionFilterConfig(inlinePattern = HideTagInlinePattern.SAFE_QX)
+    fun speakerNameBox_stripsLeadingSpeakerTagToPrefixAndProtectsVerbatim() {
+        val filter = ExtractionFilterConfig(inlinePattern = HideTagInlinePattern.BRACKET_NUM)
         val input = "\\n<Guard>Halt, traveler!"
         val masked = EscapeCodeMasker.maskWithFilterAndGlossary(input, filter, emptyList())
 
-        assertTrue("Inner speaker name 'Guard' must remain translatable in: ${masked.text}", masked.text.contains("Guard"))
-        assertFalse("Raw \\n< must not remain unmasked in: ${masked.text}", masked.text.contains("\\n<"))
+        assertEquals("\\n<Guard>", masked.fixedPrefix)
+        assertEquals("Halt, traveler!", masked.text)
+        assertFalse(masked.text.contains("\\n<"))
 
-        val fakeTranslated = masked.text.replace("Guard", "حارس").replace("Halt, traveler!", "توقف أيها المسافر!")
-        val unmasked = EscapeCodeMasker.unmaskWithFilter(fakeTranslated, masked, HideTagInlinePattern.SAFE_QX)
+        val fakeTranslated = "توقف أيها المسافر!"
+        val unmasked = EscapeCodeMasker.unmaskWithFilter(fakeTranslated, masked, HideTagInlinePattern.BRACKET_NUM)
 
         assertTrue(unmasked.isClean)
-        assertEquals("\\n<حارس>توقف أيها المسافر!", unmasked.text)
+        assertEquals("\\n<Guard>توقف أيها المسافر!", unmasked.text)
         assertTrue(EscapeCodeValidator.validate(input, unmasked.text, ignoreCase = false).isValid)
     }
 
     @Test
-    fun speakerNameBox_withNestedActorCode_preservesNestedCode() {
-        val filter = ExtractionFilterConfig(inlinePattern = HideTagInlinePattern.SAFE_QX)
+    fun speakerNameBox_withNestedActorCode_stripsWholePrefixVerbatim() {
+        val filter = ExtractionFilterConfig(inlinePattern = HideTagInlinePattern.BRACKET_NUM)
         val input = "\\nd<Soldier \\n[122]>Ready!"
         val masked = EscapeCodeMasker.maskWithFilterAndGlossary(input, filter, emptyList())
 
-        assertTrue("Inner role word 'Soldier' must stay translatable in: ${masked.text}", masked.text.contains("Soldier"))
-        assertTrue("Ready! must stay translatable in: ${masked.text}", masked.text.contains("Ready!"))
-        assertFalse("Wrapper \\nd< must be masked in: ${masked.text}", masked.text.contains("\\nd<"))
-        assertFalse("Nested \\n[122] must be masked in: ${masked.text}", masked.text.contains("\\n[122]"))
+        assertEquals("\\nd<Soldier \\n[122]>", masked.fixedPrefix)
+        assertEquals("Ready!", masked.text)
+        assertFalse(masked.text.contains("\\nd<"))
+        assertFalse(masked.text.contains("\\n[122]"))
 
-        val fakeTranslated = masked.text.replace("Soldier", "جندي").replace("Ready!", "جاهز!")
-        val unmasked = EscapeCodeMasker.unmaskWithFilter(fakeTranslated, masked, HideTagInlinePattern.SAFE_QX)
+        val unmasked = EscapeCodeMasker.unmaskWithFilter("جاهز!", masked, HideTagInlinePattern.BRACKET_NUM)
 
         assertTrue(unmasked.isClean)
-        assertEquals("\\nd<جندي \\n[122]>جاهز!", unmasked.text)
+        assertEquals("\\nd<Soldier \\n[122]>جاهز!", unmasked.text)
         assertTrue(EscapeCodeValidator.validate(input, unmasked.text, ignoreCase = false).isValid)
     }
 
