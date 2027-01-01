@@ -212,7 +212,7 @@ class StandardTranslatorEngine(
                                 val okNoLeftovers = !EscapeCodeMasker.hasUnrestoredSafeTokens(candidate)
                                 val okEscape = !validateEscapeCodes || EscapeCodeValidator.validate(entry.text, candidate).isValid
                                 val notEcho = targetLanguage != TargetLanguage.ARABIC ||
-                                    !PostCorrectionRules.isUntranslatedLatinEcho(entry.text, candidate)
+                                    !PostCorrectionRules.hasArabicTranslationGap(entry.text, candidate)
                                 if (okNoLeftovers && okEscape && notEcho) candidate else null
                             }
                         } else {
@@ -239,7 +239,7 @@ class StandardTranslatorEngine(
                             escapeMismatchIds.add(entry.id)
                         }
                     } else if (targetLanguage == TargetLanguage.ARABIC &&
-                        PostCorrectionRules.isUntranslatedLatinEcho(entry.text, restored)
+                        PostCorrectionRules.hasArabicTranslationGap(entry.text, restored)
                     ) {
                         translated[entry.id] = restored
                         echoCandidates.add(entry to masked)
@@ -248,10 +248,40 @@ class StandardTranslatorEngine(
                     }
                 }
 
-                // Attempt targeted recovery for any lines echoed unchanged in English.
+                // Attempt targeted recovery for any lines echoed unchanged or only partially translated.
                 if (echoCandidates.isNotEmpty()) {
                     var unresolvedEchoes = echoCandidates.toList()
-                    // First retry once by splitting each sentence around control codes (zero placeholders).
+
+                    // First, recover multi-line blocks line-by-line (never dropping lines or merging slots).
+                    if (unresolvedEchoes.any { it.first.text.contains('\n') }) {
+                        val stillEcho = mutableListOf<Pair<ExtractedEntry, EscapeCodeMasker.MaskedText>>()
+                        for (pair in unresolvedEchoes) {
+                            val (entry, _) = pair
+                            if (!entry.text.contains('\n')) {
+                                stillEcho.add(pair)
+                                continue
+                            }
+                            val lineRecovery = translateLineByLineForEcho(
+                                entry = entry,
+                                currentRestored = translated[entry.id].orEmpty(),
+                                engineChainFromCurrent = engineChain.drop(idx),
+                                targetLanguage = targetLanguage,
+                                activeFilter = activeFilter,
+                                glossary = glossary,
+                                validateEscapeCodes = validateEscapeCodes,
+                                postRules = postRules
+                            )
+                            if (lineRecovery.text != null) {
+                                translated[entry.id] = lineRecovery.text
+                            }
+                            if (!lineRecovery.fullyResolved) {
+                                stillEcho.add(pair)
+                            }
+                        }
+                        unresolvedEchoes = stillEcho
+                    }
+
+                    // Next, retry remaining single-line entries by splitting around control codes (zero placeholders).
                     if (unresolvedEchoes.any { EscapeCodeMasker.hasControlCodes(it.first.text) }) {
                         val stillEcho = mutableListOf<Pair<ExtractedEntry, EscapeCodeMasker.MaskedText>>()
                         for ((i, pair) in unresolvedEchoes.withIndex()) {
@@ -296,7 +326,7 @@ class StandardTranslatorEngine(
                                 val u = EscapeCodeMasker.unmaskWithFilter(it, masked, activeFilter.inlinePattern)
                                 val finalized = finalizeTranslatedText(u.text, targetLanguage, postRules)
                                 val okEscape = !validateEscapeCodes || EscapeCodeValidator.validate(entry.text, finalized).isValid
-                                if (u.isClean && okEscape && !PostCorrectionRules.isUntranslatedLatinEcho(entry.text, finalized)) {
+                                if (u.isClean && okEscape && !PostCorrectionRules.hasArabicTranslationGap(entry.text, finalized)) {
                                     finalized
                                 } else null
                             }
@@ -337,7 +367,7 @@ class StandardTranslatorEngine(
                                     val u = EscapeCodeMasker.unmaskWithFilter(it, masked, activeFilter.inlinePattern)
                                     val finalized = finalizeTranslatedText(u.text, targetLanguage, postRules)
                                     val okEscape = !validateEscapeCodes || EscapeCodeValidator.validate(entry.text, finalized).isValid
-                                    if (u.isClean && okEscape && !PostCorrectionRules.isUntranslatedLatinEcho(entry.text, finalized)) {
+                                    if (u.isClean && okEscape && !PostCorrectionRules.hasArabicTranslationGap(entry.text, finalized)) {
                                         finalized
                                     } else null
                                 }
@@ -353,10 +383,14 @@ class StandardTranslatorEngine(
 
                     for ((entry, _) in unresolvedEchoes) {
                         keptOriginal.add(entry.id)
-                        onLog(
-                            LogLevel.WARN,
+                        val currentText = translated[entry.id].orEmpty()
+                        val isPartial = PostCorrectionRules.hasPartialUntranslatedEnglish(entry.text, currentText)
+                        val detailMsg = if (isPartial) {
+                            "السطر #${entry.id} يحتوي على جزء إنجليزي لم يُترجم من جميع المحركات المتاحة — تم تمييزه بتنبيه للمراجعة."
+                        } else {
                             "السطر #${entry.id} أُعيد بالإنجليزية دون ترجمة من جميع المحركات المتاحة — تم تمييزه بتنبيه للمراجعة."
-                        )
+                        }
+                        onLog(LogLevel.WARN, detailMsg)
                     }
                 }
 
@@ -464,10 +498,126 @@ class StandardTranslatorEngine(
         if (!translatedAnySegment) return null
         val rejoined = sb.toString()
         if (!EscapeCodeValidator.validate(sourceText, rejoined).isValid) return null
-        if (targetLanguage == TargetLanguage.ARABIC && PostCorrectionRules.isUntranslatedLatinEcho(sourceText, rejoined)) {
+        if (targetLanguage == TargetLanguage.ARABIC && PostCorrectionRules.hasArabicTranslationGap(sourceText, rejoined)) {
             return null
         }
         return rejoined
+    }
+
+    private data class LineRecoveryOutcome(
+        val text: String?,
+        val fullyResolved: Boolean
+    )
+
+    /**
+     * Recovers a multi-line block (e.g. grouped RPG Maker `401`/`405` dialogue) strictly
+     * line-by-line so exact line count is preserved and no sentence is ever dropped.
+     * Already-clean Arabic lines are reused; untranslated or mixed Arabic/English lines are
+     * re-translated from the original source line alone across the engine chain.
+     */
+    private suspend fun translateLineByLineForEcho(
+        entry: ExtractedEntry,
+        currentRestored: String,
+        engineChainFromCurrent: List<String>,
+        targetLanguage: TargetLanguage,
+        activeFilter: com.example.data.ExtractionFilterConfig,
+        glossary: List<GlossaryEntry>,
+        validateEscapeCodes: Boolean,
+        postRules: List<PostCorrectionRule>
+    ): LineRecoveryOutcome {
+        val sourceLines = entry.text.replace("\r\n", "\n").replace("\r", "\n").split('\n')
+        if (sourceLines.size <= 1) return LineRecoveryOutcome(null, false)
+        val existingLines = currentRestored.replace("\r\n", "\n").replace("\r", "\n").split('\n')
+        val canReuseExisting = existingLines.size == sourceLines.size
+
+        val recoveredLines = ArrayList<String>(sourceLines.size)
+        var allResolved = true
+        var madeNetworkCall = false
+
+        for ((lineIdx, srcLine) in sourceLines.withIndex()) {
+            val lineMasked = EscapeCodeMasker.maskWithFilterAndGlossary(srcLine, activeFilter, glossary)
+            if (lineMasked.text.isBlank()) {
+                recoveredLines.add(srcLine)
+                continue
+            }
+
+            val existingLine = if (canReuseExisting) existingLines[lineIdx] else null
+            val existingIsClean = existingLine != null &&
+                existingLine.isNotBlank() &&
+                (!validateEscapeCodes || EscapeCodeValidator.validate(srcLine, existingLine).isValid) &&
+                (targetLanguage != TargetLanguage.ARABIC || !PostCorrectionRules.isUntranslatedEnglishForRetry(srcLine, existingLine))
+            if (existingIsClean) {
+                recoveredLines.add(existingLine)
+                continue
+            }
+
+            val preparedText = PostCorrectionRules.prepareEllipsisForMt(lineMasked.text)
+            var resolvedLine: String? = null
+            for (candidateEngine in engineChainFromCurrent) {
+                if (madeNetworkCall && candidateEngine == ENGINE_GOOGLE) {
+                    delay(GOOGLE_PER_LINE_PACE_MS)
+                }
+                madeNetworkCall = true
+
+                val rawLine = try {
+                    singleSegmentRequest(candidateEngine, targetLanguage, preparedText)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                val directCandidate = rawLine?.takeIf { it.isNotBlank() }?.let { raw ->
+                    val unmasked = EscapeCodeMasker.unmaskWithFilter(raw.trim(), lineMasked, activeFilter.inlinePattern)
+                    val finalized = finalizeTranslatedText(unmasked.text, targetLanguage, postRules)
+                    val okEscape = !validateEscapeCodes || EscapeCodeValidator.validate(srcLine, finalized).isValid
+                    val okArabic = targetLanguage != TargetLanguage.ARABIC ||
+                        !PostCorrectionRules.hasArabicTranslationGap(srcLine, finalized)
+                    if (unmasked.isClean && okEscape && okArabic) finalized else null
+                }
+                if (directCandidate != null) {
+                    resolvedLine = directCandidate
+                    break
+                }
+
+                if (EscapeCodeMasker.hasControlCodes(srcLine)) {
+                    val segmented = translateSegmentedAroundCodes(
+                        engineId = candidateEngine,
+                        targetLanguage = targetLanguage,
+                        sourceText = srcLine,
+                        glossary = glossary,
+                        postRules = postRules
+                    )
+                    if (segmented != null &&
+                        (!validateEscapeCodes || EscapeCodeValidator.validate(srcLine, segmented).isValid) &&
+                        (targetLanguage != TargetLanguage.ARABIC || !PostCorrectionRules.hasArabicTranslationGap(srcLine, segmented))
+                    ) {
+                        resolvedLine = segmented
+                        break
+                    }
+                }
+            }
+
+            if (resolvedLine != null) {
+                recoveredLines.add(resolvedLine)
+            } else {
+                allResolved = false
+                val fallbackLine = if (existingLine != null &&
+                    (!validateEscapeCodes || EscapeCodeValidator.validate(srcLine, existingLine).isValid)
+                ) {
+                    existingLine
+                } else {
+                    srcLine
+                }
+                recoveredLines.add(fallbackLine)
+            }
+        }
+
+        val rejoined = recoveredLines.joinToString("\n")
+        val okEscape = !validateEscapeCodes || EscapeCodeValidator.validate(entry.text, rejoined).isValid
+        if (!okEscape) return LineRecoveryOutcome(null, false)
+        val finalResolved = allResolved &&
+            (targetLanguage != TargetLanguage.ARABIC || !PostCorrectionRules.hasArabicTranslationGap(entry.text, rejoined))
+        return LineRecoveryOutcome(text = rejoined, fullyResolved = finalResolved)
     }
 
     private suspend fun singleSegmentRequest(
@@ -539,11 +689,12 @@ class StandardTranslatorEngine(
 
     private suspend fun googleSingleRequest(targetCode: String, text: String): String {
         val mappedTarget = mapGoogleTargetCode(targetCode)
+        val sourceLang = detectGoogleSourceLang(text)
         var primaryError: IOException? = null
 
         // Primary: translate.googleapis.com (client=gtx)
         try {
-            return googleGtxRequest(mappedTarget, text)
+            return googleGtxRequest(sourceLang, mappedTarget, text)
         } catch (e: CancellationException) {
             throw e
         } catch (e: IOException) {
@@ -553,7 +704,7 @@ class StandardTranslatorEngine(
 
         // Backup: clients5.google.com (client=dict-chrome-ex)
         return try {
-            googleClients5Request(mappedTarget, text)
+            googleClients5Request(sourceLang, mappedTarget, text)
         } catch (e: CancellationException) {
             throw e
         } catch (_: IOException) {
@@ -561,11 +712,11 @@ class StandardTranslatorEngine(
         }
     }
 
-    private suspend fun googleGtxRequest(mappedTarget: String, text: String): String {
+    private suspend fun googleGtxRequest(sourceLang: String, mappedTarget: String, text: String): String {
         val url = GOOGLE_TRANSLATE_ENDPOINT.toHttpUrlOrNull()!!
             .newBuilder()
             .addQueryParameter("client", "gtx")
-            .addQueryParameter("sl", "auto")
+            .addQueryParameter("sl", sourceLang)
             .addQueryParameter("tl", mappedTarget)
             .addQueryParameter("dt", "t")
             .build()
@@ -591,11 +742,11 @@ class StandardTranslatorEngine(
             ?: throw IOException("Google Translate: استجابة غير متوقعة")
     }
 
-    private suspend fun googleClients5Request(mappedTarget: String, text: String): String {
+    private suspend fun googleClients5Request(sourceLang: String, mappedTarget: String, text: String): String {
         val url = GOOGLE_CLIENTS5_ENDPOINT.toHttpUrlOrNull()!!
             .newBuilder()
             .addQueryParameter("client", "dict-chrome-ex")
-            .addQueryParameter("sl", "auto")
+            .addQueryParameter("sl", sourceLang)
             .addQueryParameter("tl", mappedTarget)
             .build()
         val formBody = FormBody.Builder()
@@ -867,6 +1018,12 @@ class StandardTranslatorEngine(
         return if (parts.size == expectedCount) parts else null
     }
 
+    internal fun detectGoogleSourceLang(text: String): String {
+        if (text.isBlank()) return "auto"
+        val stripped = GOOGLE_NOISE_TOKEN_REGEX.replace(text, " ")
+        return if (looksMostlyAsciiEnglish(stripped)) "en" else "auto"
+    }
+
     private fun looksMostlyAsciiEnglish(text: String): Boolean {
         var asciiLetters = 0
         var totalLetters = 0
@@ -937,6 +1094,10 @@ class StandardTranslatorEngine(
         private const val BING_TOKEN_TTL_MS = 8 * 60 * 1000L
         private const val BATCH_DELIMITER_PREFIX = "~~~RG"
         private const val BATCH_DELIMITER_SUFFIX = "~~~"
+        private val GOOGLE_NOISE_TOKEN_REGEX = Regex(
+            """~{2,}\s*RG\s*\d+\s*~{2,}|\[\[\s*C?\d+\s*]]|QX\d+XQ|@@\d+@@""",
+            RegexOption.IGNORE_CASE
+        )
         private const val FAILOVER_DELAY_MS = 1_000L
         private const val MAX_SEGMENTED_RECOVERY_PARTS = 8
         private const val DEFAULT_USER_AGENT =

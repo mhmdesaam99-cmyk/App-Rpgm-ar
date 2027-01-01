@@ -41,6 +41,7 @@ object PostCorrectionRules {
     )
 
     private val LATIN_LETTER_REGEX = Regex("[A-Za-z]")
+    private val LATIN_WORD_REGEX = Regex("[A-Za-z]+(?:['’][A-Za-z]+)?")
     private val ARABIC_LETTER_REGEX = Regex("[\\u0600-\\u06FF]")
     private val PLACEHOLDER_OR_CODE_REGEX = Regex(
         "QX\\d+XQ|@@\\d+@@" +
@@ -303,6 +304,7 @@ object PostCorrectionRules {
 
         // Mostly untranslated Latin letters still remaining
         if (dstArabicCount == 0 && dstLatinCount >= 4) return true
+        if (hasPartialUntranslatedEnglish(src, dst)) return true
         if (dstLatinCount > dstArabicCount && dstLatinCount >= 6) return true
 
         // Extreme length drift for longer dialogue lines
@@ -352,10 +354,81 @@ object PostCorrectionRules {
     }
 
     /**
+     * Returns true when an Arabic translation contains BOTH Arabic text and a significant
+     * untranslated English sentence or line (e.g., Google Translate skipping one line or sentence
+     * in a multi-line block while translating the rest), while ignoring proper nouns, character
+     * names, and short acronyms like `Summeredge`, `Darkwood`, `The Fox`, `ESC`, `HP`, or `OK`.
+     */
+    fun hasPartialUntranslatedEnglish(source: String, translation: String): Boolean {
+        val src = source.trim()
+        val dst = translation.trim()
+        if (src.isEmpty() || dst.isEmpty()) return false
+        if (PlainTextParser.isMetadataTagLine(src)) return false
+        if (src.length >= 3 && src.first() == '<' && src.last() == '>' && !src.contains('\n')) return false
+
+        val srcWithoutCodes = stripControlCodes(src)
+        if (LATIN_LETTER_REGEX.findAll(srcWithoutCodes).count() < 6) return false
+
+        val dstLines = dst.replace("\r\n", "\n").replace("\r", "\n").split('\n')
+        val isMultiLineBlock = dstLines.size > 1 || src.contains('\n')
+
+        for (rawLine in dstLines) {
+            val cleanLine = stripControlCodes(rawLine).trim()
+            if (cleanLine.isEmpty()) continue
+            val lineArabic = ARABIC_LETTER_REGEX.findAll(cleanLine).count()
+            val lineLatin = LATIN_LETTER_REGEX.findAll(cleanLine).count()
+            if (lineLatin < 6) continue
+
+            // Rule A: Inside a multi-line block, an entire line remained pure untranslated English
+            // (at least 2 words and 6 Latin letters, avoiding standalone character names/tags).
+            if (isMultiLineBlock && lineArabic == 0) {
+                val words = LATIN_WORD_REGEX.findAll(cleanLine).count()
+                if (words >= 2) return true
+            }
+
+            // Rule B: Single or multi-line mixed Arabic + untranslated English sentence clause
+            // (split by Arabic characters so proper nouns surrounded by Arabic are evaluated alone).
+            if (lineArabic > 0) {
+                val clauses = cleanLine.split(ARABIC_LETTER_REGEX)
+                for (clause in clauses) {
+                    val wordMatches = LATIN_WORD_REGEX.findAll(clause).map { it.value }.toList()
+                    if (wordMatches.size < 3) continue
+                    val clauseLatin = wordMatches.sumOf { it.count { ch -> ch in 'A'..'Z' || ch in 'a'..'z' } }
+                    if (clauseLatin < 12) continue
+                    val lowercaseStartWords = wordMatches.count { it.first().isLowerCase() }
+                    val isAllUpperSentence = wordMatches.size >= 4 &&
+                        wordMatches.all { w -> w.all { ch -> !ch.isLetter() || ch.isUpperCase() } }
+                    val longClause = wordMatches.size >= 4 && clauseLatin >= 12 &&
+                        (lowercaseStartWords >= 1 || isAllUpperSentence)
+                    val dominantShortClause = wordMatches.size >= 3 && clauseLatin >= 15 &&
+                        clauseLatin > lineArabic && (lowercaseStartWords >= 1 || isAllUpperSentence)
+                    if (longClause || dominantShortClause) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    /**
+     * Combined detector for Arabic targets: true if the translation is either a full
+     * untranslated English echo or contains a partially untranslated English sentence/line.
+     */
+    fun hasArabicTranslationGap(source: String, translation: String): Boolean =
+        isUntranslatedLatinEcho(source, translation) || hasPartialUntranslatedEnglish(source, translation)
+
+    private fun stripControlCodes(text: String): String =
+        EscapeCodeMasker.splitAroundControlCodes(text)
+            .filterIsInstance<EscapeCodeMasker.Segment.Text>()
+            .joinToString(" ") { it.value }
+
+    /**
      * Predicate used by the explicit "Re-translate missing" action to detect English lines
-     * that were missed, left blank, or echoed back without Arabic translation — including
-     * short 2–3 letter words like "Yes"/"Run" — while still skipping technical tokens,
-     * metadata tags, control-code-only lines, and already-Arabic translations.
+     * that were missed, left blank, echoed back, or only partially translated (mixed Arabic +
+     * untranslated English sentence/line) — including short 2–3 letter words like "Yes"/"Run" —
+     * while still skipping technical tokens, metadata tags, control-code-only lines, and clean
+     * Arabic translations containing proper nouns or acronyms.
      */
     fun isUntranslatedEnglishForRetry(source: String, translation: String): Boolean {
         val src = source.trim()
@@ -367,15 +440,10 @@ object PostCorrectionRules {
         val dst = translation.trim()
         if (dst.isEmpty()) return true
         if (isUntranslatedLatinEcho(src, dst)) return true
+        if (hasPartialUntranslatedEnglish(src, dst)) return true
 
-        val srcWithoutCodes = EscapeCodeMasker.splitAroundControlCodes(src)
-            .filterIsInstance<EscapeCodeMasker.Segment.Text>()
-            .joinToString(" ") { it.value }
-            .trim()
-        val dstWithoutCodes = EscapeCodeMasker.splitAroundControlCodes(dst)
-            .filterIsInstance<EscapeCodeMasker.Segment.Text>()
-            .joinToString(" ") { it.value }
-            .trim()
+        val srcWithoutCodes = stripControlCodes(src).trim()
+        val dstWithoutCodes = stripControlCodes(dst).trim()
         val dstArabicCount = ARABIC_LETTER_REGEX.findAll(dstWithoutCodes).count()
         if (dstArabicCount > 0) return false
         val srcLatinCount = LATIN_LETTER_REGEX.findAll(srcWithoutCodes).count()

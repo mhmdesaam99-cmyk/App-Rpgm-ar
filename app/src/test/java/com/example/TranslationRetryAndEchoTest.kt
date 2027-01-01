@@ -339,4 +339,218 @@ class TranslationRetryAndEchoTest {
         assertFalse(PostCorrectionRules.isUntranslatedEnglishForRetry("<BGM: Town1>", "<BGM: Town1>"))
         assertFalse(PostCorrectionRules.isUntranslatedEnglishForRetry("???", "???"))
     }
+
+    @Test
+    fun hasPartialUntranslatedEnglish_detectsRealCommonEventsFailuresWithoutFalsePositives() {
+        // Real partial failures from CommonEventsAr.json (#604, #641, #1725, and (28,166..168))
+        val block604Orig = "\\nd<\\n[16]>\\c[27]Damn, he's got a nice looking cock...\nWhat am I thinking?!\nI have to kill that bastard!"
+        val block604Ar = "\\nd<\\n[16]>\\c[27]Damn, he's got a nice looking cock...\nماذا أفكر؟!\nI have to kill that bastard!"
+        assertTrue(PostCorrectionRules.hasPartialUntranslatedEnglish(block604Orig, block604Ar))
+        assertTrue(PostCorrectionRules.isUntranslatedEnglishForRetry(block604Orig, block604Ar))
+        assertTrue(PostCorrectionRules.isSuspiciousLiteral(block604Orig, block604Ar))
+
+        val block641Orig = "\\nd<\\n[3]>When we kiss... I can forget all this...madness...\nJust for a moment..."
+        val block641Ar = "\\nd<\\n[3]>When we kiss... I can forget all this... madness...\nفقط للحظة..."
+        assertTrue(PostCorrectionRules.hasPartialUntranslatedEnglish(block641Orig, block641Ar))
+        assertTrue(PostCorrectionRules.isUntranslatedEnglishForRetry(block641Orig, block641Ar))
+
+        val block1725Orig = "\\n<\\n[11]>Yes. I guess we can use most of the old roof to build a new one...\nBut for the second floor, we need wood for the support beams."
+        val block1725Ar = "\\n<\\n[11]>نعم. I guess we can use most of the old roof to build a new one...\nBut for the second floor, we need wood for the support beams."
+        assertTrue(PostCorrectionRules.hasPartialUntranslatedEnglish(block1725Orig, block1725Ar))
+        assertTrue(PostCorrectionRules.isUntranslatedEnglishForRetry(block1725Orig, block1725Ar))
+        // Single-line mixed case (line 0 alone) must also trigger
+        assertTrue(
+            PostCorrectionRules.hasPartialUntranslatedEnglish(
+                "\\n<\\n[11]>Yes. I guess we can use most of the old roof to build a new one...",
+                "\\n<\\n[11]>نعم. I guess we can use most of the old roof to build a new one..."
+            )
+        )
+
+        val block28_166Orig = "\\nd<\\n[16]>\\c[27]Hopefully \\n[1] will never know...\nBut it's the only way...\nWhen it's done, I can be with \\n[1]... But my revenge comes first!"
+        val block28_166Ar = "\\nd<\\n[16]>\\c[27]Hopefully \\n[1] will never know...\nBut it's the only way...\nعندما أنتهي، يمكنني أن أكون مع \\n[1]... لكن إنتقامي يأتي أولاً!"
+        assertTrue(PostCorrectionRules.hasPartialUntranslatedEnglish(block28_166Orig, block28_166Ar))
+        assertTrue(PostCorrectionRules.isUntranslatedEnglishForRetry(block28_166Orig, block28_166Ar))
+
+        // Real clean Arabic translations containing proper nouns, names, or acronyms must NOT trigger
+        val cleanCases = listOf(
+            "When you push \\c[10]ESC\\c, you will open your menu." to "عندما تضغط على \\c[10]ESC\\c، ستفتح القائمة الخاصة بك.",
+            "Only Elderwood will work for that." to "فقط Elderwood سوف يعمل من أجل ذلك.",
+            "But the orcs and elves worshiped Alaira and Gromthul." to "لكن العفاريت والجان يعبدون ألايرا وGromthul.",
+            "If the people here knew... *NGHhhh* \\i[84]." to "لو كان الناس هنا يعلمون... *NGHhhh* \\i[84].",
+            "\\n<\\n[11]>You can make up for it with some drinks at The Fox!" to "\\n<\\n[11]>يمكنك تعويض ذلك ببعض المشروبات في The Fox!",
+            "\\nd<\\n[69]>I think this is near the entrance to the Darkwood." to "\\nd<\\n[69]>أعتقد أن هذا بالقرب من مدخل Darkwood.",
+            "\\nd<\\n[1]>\\n[69] found out that this must be at the entrance of the Darkwood." to "\\nd<\\n[1]>\\n[69] اكتشفت أن هذا يجب أن يكون عند مدخل Darkwood.",
+            "Welcome to Summeredge" to "أهلاً بك في Summeredge",
+            "Press OK to continue" to "اضغط OK للمتابعة",
+            "Welcome to The Golden Dragon Inn" to "أهلاً بكم في The Golden Dragon Inn"
+        )
+        for ((src, dst) in cleanCases) {
+            assertFalse("Unexpected partial flag for: $dst", PostCorrectionRules.hasPartialUntranslatedEnglish(src, dst))
+            assertFalse("Unexpected retry flag for: $dst", PostCorrectionRules.isUntranslatedEnglishForRetry(src, dst))
+        }
+    }
+
+    @Test
+    fun standardEngine_usesSlEnForAsciiEnglishAndSlAutoForNonAscii() = runBlocking {
+        val capturedSourceLangs = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val sl = req.url.queryParameter("sl").orEmpty()
+                capturedSourceLangs.add(sl)
+                val bodyJson = if (req.url.host.contains("clients5")) {
+                    """["ترجمة احتياطية"]"""
+                } else {
+                    JSONArray().put(
+                        JSONArray().put(JSONArray().put("مرحباً بك").put("src"))
+                    ).toString()
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(bodyJson.toResponseBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+            })
+            .build()
+
+        val engine = StandardTranslatorEngine(httpClient = client)
+        assertEquals("en", engine.detectGoogleSourceLang("Hello [[0]]\n~~~RG1~~~\nHow are you? QX1XQ @@2@@"))
+        assertEquals("auto", engine.detectGoogleSourceLang("こんにちは [[0]]"))
+        assertEquals("auto", engine.detectGoogleSourceLang("Café résumé"))
+
+        engine.translateBatchWithFallback(
+            apiKey = "",
+            targetLanguage = TargetLanguage.ARABIC,
+            batch = listOf(ExtractedEntry(id = 1, text = "\\n<\\n[1]>Hello there!", path = emptyList())),
+            modelId = StandardTranslatorEngine.ENGINE_GOOGLE,
+            fallbackModels = emptyList(),
+            glossary = emptyList(),
+            validateEscapeCodes = true,
+            onSplittingStatus = {},
+            onRateLimitWaitSeconds = {},
+            onModelSwitched = {},
+            onLog = { _, _ -> }
+        )
+        assertEquals("en", capturedSourceLangs.last())
+
+        engine.translateBatchWithFallback(
+            apiKey = "",
+            targetLanguage = TargetLanguage.ARABIC,
+            batch = listOf(ExtractedEntry(id = 2, text = "こんにちは", path = emptyList())),
+            modelId = StandardTranslatorEngine.ENGINE_GOOGLE,
+            fallbackModels = emptyList(),
+            glossary = emptyList(),
+            validateEscapeCodes = true,
+            onSplittingStatus = {},
+            onRateLimitWaitSeconds = {},
+            onModelSwitched = {},
+            onLog = { _, _ -> }
+        )
+        assertEquals("auto", capturedSourceLangs.last())
+    }
+
+    @Test
+    fun standardEngine_recoversCleanCommonEventsBlock1725And28_166LineByLine() = runBlocking {
+        // Load clean original blocks directly from CommonEvents.json (NOT corrupted CommonEventsArB.json)
+        val jsonFile = listOf(
+            java.io.File("../public/assets/aistudio/CommonEvents_ae18d56c.json"),
+            java.io.File("public/assets/aistudio/CommonEvents_ae18d56c.json")
+        ).firstOrNull { it.exists() }
+        assertTrue("Expected clean CommonEvents_ae18d56c.json to exist", jsonFile != null)
+        val root = JSONArray(jsonFile!!.readText(Charsets.UTF_8))
+
+        val ev28List = root.getJSONObject(28).getJSONArray("list")
+        val block28_166 = (166..168).joinToString("\n") {
+            ev28List.getJSONObject(it).getJSONArray("parameters").getString(0)
+        }
+        val ev70List = root.getJSONObject(70).getJSONArray("list")
+        val block1725 = (834..835).joinToString("\n") {
+            ev70List.getJSONObject(it).getJSONArray("parameters").getString(0)
+        }
+        // Sanity check: clean block #1725 MUST include its second sentence
+        assertTrue(block1725.contains("But for the second floor, we need wood for the support beams."))
+
+        val requests = mutableListOf<Pair<String, String>>() // (sl, decoded q)
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val sl = req.url.queryParameter("sl").orEmpty()
+                val buf = Buffer()
+                req.body?.writeTo(buf)
+                val rawBody = buf.readUtf8()
+                val q = runCatching {
+                    java.net.URLDecoder.decode(rawBody.removePrefix("q="), "UTF-8")
+                }.getOrDefault(rawBody)
+                requests.add(sl to q)
+
+                val out = when {
+                    // Initial batched request reproduces Google's real partial-echo bug
+                    q.contains("~~~RG1~~~") -> buildString {
+                        append("Hopefully @@0@@ will never know...\n")
+                        append("But it's the only way...\n")
+                        append("عندما أنتهي، يمكنني أن أكون مع @@1@@... لكن إنتقامي يأتي أولاً!\n")
+                        append("~~~RG1~~~\n")
+                        append("نعم. I guess we can use most of the old roof to build a new one...\n")
+                        append("But for the second floor, we need wood for the support beams.")
+                    }
+                    q.startsWith("Hopefully") -> "آمل ألا يعرف @@0@@ أبداً..."
+                    q.startsWith("But it's the only way") -> "لكنها الطريقة الوحيدة..."
+                    q.startsWith("Yes. I guess we can use most of the old roof") ->
+                        "نعم. أعتقد أنه يمكننا استخدام معظم السقف القديم لبناء سقف جديد..."
+                    q.startsWith("But for the second floor, we need wood for the support beams") ->
+                        "لكن بالنسبة للطابق الثاني، نحتاج إلى الخشب لعوارض الدعم."
+                    else -> q
+                }
+                val bodyJson = JSONArray().put(
+                    JSONArray().put(JSONArray().put(out).put("src"))
+                ).toString()
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(bodyJson.toResponseBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+            })
+            .build()
+
+        val engine = StandardTranslatorEngine(httpClient = client)
+        val res = engine.translateBatchWithFallback(
+            apiKey = "",
+            targetLanguage = TargetLanguage.ARABIC,
+            batch = listOf(
+                ExtractedEntry(id = 100, text = block28_166, path = emptyList()),
+                ExtractedEntry(id = 1725, text = block1725, path = emptyList())
+            ),
+            modelId = StandardTranslatorEngine.ENGINE_GOOGLE,
+            fallbackModels = listOf(StandardTranslatorEngine.ENGINE_BING),
+            glossary = emptyList(),
+            validateEscapeCodes = true,
+            onSplittingStatus = {},
+            onRateLimitWaitSeconds = {},
+            onModelSwitched = {},
+            onLog = { _, _ -> }
+        )
+
+        assertTrue("Expected zero warnings/keptOriginal, got ${res.keptOriginalIds}", res.keptOriginalIds.isEmpty())
+        assertTrue("Every Google request for English blocks should send sl=en", requests.all { it.first == "en" })
+
+        val fixed28 = res.translated[100]!!.split('\n')
+        assertEquals(3, fixed28.size)
+        assertEquals("\\nd<\\n[16]>\\c[27]آمل ألا يعرف \\n[1] أبداً...", fixed28[0])
+        assertEquals("لكنها الطريقة الوحيدة...", fixed28[1])
+        assertEquals("عندما أنتهي، يمكنني أن أكون مع \\n[1]... لكن إنتقامي يأتي أولاً!", fixed28[2])
+        // Already-good line 3 of (28,166..168) must be reused without extra retry call
+        assertFalse(requests.any { it.second.startsWith("When it's done") && !it.second.contains("~~~RG1~~~") })
+
+        val fixed1725 = res.translated[1725]!!.split('\n')
+        assertEquals(2, fixed1725.size)
+        assertEquals("\\n<\\n[11]>نعم. أعتقد أنه يمكننا استخدام معظم السقف القديم لبناء سقف جديد...", fixed1725[0])
+        assertFalse("Must not duplicate نعم", fixed1725[0].contains("نعمنعم"))
+        assertEquals("لكن بالنسبة للطابق الثاني، نحتاج إلى الخشب لعوارض الدعم.", fixed1725[1])
+        assertFalse(PostCorrectionRules.hasPartialUntranslatedEnglish(block1725, res.translated[1725]!!))
+        assertFalse(PostCorrectionRules.hasPartialUntranslatedEnglish(block28_166, res.translated[100]!!))
+    }
 }
