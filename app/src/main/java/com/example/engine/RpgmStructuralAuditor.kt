@@ -139,6 +139,9 @@ object RpgmStructuralAuditor {
                 if (trans !is JSONArray) {
                     return "تغير نوع المصفوفة في المسار $path."
                 }
+                if (path.endsWith(".list") && trans.length() >= orig.length()) {
+                    return compareCommandList(orig, trans, path)
+                }
                 if (orig.length() != trans.length()) {
                     return "تغير طول المصفوفة في المسار $path (الأصلي: ${orig.length()}، الناتج: ${trans.length()})."
                 }
@@ -154,6 +157,81 @@ object RpgmStructuralAuditor {
             }
             else -> null
         }
+    }
+
+    /**
+     * Compares an RPG Maker event command list allowing only valid extra `401`/`405`
+     * continuation commands (same code and indent, single string parameter) appended
+     * immediately after the end of a matching `401`/`405` text block.
+     */
+    private fun compareCommandList(orig: JSONArray, trans: JSONArray, path: String): String? {
+        if (trans.length() < orig.length()) {
+            return "تغير طول المصفوفة في المسار $path (الأصلي: ${orig.length()}، الناتج: ${trans.length()})."
+        }
+        var i = 0
+        var j = 0
+        while (i < orig.length()) {
+            if (j >= trans.length()) {
+                return "تغير طول المصفوفة في المسار $path (الأصلي: ${orig.length()}، الناتج: ${trans.length()})."
+            }
+            val origItem = orig.opt(i)
+            val transItem = trans.opt(j)
+            if (origItem is JSONObject || origItem is JSONArray || origItem === JSONObject.NULL) {
+                val err = compareNode(origItem, transItem, "$path[$i]")
+                if (err != null) return err
+            }
+            val textCode = textContinuationCode(origItem)
+            val origIndent = if (origItem is JSONObject && origItem.has("indent")) origItem.opt("indent") else null
+            i++
+            j++
+            if (textCode != null && origIndent != null) {
+                val nextOrig = if (i < orig.length()) orig.opt(i) else null
+                val nextContinuesSameBlock = textContinuationCode(nextOrig) == textCode &&
+                    nextOrig is JSONObject && nextOrig.has("indent") &&
+                    jsonValuesEqual(nextOrig.opt("indent"), origIndent)
+                if (!nextContinuesSameBlock) {
+                    while (j < trans.length() && isValidExtraTextCommand(trans.opt(j), textCode, origIndent)) {
+                        j++
+                    }
+                }
+            }
+        }
+        if (j != trans.length()) {
+            val extra = trans.opt(j)
+            val extraDesc = when (extra) {
+                is JSONObject -> "code=${extra.opt("code")}"
+                null -> "null"
+                else -> extra::class.simpleName ?: "unknown"
+            }
+            return "تغير طول المصفوفة في المسار $path بسبب عنصر إضافي غير متوقع ($extraDesc) عند الفهرس $j."
+        }
+        return null
+    }
+
+    private fun textContinuationCode(item: Any?): Int? {
+        if (item !is JSONObject) return null
+        val codeNum = item.opt("code") as? Number ?: return null
+        val code = codeNum.toInt()
+        return if (code == 401 || code == 405) code else null
+    }
+
+    private fun isValidExtraTextCommand(
+        candidate: Any?,
+        expectedCode: Int,
+        expectedIndent: Any?
+    ): Boolean {
+        if (candidate !is JSONObject) return false
+        val codeNum = candidate.opt("code") as? Number ?: return false
+        if (codeNum.toInt() != expectedCode) return false
+        if (!candidate.has("indent") || !jsonValuesEqual(candidate.opt("indent"), expectedIndent)) return false
+        val keys = candidate.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (key != "code" && key != "indent" && key != "parameters") return false
+        }
+        val params = candidate.optJSONArray("parameters") ?: return false
+        if (params.length() != 1) return false
+        return params.opt(0) is String
     }
 
     private fun jsonValuesEqual(a: Any?, b: Any?): Boolean {

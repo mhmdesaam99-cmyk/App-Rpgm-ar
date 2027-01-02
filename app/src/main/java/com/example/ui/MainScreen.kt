@@ -57,6 +57,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -121,7 +122,7 @@ fun MainScreen(viewModel: TranslatorViewModel) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    var pendingSingleExport by remember { mutableStateOf<FileQueueEntity?>(null) }
+    var pendingSingleExportPath by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingActionAfterNotifPermission by remember { mutableStateOf<(() -> Unit)?>(null) }
     var activeSharedTool by remember { mutableStateOf<SharedToolSheet?>(null) }
 
@@ -172,17 +173,23 @@ fun MainScreen(viewModel: TranslatorViewModel) {
     val singleFileExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
-        val entity = pendingSingleExport
-        pendingSingleExport = null
-        if (uri != null && entity != null) viewModel.exportSingleFile(entity, uri)
+        val filePath = pendingSingleExportPath
+        pendingSingleExportPath = null
+        when {
+            uri != null && filePath != null -> viewModel.exportSingleFileByPath(filePath, uri)
+            uri != null -> viewModel.cleanupEmptyExportUri(uri)
+        }
     }
 
     val singleTxtExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/plain")
     ) { uri ->
-        val entity = pendingSingleExport
-        pendingSingleExport = null
-        if (uri != null && entity != null) viewModel.exportSingleFile(entity, uri)
+        val filePath = pendingSingleExportPath
+        pendingSingleExportPath = null
+        when {
+            uri != null && filePath != null -> viewModel.exportSingleFileByPath(filePath, uri)
+            uri != null -> viewModel.cleanupEmptyExportUri(uri)
+        }
     }
 
     val zipExportLauncher = rememberLauncherForActivityResult(
@@ -674,7 +681,7 @@ fun MainScreen(viewModel: TranslatorViewModel) {
                                                     viewModel.toggleFileSelection(entity.filePath, checked)
                                                 },
                                                 onDownloadJson = {
-                                                    pendingSingleExport = entity
+                                                    pendingSingleExportPath = entity.filePath
                                                     if (entity.isTxt) {
                                                         singleTxtExportLauncher.launch(entity.fileName)
                                                     } else {

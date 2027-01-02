@@ -436,4 +436,64 @@ class ArabicQualityAndAuditTest {
         assertEquals("commonevents", com.example.engine.RpgmJsonParser.normalizeBaseName("CommonEventsAr.json"))
         assertEquals("commonevents", com.example.engine.RpgmJsonParser.normalizeBaseName("CommonEventsArB.json"))
     }
+
+    @Test
+    fun commonEvents_auditAllowsExtra401And405ContinuationsButRejectsInvalidListMutations() {
+        val sample = """
+            [
+              null,
+              {
+                "id": 1,
+                "name": "Intro",
+                "switchId": 1,
+                "trigger": 0,
+                "list": [
+                  { "code": 101, "indent": 0, "parameters": ["Actor1", 0, 0, 2] },
+                  { "code": 401, "indent": 0, "parameters": ["Line one"] },
+                  { "code": 401, "indent": 0, "parameters": ["Line two"] },
+                  { "code": 105, "indent": 1, "parameters": [2, false] },
+                  { "code": 405, "indent": 1, "parameters": ["Scroll one"] },
+                  { "code": 0, "indent": 0, "parameters": [] }
+                ]
+              }
+            ]
+        """.trimIndent()
+
+        val res = com.example.engine.RpgmJsonParser.parseEntries("CommonEvents.json", sample)
+        assertTrue(res is ParseResult.Success)
+        val entries = (res as ParseResult.Success).entries
+        assertEquals(2, entries.size)
+
+        val injected = com.example.engine.RpgmJsonParser.injectTranslations(
+            originalJson = sample,
+            entries = entries,
+            translatedMap = mapOf(
+                0 to "السطر الأول\nالسطر الثاني\nالسطر الثالث الإضافي",
+                1 to "سطر تمرير أول\nسطر تمرير ثانٍ"
+            )
+        )
+        val auditValid = RpgmStructuralAuditor.auditJson("CommonEvents.json", sample, injected)
+        assertTrue("Expected Valid audit result but got $auditValid", auditValid is RpgmStructuralAuditor.AuditResult.Valid)
+
+        // Injecting an extra non-401/405 command must still be rejected
+        val extraNonText = sample.replace(
+            """{ "code": 0, "indent": 0, "parameters": [] }""",
+            """{ "code": 101, "indent": 0, "parameters": ["Bad", 0, 0, 2] }, { "code": 0, "indent": 0, "parameters": [] }"""
+        )
+        assertTrue(RpgmStructuralAuditor.auditJson("CommonEvents.json", sample, extraNonText) is RpgmStructuralAuditor.AuditResult.Invalid)
+
+        // Injecting an extra 401 command with mismatched indent must still be rejected
+        val wrongIndent = sample.replace(
+            """{ "code": 401, "indent": 0, "parameters": ["Line two"] },""",
+            """{ "code": 401, "indent": 0, "parameters": ["Line two"] }, { "code": 401, "indent": 1, "parameters": ["Bad indent"] },"""
+        )
+        assertTrue(RpgmStructuralAuditor.auditJson("CommonEvents.json", sample, wrongIndent) is RpgmStructuralAuditor.AuditResult.Invalid)
+
+        // Dropping a command (shorter list) must still be rejected
+        val shorterList = sample.replace(
+            """{ "code": 401, "indent": 0, "parameters": ["Line two"] },""",
+            ""
+        )
+        assertTrue(RpgmStructuralAuditor.auditJson("CommonEvents.json", sample, shorterList) is RpgmStructuralAuditor.AuditResult.Invalid)
+    }
 }

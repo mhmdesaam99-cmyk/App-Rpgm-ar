@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.PowerManager
+import android.provider.DocumentsContract
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -1336,11 +1337,38 @@ class TranslatorViewModel(
         }
     }
 
+    private fun deleteOrphanDocument(uri: Uri) {
+        runCatching {
+            DocumentsContract.deleteDocument(appContext.contentResolver, uri)
+        }
+    }
+
+    fun cleanupEmptyExportUri(destUri: Uri) {
+        viewModelScope.launch {
+            deleteOrphanDocument(destUri)
+            emitMessage("تعذر إتمام التصدير بعد إعادة فتح الشاشة — يرجى الضغط على حفظ مجدداً.")
+        }
+    }
+
+    fun exportSingleFileByPath(filePath: String, destUri: Uri) {
+        viewModelScope.launch {
+            val entity = repository.getFileByPath(filePath)
+            if (entity == null) {
+                deleteOrphanDocument(destUri)
+                AppRuntime.appendLog(LogLevel.ERROR, filePath, "تعذر العثور على الملف المطلوب تصديره.")
+                emitMessage("تعذر العثور على الملف المطلوب تصديره، يرجى المحاولة مجدداً.")
+                return@launch
+            }
+            exportSingleFile(entity, destUri)
+        }
+    }
+
     fun exportSingleFile(entity: FileQueueEntity, destUri: Uri) {
         viewModelScope.launch {
             try {
                 val bytes = repository.readTranslatedOrOriginalBytes(entity)
                 if (bytes.isEmpty()) {
+                    deleteOrphanDocument(destUri)
                     val msg = "المحتوى الناتج فارغ (0 بايت) — تم إيقاف تصدير ${entity.fileName}."
                     AppRuntime.appendLog(LogLevel.ERROR, entity.fileName, msg)
                     emitMessage("تعذر تصدير ${entity.fileName}: الملف فارغ (0 بايت).")
@@ -1355,6 +1383,7 @@ class TranslatorViewModel(
                         translatedJson = outJson
                     )
                     if (audit is com.example.engine.RpgmStructuralAuditor.AuditResult.Invalid) {
+                        deleteOrphanDocument(destUri)
                         val msg = "تم إيقاف تصدير الملف بسبب خلل بنيوي: ${audit.reason}"
                         AppRuntime.appendLog(LogLevel.ERROR, entity.fileName, msg)
                         emitMessage("تم إيقاف تصدير ${entity.fileName} بسبب خلل بنيوي — راجع سجل التشخيص.")
@@ -1364,6 +1393,7 @@ class TranslatorViewModel(
                 SafZipManager.writeBytesToUri(appContext, destUri, bytes)
                 emitMessage("تم حفظ الملف: ${entity.fileName}")
             } catch (e: Exception) {
+                deleteOrphanDocument(destUri)
                 Log.e(TAG, "Failed exporting ${entity.fileName}", e)
                 AppRuntime.appendLog(LogLevel.ERROR, entity.fileName, "تعذر حفظ الملف: ${e.message}")
                 emitMessage("تعذر حفظ الملف، يرجى المحاولة مجدداً.")
@@ -1387,6 +1417,7 @@ class TranslatorViewModel(
                     }
                 }
                 if (report.exportedCount == 0) {
+                    deleteOrphanDocument(destZipUri)
                     AppRuntime.appendLog(LogLevel.ERROR, "التصدير", "لم يتم تصدير أي ملف صالح داخل ZIP.")
                     emitMessage("لم يتم تصدير أي ملف صالح داخل ZIP — راجع سجل التشخيص.")
                 } else if (report.skippedFiles.isNotEmpty()) {
@@ -1397,6 +1428,7 @@ class TranslatorViewModel(
                     emitMessage("تم حفظ data_translated.zip بنجاح")
                 }
             } catch (e: Exception) {
+                deleteOrphanDocument(destZipUri)
                 Log.e(TAG, "Failed exporting ZIP", e)
                 AppRuntime.appendLog(LogLevel.ERROR, "التصدير", "تعذر إنشاء ملف ZIP: ${e.message}")
                 emitMessage("تعذر إنشاء ملف ZIP، يرجى المحاولة مجدداً.")
