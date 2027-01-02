@@ -81,17 +81,21 @@ jobs:
       - name: Ensure Gradle wrapper is executable
         run: chmod +x gradlew
 
-      - name: Prepare debug keystore
+      - name: Prepare fixed debug keystore
         shell: bash
         run: |
-          if [ -f debug.keystore.base64 ] && base64 -di debug.keystore.base64 > debug.keystore 2>/dev/null; then
-            echo "Decoded debug.keystore from debug.keystore.base64"
-          else
-            rm -f debug.keystore
-            keytool -genkey -v -keystore debug.keystore \
-              -storepass android -alias androiddebugkey -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+          set -euo pipefail
+          EXPECTED_SHA256="26:82:7D:03:56:D0:AB:14:5E:79:D0:CA:33:C6:94:F4:6A:E6:04:CC:01:A4:80:B7:45:6E:C4:5A:78:63:D0:32"
+          if [ ! -f debug.keystore.base64 ]; then
+            echo "ERROR: debug.keystore.base64 is missing! Refusing to generate a random keystore so in-place app updates never break."
+            exit 1
+          fi
+          tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
+          ACTUAL_SHA256=$(keytool -list -v -keystore debug.keystore -storepass android | grep -m1 'SHA256:' | sed -E 's/.*SHA256:[[:space:]]*//')
+          echo "Loaded fixed debug.keystore SHA256: $ACTUAL_SHA256"
+          if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "ERROR: Keystore fingerprint mismatch! Expected $EXPECTED_SHA256 but got $ACTUAL_SHA256"
+            exit 1
           fi
 
       - name: Build Debug APK
@@ -151,8 +155,13 @@ jobs:
           # Verify APK archive integrity, alignment, signature schemes, and manifest badging
           unzip -t "$SIGNED_APK" > /dev/null
           "$BUILD_TOOLS/zipalign" -c 4 "$SIGNED_APK"
-          VERIFY_OUT=$("$BUILD_TOOLS/apksigner" verify --verbose --min-sdk-version 21 "$SIGNED_APK" 2>&1)
-          printf '%s\n' "$VERIFY_OUT" | head -n 15
+          EXPECTED_APK_SHA256="26827d0356d0ab145e79d0ca33c694f46ae604cc01a480b7456ec45a7863d032"
+          VERIFY_OUT=$("$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 21 "$SIGNED_APK" 2>&1)
+          printf '%s\n' "$VERIFY_OUT" | head -n 20
+          if ! printf '%s\n' "$VERIFY_OUT" | grep -qi "$EXPECTED_APK_SHA256"; then
+            echo "ERROR: Signed APK does not match the fixed signing certificate!"
+            exit 1
+          fi
           BADGING_OUT=$("$BUILD_TOOLS/aapt2" dump badging "$SIGNED_APK" 2>&1)
           printf '%s\n' "$BADGING_OUT" | head -n 10
 

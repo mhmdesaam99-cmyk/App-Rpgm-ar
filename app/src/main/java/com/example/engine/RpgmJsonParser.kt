@@ -99,6 +99,10 @@ object RpgmJsonParser {
 
     // Flexible matching supporting suffixes like Map001-En.json, Map006_EN.json, Map001 (1).json
     private val MAP_FILE_REGEX = Regex("^map\\d+(?:[-_.\\s].*)?\\.json$", RegexOption.IGNORE_CASE)
+    private val COMMON_EVENTS_FILE_REGEX = Regex(
+        "^commonevents(?:[-_.\\s()a-z0-9].*)?\\.json$",
+        RegexOption.IGNORE_CASE
+    )
     private val KNOWN_BASE_REGEX = Regex(
         "^(actors|classes|skills|items|weapons|armors|enemies|states|system|mapinfos|commonevents|troops|animations|battlehud|dataex|doodads|maphud|notes|tilesets|windows|package)(?:[-_.\\s].*)?\\.json$",
         RegexOption.IGNORE_CASE
@@ -137,6 +141,7 @@ object RpgmJsonParser {
         val clean = fileName.substringAfterLast('/').substringAfterLast('\\').trim()
         val match = KNOWN_BASE_REGEX.matchEntire(clean)
         if (match != null) return match.groupValues[1].lowercase()
+        if (COMMON_EVENTS_FILE_REGEX.matches(clean)) return "commonevents"
         if (MAP_FILE_REGEX.matches(clean)) return "map"
         return clean.removeSuffix(".json").lowercase()
     }
@@ -410,13 +415,31 @@ object RpgmJsonParser {
                 }
 
                 else -> {
-                    // Validate JSON syntax even for unrecognized files so corrupt JSON is surfaced honestly
+                    // Validate JSON syntax even for unrecognized files so corrupt JSON is surfaced honestly,
+                    // and structurally recognize renamed CommonEvents arrays so they aren't hidden as empty.
                     when {
-                        cleanJson.startsWith("[") -> JSONArray(cleanJson)
-                        cleanJson.startsWith("{") -> JSONObject(cleanJson)
+                        cleanJson.startsWith("[") -> {
+                            val root = JSONArray(cleanJson)
+                            if (isCommonEventsArray(root)) {
+                                for (i in 0 until root.length()) {
+                                    val eventObj = root.optJSONObject(i) ?: continue
+                                    val list = eventObj.optJSONArray("list") ?: continue
+                                    val listPath = listOf(
+                                        JsonPathSegment.Index(i),
+                                        JsonPathSegment.Key("list")
+                                    )
+                                    extractEventCommandList(list, listPath, entries, includeScriptSetNames, genderRegistry)
+                                }
+                            } else {
+                                return ParseResult.NoText
+                            }
+                        }
+                        cleanJson.startsWith("{") -> {
+                            JSONObject(cleanJson)
+                            return ParseResult.NoText
+                        }
                         else -> return ParseResult.Error("محتوى JSON غير صالح")
                     }
-                    return ParseResult.NoText
                 }
             }
         } catch (e: JSONException) {
@@ -433,6 +456,16 @@ object RpgmJsonParser {
         }
 
         return if (entries.isEmpty()) ParseResult.NoText else ParseResult.Success(entries)
+    }
+
+    private fun isCommonEventsArray(root: JSONArray): Boolean {
+        for (i in 0 until root.length()) {
+            val obj = root.optJSONObject(i) ?: continue
+            if (obj.has("list") && obj.optJSONArray("list") != null && !obj.has("pages")) {
+                return true
+            }
+        }
+        return false
     }
 
     /**

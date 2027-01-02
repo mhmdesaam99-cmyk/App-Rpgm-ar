@@ -398,4 +398,42 @@ class ArabicQualityAndAuditTest {
             db.close()
         }
     }
+
+    @Test
+    fun commonEvents_suffixedAndRenamedVariantsExtractAndReinjectProperly() {
+        val sample = """
+            [
+              null,
+              {
+                "id": 1,
+                "name": "Intro",
+                "switchId": 1,
+                "trigger": 0,
+                "list": [
+                  { "code": 101, "indent": 0, "parameters": ["Actor1", 0, 0, 2] },
+                  { "code": 401, "indent": 0, "parameters": ["Hello traveler!"] },
+                  { "code": 102, "indent": 0, "parameters": [["Yes", "No"], 1, 0, 2, 0] },
+                  { "code": 0, "indent": 0, "parameters": [] }
+                ]
+              }
+            ]
+        """.trimIndent()
+
+        for (fileName in listOf("CommonEvents.json", "CommonEventsAr.json", "CommonEventsArB.json", "CommonEvents2.json", "events_copy.json")) {
+            val res = com.example.engine.RpgmJsonParser.parseEntries(fileName, sample)
+            assertTrue("Expected Success for $fileName but got $res", res is ParseResult.Success)
+            val entries = (res as ParseResult.Success).entries
+            assertEquals("Unexpected extracted entries for $fileName", listOf("Hello traveler!", "Yes", "No"), entries.map { it.text })
+
+            val injected = com.example.engine.RpgmJsonParser.injectTranslations(
+                originalJson = sample,
+                entries = entries,
+                translatedMap = mapOf(0 to "مرحباً أيها المسافر!", 1 to "نعم", 2 to "لا")
+            )
+            assertTrue(injected.contains("مرحباً أيها المسافر!"))
+            assertTrue(RpgmStructuralAuditor.auditJson(fileName, sample, injected) is RpgmStructuralAuditor.AuditResult.Valid)
+        }
+        assertEquals("commonevents", com.example.engine.RpgmJsonParser.normalizeBaseName("CommonEventsAr.json"))
+        assertEquals("commonevents", com.example.engine.RpgmJsonParser.normalizeBaseName("CommonEventsArB.json"))
+    }
 }
