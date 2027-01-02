@@ -577,7 +577,7 @@ class SessionRepository(
                 errorMessage = null,
                 completedEntries = checkpoint.translatedMap.size,
                 warningCount = checkpoint.warningIds.size,
-                translatedFileRef = if (safeContent.isNotEmpty()) translatedRef else existing?.translatedFileRef,
+                translatedFileRef = translatedRef,
                 checkpointFileRef = ref
             )
             dao.touchSessionUpdatedAt()
@@ -619,7 +619,7 @@ class SessionRepository(
             errorMessage = null,
             completedEntries = finalCompleted,
             warningCount = checkpoint.warningIds.size,
-            translatedFileRef = translatedRef,
+            translatedFileRef = if (safeContent.isNotEmpty()) translatedRef else existing?.translatedFileRef,
             checkpointFileRef = checkpointRef
         )
         dao.touchSessionUpdatedAt()
