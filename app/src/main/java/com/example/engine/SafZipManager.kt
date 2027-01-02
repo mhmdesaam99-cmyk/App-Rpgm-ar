@@ -219,12 +219,16 @@ object SafZipManager {
         val writtenNames = mutableSetOf<String>()
         val skipped = mutableListOf<Pair<String, String>>()
         var exportedCount = 0
-        context.contentResolver.openOutputStream(destZipUri, "wt")?.use { outStream ->
+        openWriteStream(context.contentResolver, destZipUri)?.use { outStream ->
             ZipOutputStream(outStream.buffered()).use { zos ->
                 for (entity in files) {
                     val safeName = sanitizeArchivePath(entity.filePath) ?: sanitizeArchivePath(entity.fileName) ?: continue
                     if (!writtenNames.add(safeName.lowercase())) continue
                     val bytes = repository.readTranslatedOrOriginalBytes(entity)
+                    if (bytes.isEmpty()) {
+                        skipped.add(entity.fileName to "الملف فارغ (0 بايت) وتم استبعاده من التصدير.")
+                        continue
+                    }
                     if (PlainTextParser.isJsonFile(entity.fileName)) {
                         val origJson = repository.readOriginalText(entity.originalFileRef)
                         val outJson = bytes.toString(Charsets.UTF_8)
@@ -251,7 +255,10 @@ object SafZipManager {
         destUri: Uri,
         bytes: ByteArray
     ) = withContext(Dispatchers.IO) {
-        context.contentResolver.openOutputStream(destUri, "wt")?.use { out ->
+        if (bytes.isEmpty()) {
+            throw IllegalStateException("المحتوى المراد حفظه فارغ (0 بايت).")
+        }
+        openWriteStream(context.contentResolver, destUri)?.use { out ->
             out.write(bytes)
             out.flush()
         } ?: throw IllegalStateException("تعذر الكتابة إلى الملف المحدد.")
@@ -266,8 +273,10 @@ object SafZipManager {
         fileName: String,
         bytes: ByteArray
     ): Boolean = withContext(Dispatchers.IO) {
+        if (bytes.isEmpty()) return@withContext false
+        val resolver = context.contentResolver
+        var createdUri: Uri? = null
         try {
-            val resolver = context.contentResolver
             val cleanName = fileName.substringAfterLast('/').substringAfterLast('\\')
             val mimeType = when {
                 PlainTextParser.isTxtFile(cleanName) -> "text/plain"
@@ -282,16 +291,34 @@ object SafZipManager {
                 parentDocUri,
                 mimeType,
                 cleanName
-            ) ?: return@withContext false
+            )?.also { createdUri = it } ?: return@withContext false
 
-            resolver.openOutputStream(targetUri, "wt")?.use { out ->
+            val wrote = openWriteStream(resolver, targetUri)?.use { out ->
                 out.write(bytes)
                 out.flush()
-            } ?: return@withContext false
-            true
+                true
+            } ?: false
+            if (!wrote) {
+                createdUri?.let { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
+            }
+            wrote
         } catch (_: Exception) {
+            createdUri?.let { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
             false
         }
+    }
+
+    private fun openWriteStream(
+        resolver: android.content.ContentResolver,
+        uri: Uri
+    ): java.io.OutputStream? {
+        return try {
+            resolver.openOutputStream(uri, "wt")
+        } catch (_: IllegalArgumentException) {
+            null
+        } catch (_: UnsupportedOperationException) {
+            null
+        } ?: resolver.openOutputStream(uri, "w")
     }
 
     private fun findChildDocumentUri(

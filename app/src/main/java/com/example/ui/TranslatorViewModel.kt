@@ -1340,6 +1340,12 @@ class TranslatorViewModel(
         viewModelScope.launch {
             try {
                 val bytes = repository.readTranslatedOrOriginalBytes(entity)
+                if (bytes.isEmpty()) {
+                    val msg = "المحتوى الناتج فارغ (0 بايت) — تم إيقاف تصدير ${entity.fileName}."
+                    AppRuntime.appendLog(LogLevel.ERROR, entity.fileName, msg)
+                    emitMessage("تعذر تصدير ${entity.fileName}: الملف فارغ (0 بايت).")
+                    return@launch
+                }
                 if (com.example.engine.PlainTextParser.isJsonFile(entity.fileName)) {
                     val originalJson = repository.readOriginalText(entity.originalFileRef)
                     val outJson = bytes.toString(Charsets.UTF_8)
@@ -1376,11 +1382,16 @@ class TranslatorViewModel(
                         AppRuntime.appendLog(
                             LogLevel.ERROR,
                             fileName,
-                            "تم إيقاف تصدير الملف داخل ZIP بسبب خلل بنيوي: $reason"
+                            "تم استبعاد الملف من التصدير داخل ZIP: $reason"
                         )
                     }
+                }
+                if (report.exportedCount == 0) {
+                    AppRuntime.appendLog(LogLevel.ERROR, "التصدير", "لم يتم تصدير أي ملف صالح داخل ZIP.")
+                    emitMessage("لم يتم تصدير أي ملف صالح داخل ZIP — راجع سجل التشخيص.")
+                } else if (report.skippedFiles.isNotEmpty()) {
                     emitMessage(
-                        "تم تصدير ${report.exportedCount} ملف واستبعاد ${report.skippedFiles.size} ملف لخلل بنيوي — راجع السجل."
+                        "تم تصدير ${report.exportedCount} ملف واستبعاد ${report.skippedFiles.size} ملف — راجع السجل."
                     )
                 } else {
                     emitMessage("تم حفظ data_translated.zip بنجاح")

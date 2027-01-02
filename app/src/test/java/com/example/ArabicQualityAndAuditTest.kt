@@ -1,23 +1,44 @@
 package com.example
 
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.Context
+import android.database.Cursor
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
 import com.example.data.ExtractedEntry
+import com.example.data.FileQueueEntity
+import com.example.data.FileStatus
 import com.example.data.GlossaryEntry
 import com.example.data.GlossaryGender
+import com.example.data.ImportedFileOutcome
+import com.example.data.ImportedFilePayload
+import com.example.data.ParseResult
+import com.example.data.SessionRepository
 import com.example.data.TargetLanguage
+import com.example.data.TranslatorDatabase
 import com.example.engine.BuiltInRpgGlossary
 import com.example.engine.GeminiTranslatorEngine
 import com.example.engine.LocalArabicRefiner
 import com.example.engine.LocalArabicRefiner.QualityWarningType
 import com.example.engine.OpenAiTranslatorEngine
 import com.example.engine.RpgmStructuralAuditor
+import com.example.engine.SafZipManager
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowContentResolver
+import java.io.File
+import java.util.zip.ZipInputStream
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -192,5 +213,189 @@ class ArabicQualityAndAuditTest {
 
         // Non-JSON file is ignored
         assertFalse(RpgmStructuralAuditor.auditJson("dialogues.txt", "hello", "مرحباً") is RpgmStructuralAuditor.AuditResult.Invalid)
+    }
+
+    @Test
+    fun safZipManager_writeBytesToUri_rejectsEmptyAndFallsBackFromWtToW(): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val targetFile = File(context.cacheDir, "saf_fallback_test.json")
+        if (targetFile.exists()) targetFile.delete()
+        val authority = "com.example.test.safprovider"
+        val modesSeen = mutableListOf<String>()
+
+        val provider = object : ContentProvider() {
+            override fun onCreate(): Boolean = true
+            override fun query(
+                uri: Uri,
+                projection: Array<out String>?,
+                selection: String?,
+                selectionArgs: Array<out String>?,
+                sortOrder: String?
+            ): Cursor? = null
+            override fun getType(uri: Uri): String? = "application/json"
+            override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+            override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+            override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
+            override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
+                modesSeen.add(mode)
+                if (mode == "wt") {
+                    throw IllegalArgumentException("Provider rejects wt mode")
+                }
+                return ParcelFileDescriptor.open(
+                    targetFile,
+                    ParcelFileDescriptor.MODE_WRITE_ONLY or
+                        ParcelFileDescriptor.MODE_CREATE or
+                        ParcelFileDescriptor.MODE_TRUNCATE
+                )
+            }
+        }
+        provider.attachInfo(
+            context,
+            android.content.pm.ProviderInfo().apply {
+                this.authority = authority
+                this.exported = true
+            }
+        )
+        ShadowContentResolver.registerProviderInternal(authority, provider)
+
+        val uri = Uri.parse("content://$authority/Actors.json")
+
+        try {
+            try {
+                SafZipManager.writeBytesToUri(context, uri, ByteArray(0))
+                fail("Expected IllegalStateException for empty bytes")
+            } catch (_: IllegalStateException) {
+                // Expected
+            }
+            assertTrue(modesSeen.isEmpty())
+
+            val payload = """{"ok":true}""".toByteArray(Charsets.UTF_8)
+            SafZipManager.writeBytesToUri(context, uri, payload)
+            assertEquals(listOf("wt", "w"), modesSeen)
+            assertEquals("""{"ok":true}""", targetFile.readText(Charsets.UTF_8))
+        } finally {
+            targetFile.delete()
+        }
+    }
+
+    @Test
+    fun safZipManager_saveFileToOutputTree_returnsFalseOnEmptyBytes() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val treeUri = Uri.parse("content://com.android.externalstorage.documents/tree/primary%3ATest")
+        val saved = SafZipManager.saveFileToOutputTree(context, treeUri, "Actors.json", ByteArray(0))
+        assertFalse(saved)
+    }
+
+    @Test
+    fun sessionRepository_readTranslatedOrOriginalBytes_ignoresZeroByteCacheAndFallsBackToOriginal() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, TranslatorDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val repo = SessionRepository(context, db.translatorDao())
+            val origJson = """[null,{"id":1,"name":"Hero"}]"""
+            val parsed = ParseResult.Success(listOf(ExtractedEntry(1, "Hero", emptyList())))
+            repo.saveImportedSession(
+                files = listOf(
+                    ImportedFileOutcome(
+                        payload = ImportedFilePayload(
+                            filePath = "Actors.json",
+                            fileName = "Actors.json",
+                            isJson = true,
+                            rawBytes = origJson.toByteArray(Charsets.UTF_8)
+                        ),
+                        parseResult = parsed
+                    )
+                ),
+                targetLanguage = TargetLanguage.ARABIC.code,
+                autoDownload = false
+            )
+            val entity = repo.getFileByPath("Actors.json")!!
+            val zeroByteRef = "corrupt_empty.json"
+            val translatedDir = File(context.filesDir, "rpgm_session/translated")
+            translatedDir.mkdirs()
+            val zeroByteFile = File(translatedDir, zeroByteRef)
+            zeroByteFile.writeBytes(ByteArray(0))
+
+            db.translatorDao().updateFileState(
+                filePath = entity.filePath,
+                status = FileStatus.COMPLETED.rawValue,
+                errorMessage = null,
+                completedEntries = 1,
+                warningCount = 0,
+                translatedFileRef = zeroByteRef,
+                checkpointFileRef = entity.checkpointFileRef
+            )
+            val updated = repo.getFileByPath("Actors.json")!!
+            val bytes = repo.readTranslatedOrOriginalBytes(updated)
+            assertEquals(origJson, bytes.toString(Charsets.UTF_8))
+
+            repo.clearAllSessionData()
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun safZipManager_exportAllAsZip_skipsZeroByteEntriesAndExportsValidOnes() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, TranslatorDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val zipFile = File(context.cacheDir, "export_empty_guard_test.zip")
+        if (zipFile.exists()) zipFile.delete()
+        try {
+            val repo = SessionRepository(context, db.translatorDao())
+            val validJson = """[null,{"id":1,"name":"Hero"}]"""
+            repo.saveImportedSession(
+                files = listOf(
+                    ImportedFileOutcome(
+                        payload = ImportedFilePayload(
+                            filePath = "Actors.json",
+                            fileName = "Actors.json",
+                            isJson = true,
+                            rawBytes = validJson.toByteArray(Charsets.UTF_8)
+                        ),
+                        parseResult = ParseResult.Success(listOf(ExtractedEntry(1, "Hero", emptyList())))
+                    ),
+                    ImportedFileOutcome(
+                        payload = ImportedFilePayload(
+                            filePath = "Empty.txt",
+                            fileName = "Empty.txt",
+                            isJson = false,
+                            rawBytes = ByteArray(0)
+                        ),
+                        parseResult = ParseResult.NoText
+                    )
+                ),
+                targetLanguage = TargetLanguage.ARABIC.code,
+                autoDownload = false
+            )
+            val files = repo.getAllFiles()
+            val result = SafZipManager.exportAllAsZip(
+                context = context,
+                destZipUri = Uri.fromFile(zipFile),
+                repository = repo,
+                files = files
+            )
+            assertEquals(1, result.exportedCount)
+            assertEquals(1, result.skippedFiles.size)
+            assertEquals("Empty.txt", result.skippedFiles.first().first)
+
+            val entries = mutableListOf<String>()
+            ZipInputStream(zipFile.inputStream()).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    entries.add(entry.name)
+                    zis.closeEntry()
+                }
+            }
+            assertEquals(listOf("Actors.json"), entries)
+            repo.clearAllSessionData()
+        } finally {
+            zipFile.delete()
+            db.close()
+        }
     }
 }

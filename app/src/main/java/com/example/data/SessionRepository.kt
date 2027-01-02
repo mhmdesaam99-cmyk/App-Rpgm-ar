@@ -296,7 +296,9 @@ class SessionRepository(
             val translatedRef = entity.translatedFileRef
             if (translatedRef != null) {
                 val translatedFile = confinedFile(translatedDir, translatedRef)
-                if (translatedFile.exists()) return@withContext translatedFile.readBytes()
+                if (translatedFile.exists() && translatedFile.length() > 0L) {
+                    return@withContext translatedFile.readBytes()
+                }
             }
             val originalBytes = readOriginalBytes(entity.originalFileRef)
             val ckptRef = entity.checkpointFileRef
@@ -327,7 +329,7 @@ class SessionRepository(
                                 translatedMap = checkpoint.translatedMap
                             )
                         }
-                        injected.toByteArray(Charsets.UTF_8)
+                        if (injected.isNotBlank()) injected.toByteArray(Charsets.UTF_8) else originalBytes
                     } catch (_: Exception) {
                         originalBytes
                     }
@@ -564,9 +566,10 @@ class SessionRepository(
             }
             val ext = if (entity.isTxt) "txt" else "json"
             val translatedRef = "${sha256Short(entity.filePath)}.$ext"
+            val safeInjected = if (injected.isNotBlank()) injected else rawText
             writeBytesAtomic(
                 confinedFile(translatedDir, translatedRef),
-                injected.toByteArray(Charsets.UTF_8)
+                safeInjected.toByteArray(Charsets.UTF_8)
             )
             dao.updateFileState(
                 filePath = entity.filePath,
@@ -574,7 +577,7 @@ class SessionRepository(
                 errorMessage = null,
                 completedEntries = checkpoint.translatedMap.size,
                 warningCount = checkpoint.warningIds.size,
-                translatedFileRef = translatedRef,
+                translatedFileRef = if (safeContent.isNotEmpty()) translatedRef else existing?.translatedFileRef,
                 checkpointFileRef = ref
             )
             dao.touchSessionUpdatedAt()
@@ -593,11 +596,18 @@ class SessionRepository(
         ensureDirs()
         val ext = if (com.example.engine.PlainTextParser.isTxtFile(filePath)) "txt" else "json"
         val translatedRef = "${sha256Short(filePath)}.$ext"
-        writeBytesAtomic(
-            confinedFile(translatedDir, translatedRef),
-            translatedContent.toByteArray(Charsets.UTF_8)
-        )
         val existing = dao.getFileByPath(filePath)
+        val safeContent = if (translatedContent.isNotBlank()) {
+            translatedContent
+        } else {
+            existing?.originalFileRef?.let { readOriginalText(it) }.orEmpty()
+        }
+        if (safeContent.isNotEmpty()) {
+            writeBytesAtomic(
+                confinedFile(translatedDir, translatedRef),
+                safeContent.toByteArray(Charsets.UTF_8)
+            )
+        }
         val finalCompleted = if (existing != null) {
             maxOf(checkpoint.translatedMap.size, existing.totalEntries)
         } else {

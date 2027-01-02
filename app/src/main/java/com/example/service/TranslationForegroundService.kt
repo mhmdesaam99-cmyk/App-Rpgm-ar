@@ -1012,6 +1012,9 @@ class TranslationForegroundService : Service() {
                             }
 
                             fun validateRestored(rawTranslated: String): Pair<Boolean, String> {
+                                if (rawTranslated.isBlank() && mask.text.any { it.isLetter() }) {
+                                    return false to origEntry.text
+                                }
                                 val rawHadShaped = com.example.engine.InternalTranslationFilter.hasShapedArabic(rawTranslated)
                                 val cleanedRaw = if (rawHadShaped) {
                                     com.example.engine.InternalTranslationFilter.stripShapedArabic(rawTranslated)
@@ -1080,7 +1083,15 @@ class TranslationForegroundService : Service() {
                     }
                 } else {
                     result.translated.mapValues { (repId, rawText) ->
-                        if (com.example.engine.InternalTranslationFilter.hasShapedArabic(rawText)) {
+                        if (rawText.isBlank()) {
+                            val origText = originalById[repId]?.text
+                            if (!origText.isNullOrBlank()) {
+                                extraWarningRepIds.add(repId)
+                                origText
+                            } else {
+                                rawText
+                            }
+                        } else if (com.example.engine.InternalTranslationFilter.hasShapedArabic(rawText)) {
                             extraWarningRepIds.add(repId)
                             com.example.engine.InternalTranslationFilter.stripShapedArabic(rawText)
                                 .ifBlank { originalById[repId]?.text ?: rawText }
@@ -1207,7 +1218,7 @@ class TranslationForegroundService : Service() {
                 }
             }
 
-            val translatedContent = withContext(Dispatchers.Default) {
+            val rawInjectedContent = withContext(Dispatchers.Default) {
                 if (entity.isTxt) {
                     PlainTextParser.injectTranslations(
                         originalText = originalContent,
@@ -1221,6 +1232,16 @@ class TranslationForegroundService : Service() {
                         translatedMap = checkpoint.translatedMap
                     )
                 }
+            }
+            val translatedContent = if (rawInjectedContent.isBlank() && originalContent.isNotBlank()) {
+                AppRuntime.appendLog(
+                    LogLevel.ERROR,
+                    entity.fileName,
+                    "ظهر ناتج فارغ بعد حقن الترجمة — تم الحفاظ على محتوى الملف الأصلي."
+                )
+                originalContent
+            } else {
+                rawInjectedContent
             }
 
             // Ensure skipped lines (pure tags, blanks, already translated) are counted so progress always reaches 100%.
