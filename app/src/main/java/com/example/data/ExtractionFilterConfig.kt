@@ -95,18 +95,16 @@ data class ExtractionFilterConfig(
         if (!hideTags) return null
         val branches = buildList {
             if (hideSpeakerTags) {
-                add("""\\[nN][dDtT]?<(?:\\[nN]\[\d+]|[^>])*>""")
+                add("""\\[nN][dDtT]?<(?:\\[nN]\[\d+\]|[^>])*>""")
                 add("""\\[A-Za-z_]+<[^>]*>""")
             }
             if (hideNamesAndVars) {
-                add("""\\[nNvVpP]\[(?:\\[nNvVpPcCiI]\[\d+\]|[^\[\]])*\]""")
-                add("""\\[nNvVpP]\[\d+\]""")
+                add("""\\[nNvVpP]\[(?:\\[nNvVpPcCiI]\[\d+\]|[^\[\]\\\r\n])+\]""")
                 add("""\\[gG](?![a-zA-Z])""")
             }
             if (hideColorsAndStyles) {
-                add("""\\[cCiI]\[(?:\\[nNvVpPcCiI]\[\d+\]|[^\[\]])*\]""")
-                add("""\\[cCiI]\[\d+\]""")
-                add("""\\(?i:ii|iw|ia|is|m|nt|nf)\[(?:\\[A-Za-z_]+\[[^\]]*]|[^\[\]])*]""")
+                add("""\\[cCiI]\[(?:\\[nNvVpPcCiI]\[\d+\]|[^\[\]\\\r\n])+\]""")
+                add("""\\(?i:ii|iw|ia|is|m|nt|nf)\[(?:\\[A-Za-z_]+\[[^\]\r\n]*\]|[^\[\]\\\r\n])+\]""")
                 add("""\\(?i:fi|fb|fr)""")
                 add("""\\(?:fn|fs)(?![a-zA-Z])""")
                 add("""\\[cC](?![a-zA-Z\[<])""")
@@ -115,7 +113,7 @@ data class ExtractionFilterConfig(
             if (hidePluginAndPlaceholders) {
                 // Exclude bracket & angle tags owned by other toggleable categories so unchecking
                 // those chips actually keeps them visible.
-                add("""\\(?!(?:[nNvVpPcCiI]|(?i:ii|iw|ia|is|m|nt|nf))\[)[a-zA-Z_]+\[(?:\\[A-Za-z_]+\[[^\]]*]|[^\[\]])*]""")
+                add("""\\(?!(?:[nNvVpPcCiI]|(?i:ii|iw|ia|is|m|nt|nf))\[)[a-zA-Z_]+\[(?:\\[A-Za-z_]+\[[^\]\r\n]*\]|[^\[\]\\\r\n])+\]""")
                 add("""\\(?i:BST)(?!\[)""")
                 add("""(?<!\\[nN])(?<!\\[nN][dDtTaAgGpP])<[^>\r\n]+>""")
                 add("""%\d+""")
@@ -127,7 +125,7 @@ data class ExtractionFilterConfig(
                 add("""\\[vV](?![a-zA-Z\[<])""")
             }
             if (hideNewlineEscapes) {
-                add("""\\n(?![dDtT]?<|\[\d+])""")
+                add("""\\n(?![dDtT]?<|\[\d+\])""")
             }
         }
         if (branches.isEmpty()) return null
@@ -183,7 +181,7 @@ data class ExtractionFilterConfig(
         const val SAMPLE_PREVIEW_INPUT = "\\c[18]\\n<Guard>\\n[1] Wait..\\! \nNext line %1"
 
         private const val FULL_TAG_FALLBACK_PATTERN =
-            """\\[nN][dDtT]?<(?:\\[nN]\[\d+]|[^>])*>|\\[A-Za-z_]+<[^>]*>|\\[A-Za-z_]+\[(?:\\[A-Za-z_]+\[[^\]]*]|[^\[\]])*]|\\(?i:ii|ia|iw|is|nt|[nNcCvViImM])\[\d+]|\\[A-Za-z_]+\[[^\]]*]|<[^>\r\n]+>|\\(?i:fi|fb|fr|BST)|\\(?:fn|fs|auto|nw|nc)(?![a-zA-Z])|\\[cCvV](?!\[|[A-Za-z])|\\(?:[{}.|!><^$*#\\]|G(?![a-zA-Z]))|%\d+|%[a-zA-Z]|\r?\n|\\n(?![dDtT]?<|\[\d+])"""
+            """\\[nN][dDtT]?<(?:\\[nN]\[\d+\]|[^>])*>|\\[A-Za-z_]+<[^>]*>|\\[A-Za-z_]+\[(?:\\[A-Za-z_]+\[[^\]\r\n]*\]|[^\[\]\\\r\n])+\]|<[^>\r\n]+>|\\(?i:fi|fb|fr|BST)|\\(?:fn|fs|auto|nw|nc)(?![a-zA-Z])|\\[cCvV](?!\[|[A-Za-z])|\\(?:[{}.|!><^$*#\\]|G(?![a-zA-Z]))|%\d+|%[a-zA-Z]|\r?\n|\\n(?![dDtT]?<|\[\d+\])"""
 
         private val ARABIC_LETTER_REGEX = Regex("""[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]""")
         private val LATIN_LETTER_REGEX = Regex("""[A-Za-z]""")

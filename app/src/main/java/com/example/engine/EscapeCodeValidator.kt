@@ -37,7 +37,7 @@ object EscapeCodeValidator {
 
     // Matches structured escape codes (case-preserved so \C[1] vs \c[1] and standalone \c stay exact)
     private val STRUCTURED_CODE_REGEX = Regex(
-        "\\\\(?:[vVnNpPcCiImM]|(?i:ii|iw|ia|is|nt|nf|msgevent|bst))\\[(?:\\\\[A-Za-z_]+\\[[^\\]]*\\]|[^\\[\\]])*\\]" +
+        "\\\\(?:[vVnNpPcCiImM]|(?i:ii|iw|ia|is|nt|nf|msgevent|bst))\\[(?:\\\\[A-Za-z_]+\\[[^\\]\\r\\n]*\\]|[^\\[\\]\\\\\\r\\n])+\\]" +
             "|\\\\(?i:fi|fb|fr|BST)" +
             "|\\\\(?:auto|fn|fs|nw|nc)(?![a-zA-Z])" +
             "|\\\\[cCvV](?!\\[|[A-Za-z])" +
@@ -45,7 +45,7 @@ object EscapeCodeValidator {
             "|\\\\\\*" +
             "|\\\\[\\{\\}\\$\\.\\|\\!\\>\\<\\^\\\\]" +
             "|%\\d+|%[a-zA-Z]" +
-            "|\\\\n(?![dDtT]?<|\\[\\d+])"
+            "|\\\\n(?![dDtT]?<|\\[\\d+\\])"
     )
 
     // Detects leftover placeholder tokens (e.g. [[0]], [ [ 0 ] ], [[C0]], QX0XQ, @@0@@) and broken tags missing backslash
