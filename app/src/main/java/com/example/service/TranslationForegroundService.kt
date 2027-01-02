@@ -848,6 +848,14 @@ class TranslationForegroundService : Service() {
             entries = representatives,
             maxItems = batchSize
         )
+        if (batches.isNotEmpty()) {
+            val firstBatchSize = batches.first().size
+            AppRuntime.appendLog(
+                LogLevel.INFO,
+                entity.fileName,
+                "حجم الدفعة المعتمد: $batchSize نص/طلب — عدد الدفعات: ${batches.size} (الدفعة الأولى: $firstBatchSize نص)."
+            )
+        }
 
         val maskExternally = provider != AiProvider.STANDARD && provider != AiProvider.LOCAL
 

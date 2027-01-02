@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -46,18 +47,23 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -508,18 +514,48 @@ internal fun BatchSizeChipsRow(
 ) {
     val minSize = SecureApiKeyStore.MIN_BATCH_SIZE
     val maxSize = SecureApiKeyStore.MAX_BATCH_SIZE
+    val focusManager = LocalFocusManager.current
     var customInput by remember { mutableStateOf(batchSize.toString()) }
     var validationError by remember { mutableStateOf<String?>(null) }
+    var hasFocusedInput by remember { mutableStateOf(false) }
+    var lastAutoCommittedValue by remember { mutableStateOf<Int?>(null) }
     val limitErrorText = stringResource(R.string.batch_size_limit_error_fmt, minSize, maxSize)
+
+    val latestCustomInput by rememberUpdatedState(customInput)
+    val latestBatchSize by rememberUpdatedState(batchSize)
+    val latestOnBatchSizeSelected by rememberUpdatedState(onBatchSizeSelected)
+
+    fun commitCustomInputIfValid(clearFocus: Boolean = false) {
+        val parsed = latestCustomInput.trim().toIntOrNull()
+        if (parsed != null && parsed in minSize..maxSize &&
+            parsed != latestBatchSize && parsed != lastAutoCommittedValue
+        ) {
+            lastAutoCommittedValue = parsed
+            validationError = null
+            latestOnBatchSizeSelected(parsed)
+        }
+        if (clearFocus) {
+            focusManager.clearFocus()
+        }
+    }
 
     LaunchedEffect(batchSize) {
         customInput = batchSize.toString()
         validationError = null
+        lastAutoCommittedValue = null
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            commitCustomInputIfValid()
+        }
     }
 
     val parsedInput = customInput.trim().toIntOrNull()
+    val hasPendingValidInput = parsedInput != null && parsedInput in minSize..maxSize && parsedInput != batchSize
     val showsOverLimitWarning = batchSize > recommendedMax || (parsedInput != null && parsedInput > recommendedMax)
     val isCurrentOverRecommended = batchSize > recommendedMax
+    val effectiveBaseSize = parsedInput?.takeIf { it in minSize..maxSize } ?: batchSize
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
@@ -556,7 +592,7 @@ internal fun BatchSizeChipsRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            listOf(10, 15, 20, 30, 50, 80, 100).forEach { size ->
+            listOf(10, 15, 20, 30, 45, 50, 80, 100).forEach { size ->
                 val selected = batchSize == size
                 val isAboveRecommended = size > recommendedMax
                 Surface(
@@ -603,10 +639,11 @@ internal fun BatchSizeChipsRow(
         ) {
             Surface(
                 onClick = {
-                    val next = (batchSize - 5).coerceIn(minSize, maxSize)
+                    val next = (effectiveBaseSize - 5).coerceIn(minSize, maxSize)
+                    lastAutoCommittedValue = next
                     onBatchSizeSelected(next)
                 },
-                enabled = batchSize > minSize,
+                enabled = effectiveBaseSize > minSize,
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -621,7 +658,7 @@ internal fun BatchSizeChipsRow(
                     Icon(
                         imageVector = Icons.Outlined.Remove,
                         contentDescription = stringResource(R.string.batch_size_decrease_desc),
-                        tint = if (batchSize > minSize) MaterialTheme.colorScheme.onSurface
+                        tint = if (effectiveBaseSize > minSize) MaterialTheme.colorScheme.onSurface
                         else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
                         modifier = Modifier.size(20.dp)
                     )
@@ -633,6 +670,7 @@ internal fun BatchSizeChipsRow(
                 onValueChange = { raw ->
                     val digitsOnly = raw.filter { it.isDigit() }.take(3)
                     customInput = digitsOnly
+                    lastAutoCommittedValue = null
                     val parsed = digitsOnly.toIntOrNull()
                     validationError = if (digitsOnly.isNotEmpty() && (parsed == null || parsed < minSize || parsed > maxSize)) {
                         limitErrorText
@@ -642,6 +680,14 @@ internal fun BatchSizeChipsRow(
                 },
                 modifier = Modifier
                     .weight(1f)
+                    .onFocusChanged { focusState ->
+                        if (focusState.isFocused) {
+                            hasFocusedInput = true
+                        } else if (hasFocusedInput) {
+                            hasFocusedInput = false
+                            commitCustomInputIfValid()
+                        }
+                    }
                     .testTag("batch_size_custom_input"),
                 label = {
                     Text(
@@ -651,7 +697,20 @@ internal fun BatchSizeChipsRow(
                 },
                 singleLine = true,
                 isError = validationError != null,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        val parsed = customInput.trim().toIntOrNull()
+                        if (parsed == null || parsed !in minSize..maxSize) {
+                            validationError = limitErrorText
+                        } else {
+                            commitCustomInputIfValid(clearFocus = true)
+                        }
+                    }
+                ),
                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = MonoCodeFamily),
                 shape = RoundedCornerShape(12.dp),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -662,10 +721,11 @@ internal fun BatchSizeChipsRow(
 
             Surface(
                 onClick = {
-                    val next = (batchSize + 5).coerceIn(minSize, maxSize)
+                    val next = (effectiveBaseSize + 5).coerceIn(minSize, maxSize)
+                    lastAutoCommittedValue = next
                     onBatchSizeSelected(next)
                 },
-                enabled = batchSize < maxSize,
+                enabled = effectiveBaseSize < maxSize,
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -680,7 +740,7 @@ internal fun BatchSizeChipsRow(
                     Icon(
                         imageVector = Icons.Outlined.Add,
                         contentDescription = stringResource(R.string.batch_size_increase_desc),
-                        tint = if (batchSize < maxSize) MaterialTheme.colorScheme.onSurface
+                        tint = if (effectiveBaseSize < maxSize) MaterialTheme.colorScheme.onSurface
                         else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
                         modifier = Modifier.size(20.dp)
                     )
@@ -696,11 +756,14 @@ internal fun BatchSizeChipsRow(
                         val clamped = parsed.coerceIn(minSize, maxSize)
                         validationError = null
                         customInput = clamped.toString()
+                        lastAutoCommittedValue = clamped
+                        focusManager.clearFocus()
                         onBatchSizeSelected(clamped)
                     }
                 },
                 shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.primaryContainer,
+                color = if (hasPendingValidInput) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.primaryContainer,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
@@ -715,7 +778,8 @@ internal fun BatchSizeChipsRow(
                     Text(
                         text = stringResource(R.string.batch_size_apply),
                         style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                        color = if (hasPendingValidInput) MaterialTheme.colorScheme.onPrimary
+                        else MaterialTheme.colorScheme.onPrimaryContainer
                     )
                 }
             }

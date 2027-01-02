@@ -206,4 +206,25 @@ class ProviderConfigIsolationTest {
         assertTrue(charSplitChunks.size > 1)
         assertEquals(80, charSplitChunks.sumOf { it.size })
     }
+
+    @Test
+    fun `batch size 45 persists across store instances and chunks 45 items per batch`() {
+        store.saveBatchSize(AiProvider.GEMINI, 45)
+        store.saveBatchSize(AiProvider.OPENAI, 45)
+        store.saveBatchSize(AiProvider.STANDARD, 45)
+
+        val reloaded = SecureApiKeyStore(context)
+        assertEquals(45, reloaded.getBatchSize(AiProvider.GEMINI))
+        assertEquals(45, reloaded.getBatchSize(AiProvider.OPENAI))
+        assertEquals(45, reloaded.getBatchSize(AiProvider.STANDARD))
+
+        val entries = (1..95).map { i ->
+            ExtractedEntry(id = i, text = "Line $i", path = emptyList())
+        }
+        val chunks = GeminiTranslatorEngine.chunkEntriesForTranslation(
+            entries = entries,
+            maxItems = reloaded.getBatchSize(AiProvider.GEMINI)
+        )
+        assertEquals(listOf(45, 45, 5), chunks.map { it.size })
+    }
 }
